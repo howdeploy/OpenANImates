@@ -18,6 +18,8 @@ mod leg;
 pub(super) mod grab;
 #[path = "act.rs"]
 pub(super) mod act;
+#[path = "task_anim.rs"]
+pub(super) mod task_anim;
 #[path = "correctives.rs"]
 mod correctives;
 #[path = "intro.rs"]
@@ -6146,6 +6148,18 @@ impl Rig {
         if let Some((act, time)) = act {
             act.apply(self, &mut local, &mut weights, time);
             world = self.world(&local);
+        } else if self.knock_time.is_none() && state.activity() == Activity::Idle {
+            let task_snapshot = crate::agent_task::hub().snapshot();
+            if !task_snapshot.phase.is_idle() {
+                task_anim::apply_pose(
+                    self,
+                    &mut local,
+                    &mut weights,
+                    &task_snapshot,
+                    state.now() as f32 * 0.001,
+                );
+                world = self.world(&local);
+            }
         }
         let carry = state.torso_hold;
         let lean = state.torso_lean;

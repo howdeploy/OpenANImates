@@ -1,5 +1,6 @@
 //! Deterministic companion interactions. Every duration is in milliseconds.
 mod actions;
+pub mod agent_task;
 pub mod wardrobe;
 pub use actions::{resolve_action, Action, Effect, Event};
 #[cfg(feature = "packages")]

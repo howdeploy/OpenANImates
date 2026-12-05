@@ -4876,8 +4876,13 @@ impl eframe::App for App {
                         scene::paint_hammer(ui.painter(), p, self.state.effect());
                     }
                 }
+                let task_snapshot = crate::agent_task::hub().snapshot();
                 emotions::paint(ui.painter(), &self.state, head_anchor, ctx.input(|i| i.time));
-                if self.state.reaction() != crate::Reaction::Neutral || self.state.affection > 0. {
+                rig::task_anim::paint_overlay(ui.painter(), &task_snapshot, head_anchor, ctx.input(|i| i.time));
+                if self.state.reaction() != crate::Reaction::Neutral
+                    || self.state.affection > 0.
+                    || rig::task_anim::needs_repaint(&task_snapshot)
+                {
                     ctx.request_repaint_after(Duration::from_millis(16));
                 }
                 if clear {

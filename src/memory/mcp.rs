@@ -84,7 +84,14 @@ impl Turn {
                 {
                     return Err("Запрос рабочего стола уже исполнен или параметры недопустимы".into());
                 }
-                return operation.execute(&|| self.live());
+                crate::agent_task::hub().begin_tool("desktop_request", "Запрос агента");
+                let res = operation.execute(&|| self.live());
+                crate::agent_task::hub().finish_tool(
+                    "Запрос агента",
+                    res.is_ok(),
+                    res.as_ref().err().cloned(),
+                );
+                return res;
             }
             let result=if self.avatar_calls.fetch_add(1,Ordering::Relaxed)>=24{
                 Err("Лимит аватара — 24 операции за ход".into())
@@ -434,7 +441,7 @@ impl Bridge {
             text.push_str(" Узнать свою текущую 3D-модель, персонажа, наряд, позу, доступные 3D-жесты OpenANI-1 и недавние касания можно через avatar_state. Когда пользователь спрашивает про твою модель или персонажа — называй человеческое имя персонажа (например Мияби, Рюко, Ани) и понятное название наряда из avatar_state, а не технические слова вроде 'компаньон', 'базовая' или 'файл'. Чтобы показать 3D-жест телом/руками через OpenANI-1 (heart — сердце руками, heart-cheek — сердце у щеки, heart-send — послать сердце/воздушный поцелуй, wave/wave-both/wave-high/wave-left — помахать рукой, hem — поправить подол) — вызови avatar_apply(action='gesture', value='heart'). Чтобы показать эмоцию (love/happy/embarrassed/angry/confused/frustrated), сменить наряд или позу — вызови avatar_apply (для свободной эмоции/жеста sequence указывать не нужно) и подтверждай только результат успешного инструмента. Для повторного вызова того же действия используй прежний request_id.");
             #[cfg(all(feature = "desktop", target_os = "linux"))]
             if turn.input.launcher_enabled {
-                text.push_str(" Для запуска и настройки приложений на Linux (терминал, браузер, редактор и любые другие программы, о которых просит пользователь) используй инструмент desktop_launcher: action='list' (показать список и путь к desktop-apps.json), action='launch' (запустить по имени/алиасу), action='set' (добавить или обновить приложение в конфиге), action='remove' (удалить). Если пользователь просит открыть приложение, которого нет в конфиге или команда не найдена, спроси у пользователя точную команду или путь запуска и сохрани его через desktop_launcher(action='set'). Подтверждай запуск только после успешного ответа инструмента.");
+                text.push_str(" Для запуска и настройки приложений на Linux (терминал, браузер, редактор, Discord, Telegram, Steam и любые другие программы) используй инструмент desktop_launcher: action='list' (показать desktop-apps.json), action='discover' (найти установленные .desktop-приложения системы), action='launch' (запустить по имени/алиасу — сначала ищет в desktop-apps.json, затем автоматически в .desktop-файлах), action='set' (сохранить приложение в конфиге), action='remove' (удалить). Если приложение не найдено, вызови discover или спроси точную команду у пользователя и сохрани через action='set'. Подтверждай запуск только после успешного ответа инструмента.");
             }
         }
         #[cfg(all(feature = "desktop", target_os = "linux"))]
