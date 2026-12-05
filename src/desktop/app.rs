@@ -2661,6 +2661,9 @@ impl App {
             // Drag state must never survive the panel closing mid-drag.
             self.panel_drag = None;
             self.panel_press = None;
+            if self.contact.is_none() {
+                self.wayland_drag_started = None;
+            }
             return;
         }
         let now = ctx.input(|i| i.time);
@@ -4401,10 +4404,26 @@ impl App {
                 drag_blockers.iter().any(|r| r.expand(2.).contains(p))
             });
             let on_header = pointer.is_some_and(|p| header.contains(p)) && !over_control;
+            let wayland_drag_ended = self
+                .wayland_drag_started
+                .is_some_and(|at| at.elapsed() >= Duration::from_millis(80))
+                && ctx.input(|i| {
+                    !i.pointer.primary_down()
+                        || i.events.iter().any(|ev| {
+                            matches!(
+                                ev,
+                                egui::Event::PointerMoved(_)
+                                    | egui::Event::PointerButton { pressed: false, .. }
+                            )
+                        })
+                });
 
-            if !primary_down {
+            if !primary_down || wayland_drag_ended {
                 self.panel_drag = None;
                 self.panel_press = None;
+                if self.contact.is_none() {
+                    self.wayland_drag_started = None;
+                }
             } else if self.panel_drag.is_none()
                 && self.panel_press.is_none()
                 && on_header
@@ -4439,6 +4458,9 @@ impl App {
         } else {
             self.panel_drag = None;
             self.panel_press = None;
+            if self.contact.is_none() {
+                self.wayland_drag_started = None;
+            }
         }
         if let Some(choice) = avatar_choice {
             match self.select_avatar(ctx, choice) {
