@@ -42,6 +42,18 @@ void main(){
     }
 }"#;
 
+// Only the model scene is scaled; UI, native viewport and bloom radii stay native.
+const MODEL_RENDER_SCALE: f64 = if cfg!(target_os = "macos") { 0.75 } else { 1.0 };
+fn target_sizes(viewport: [i32; 4], model_scale: f64) -> Option<[[i32; 2]; 3]> {
+    let (w, h) = (viewport[2], viewport[3]);
+    if w <= 0 || h <= 0 { return None; }
+    let budget = (6_000_000. / (w as f64 * h as f64)).sqrt().min(1.);
+    let native = [((w as f64 * budget) as i32).max(1), ((h as f64 * budget) as i32).max(1)];
+    let bloom = [(native[0] / 4).max(1), (native[1] / 4).max(1)];
+    let scene = native.map(|v| ((v as f64 * model_scale) as i32).max(1));
+    Some([scene, bloom, bloom])
+}
+
 struct Target{
     framebuffer:glow::Framebuffer, texture:glow::Texture, depth:Option<glow::Renderbuffer>,
     width:i32,height:i32,
@@ -120,7 +132,7 @@ pub(super) struct Frame{
 pub(super) struct Post{
     program:glow::Program,vao:glow::VertexArray,
     targets:Mutex<Vec<Target>>,
-    failed_size:Mutex<Option<[i32;2]>>,
+    failed_size:Mutex<Option<[[i32;2];3]>>,
 }
 impl Post{
     pub unsafe fn new(gl:&glow::Context,header:&str)->Result<Self,String>{
@@ -143,31 +155,26 @@ impl Post{
     }
     pub unsafe fn begin(&self,gl:&glow::Context)->Option<Frame>{
         let mut viewport=[0;4];gl.get_parameter_i32_slice(glow::VIEWPORT,&mut viewport);
-        let (w,h)=(viewport[2],viewport[3]);
-        if w<=0||h<=0{return None;}
-        // Bound offscreen storage to six million full-resolution pixels and two quarter-size images.
-        let scale=(6_000_000./(w as f64*h as f64)).sqrt().min(1.);
-        let size=[((w as f64*scale) as i32).max(1),((h as f64*scale) as i32).max(1)];
+        let sizes=target_sizes(viewport,MODEL_RENDER_SCALE)?;
+        let size=sizes[0];
         let previous=gl.get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING);
         let mut targets=self.targets.lock().unwrap();
-        if targets.first().is_none_or(|t|[t.width,t.height]!=size){
-            if *self.failed_size.lock().unwrap()==Some(size){return None;}
+        if targets.len()!=sizes.len() || targets.iter().zip(sizes).any(|(t,s)|[t.width,t.height]!=s){
+            if *self.failed_size.lock().unwrap()==Some(sizes){return None;}
             for t in targets.drain(..){t.destroy(gl);}
-            for main in [true,false,false]{
-                let [mut w,mut h]=size;
-                if !main{w=(w/4).max(1);h=(h/4).max(1);}
-                match Target::new(gl,w,h,main){
+            for (index,[w,h]) in sizes.into_iter().enumerate(){
+                match Target::new(gl,w,h,index==0){
                     Ok(t)=>targets.push(t),
                     Err(e)=>{
                         for t in targets.drain(..){t.destroy(gl);}
                         gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER,previous);
-                        *self.failed_size.lock().unwrap()=Some(size);
+                        *self.failed_size.lock().unwrap()=Some(sizes);
                         eprintln!("OpenANImates bloom unavailable: {e}");return None;
                     }
                 }
             }
             *self.failed_size.lock().unwrap()=None;
-            eprintln!("OpenANImates post target={}x{} smooth_edges={}",size[0],size[1],targets[0].smooth.is_some());
+            eprintln!("OpenANImates post target={}x{} smooth_edges={} bloom={}x{} output={}x{}",size[0],size[1],targets[0].smooth.is_some(),sizes[1][0],sizes[1][1],viewport[2],viewport[3]);
         }
         let scissor=gl.is_enabled(glow::SCISSOR_TEST);
         gl.disable(glow::SCISSOR_TEST);targets[0].bind(gl);
@@ -214,5 +221,44 @@ impl Post{
     pub unsafe fn destroy(&self,gl:&glow::Context){
         for t in self.targets.lock().unwrap().drain(..){t.destroy(gl);}
         gl.delete_vertex_array(self.vao);gl.delete_program(self.program);
+    }
+}
+
+#[cfg(test)]
+mod render_scale_tests {
+    use super::*;
+
+    #[test]
+    fn model_scale_reduces_only_scene_not_bloom_or_output_coordinates() {
+        let viewport = [37, 91, 1800, 1880];
+        let sizes = target_sizes(viewport, 0.75).unwrap();
+        assert_eq!(sizes, [[1350, 1410], [450, 470], [450, 470]]);
+        assert_eq!(target_sizes([0, 0, 1800, 1880], 0.75), Some(sizes));
+        #[cfg(target_os = "macos")]
+        assert_eq!(target_sizes(viewport, MODEL_RENDER_SCALE), Some(sizes));
+    }
+
+    #[test]
+    fn native_scale_matches_original_pixel_budget_and_bloom() {
+        for (w, h) in [(1, 1), (3, 5), (3001, 2001), (2001, 3001), (8192, 8192), (1800, 1880)] {
+            let scale = (6_000_000. / (w as f64 * h as f64)).sqrt().min(1.);
+            let native = [((w as f64 * scale) as i32).max(1), ((h as f64 * scale) as i32).max(1)];
+            let bloom = [(native[0] / 4).max(1), (native[1] / 4).max(1)];
+            assert_eq!(target_sizes([11, 23, w, h], 1.), Some([native, bloom, bloom]));
+        }
+    }
+
+    #[test]
+    fn scale_handles_odd_portrait_landscape_minimum_and_budgeted_sizes() {
+        assert_eq!(target_sizes([0, 0, 3, 5], 0.75).unwrap()[0], [2, 3]);
+        assert_eq!(target_sizes([0, 0, 5, 3], 0.75).unwrap()[0], [3, 2]);
+        assert_eq!(target_sizes([0, 0, 1, 1], 0.75).unwrap()[0], [1, 1]);
+        let native = target_sizes([0, 0, 8192, 8192], 1.).unwrap();
+        let scaled = target_sizes([0, 0, 8192, 8192], 0.75).unwrap();
+        assert_eq!(scaled[0], native[0].map(|v| ((v as f64 * 0.75) as i32).max(1)));
+        assert_eq!(scaled[1..], native[1..]);
+        for dims in [[0, 0], [0, 1], [1, 0], [-1, 3], [3, -1]] {
+            assert_eq!(target_sizes([11, 23, dims[0], dims[1]], 0.75), None);
+        }
     }
 }

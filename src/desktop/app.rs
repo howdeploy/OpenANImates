@@ -740,8 +740,8 @@ struct App {
     /// (Wayland, macOS). The compositor drag only starts once the pointer actually moved, so a
     /// plain click in the strip never hands pointer control to the compositor.
     panel_press: Option<Pos2>,
-    /// Timestamp when native Wayland `ViewportCommand::StartDrag` was issued; Wayland consumes
-    /// `wl_pointer::button(released)` and signals drag end via `wl_pointer::enter` (`PointerMoved`).
+    /// Timestamp when native `ViewportCommand::StartDrag` was issued. Native tracking can consume
+    /// button release and return with pointer re-entry/movement instead (Wayland and AppKit).
     wayland_drag_started: Option<Instant>,
     grab_offset: Vec3,
     grab_origin: Vec3,
@@ -5424,13 +5424,13 @@ impl eframe::App for App {
                     #[cfg(not(feature = "desktop"))]
                     let root_cursor: Option<Pos2> = None;
                     #[cfg(feature = "desktop")]
-                    let is_wayland = self.input_native.is_wayland();
+                    let native_window_drag = self.input_native.uses_native_window_drag();
                     #[cfg(not(feature = "desktop"))]
-                    let is_wayland = false;
+                    let native_window_drag = false;
 
-                    if is_wayland && root_cursor.is_none() {
-                        // Native Wayland compositor drag (`xdg_toplevel_move`): smooth 1:1
-                        // compositor-driven motion across all outputs with zero IPC-poll jitter.
+                    if native_window_drag && root_cursor.is_none() {
+                        // Let the compositor move the window, not per-frame local-pointer deltas.
+                        // AppKit's performWindowDragWithEvent also avoids moving-coordinate feedback.
                         let drag_pos = pointer.or(global_pointer);
                         if let Some(now) = drag_pos {
                             if self.torso_drag_last.is_none() && start.distance(now) >= 4. {
