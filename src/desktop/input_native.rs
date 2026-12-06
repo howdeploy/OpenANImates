@@ -61,7 +61,15 @@ impl Native {
             #[cfg(target_os = "windows")]
             RawWindowHandle::Win32(_) => Backend::Cursor,
             #[cfg(target_os = "macos")]
-            RawWindowHandle::AppKit(_) => Backend::Cursor,
+            RawWindowHandle::AppKit(h) => {
+                // eframe owns this view; CreationContext runs on the AppKit main thread.
+                let view = unsafe { h.ns_view.cast::<objc2_app_kit::NSView>().as_ref() };
+                let window = view.window().ok_or("Нет окна AppKit")?;
+                // WindowServer can cache a shadow of the animated transparent silhouette.
+                // Keep model outlines and the renderer's lighting untouched.
+                window.setHasShadow(false);
+                Backend::Cursor
+            },
             _ => return Err("Система окна не поддерживает сквозной ввод".into()),
         };
         self.backend = Some(backend);
@@ -162,6 +170,11 @@ impl Native {
         }
         #[cfg(not(target_os = "windows"))]
         None
+    }
+
+    pub fn uses_native_window_drag(&self) -> bool {
+        // AppKit/WindowServer tracks the cursor independently of our 3D repaint cadence.
+        cfg!(target_os = "macos") || self.is_wayland()
     }
 
     pub fn is_wayland(&self) -> bool {
@@ -385,4 +398,17 @@ fn cursor(raw: RawWindowHandle) -> Option<(f32, f32)> {
             b.size.height - y
         }) as f32,
     ))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::Native;
+
+    #[test]
+    fn macos_window_drag_uses_native_tracking_not_local_coordinate_feedback() {
+        assert!(
+            Native::default().uses_native_window_drag(),
+            "macOS window movement must use native tracking, not per-frame local-pointer deltas"
+        );
+    }
 }
