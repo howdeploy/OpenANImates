@@ -22,6 +22,7 @@ pub struct Model {
     pub(super) hair_dye: Option<[f32; 3]>,
     pub(super) hair_dye_mix: f32,
     pub(super) dancing: bool,
+    pub(super) turn_pivot: Vec3,
     pub(super) hide_shadow: bool,
     /// Model units per metre, and the pelvis with the height of the floor under it.
     pub(super) metre: f32,
@@ -32,6 +33,8 @@ pub struct Model {
     pub(super) nylon_pose: std::collections::HashMap<usize, Vec<Vec3>>,
     pub(super) grip_passthrough: std::collections::HashSet<usize>,
     pub(super) head_axes:Option<Quat>,
+    pub(super) launch_window: Option<super::rig::task_anim::WindowCue>,
+    pub(super) notebook: Option<super::rig::notebook::Notebook>,
     pub(super) fragment_faces: Vec<super::surface_gl::Face>,
     pub(super) single_page: Option<egui::TextureId>,
     pub(super) lighting: Vec<Option<super::material::FacePaint>>,
@@ -104,6 +107,9 @@ pub(super) fn paint_hammer(painter: &egui::Painter, origin: Pos2, effect: Option
 }
 
 impl Model {
+    pub(super) fn mannequin_turn_pivot(state: &Companion) -> Vec3 {
+        vec3(-0.06525 * state.turn_style.sign(), 0., 0.0405)
+    }
     fn gloss_surface(&self, index: usize) -> Option<Surface> {
         let p = self.lighting.get(index).copied().flatten()?;
         let set = &self.materials[p.part as usize];
@@ -256,7 +262,7 @@ impl Model {
     }
     /// A solid of revolution about the Y axis of `rot`: `profile` gives a radius and a height
     /// from the top down.
-    fn lathe(&mut self, center: Vec3, rot: Quat, profile: &[(f32, f32)], color: Color32) {
+    pub(super) fn lathe(&mut self, center: Vec3, rot: Quat, profile: &[(f32, f32)], color: Color32) {
         let point = |row: usize, col: usize| {
             let (radius, height) = profile[row];
             let b = col as f32 * TAU / 14.0;
@@ -277,7 +283,7 @@ impl Model {
     fn cylinder(&mut self, center: Vec3, rot: Quat, radius: f32, half: f32, color: Color32) {
         self.lathe(center, rot, &[(0., half), (radius, half), (radius, -half), (0., -half)], color);
     }
-    fn block(&mut self, center: Vec3, rot: Quat, size: Vec3, color: Color32) {
+    pub(super) fn block(&mut self, center: Vec3, rot: Quat, size: Vec3, color: Color32) {
         let half = size * 0.5;
         for (n, u, v) in [
             (Vec3::X, Vec3::Y, Vec3::Z), (Vec3::NEG_X, Vec3::Z, Vec3::Y),
@@ -317,6 +323,9 @@ impl Model {
         }
     }
     pub(super) fn animate_props(&mut self, s: &Companion) {
+        if let Some(notebook) = self.notebook {
+            notebook.draw(self);
+        }
         if self.can.is_some() {
             self.draw_can(s);
         } else if let Some((Effect::Spray, p)) = s.effect() {
@@ -381,6 +390,9 @@ impl Model {
         }
         for (_, p) in &mut self.anchors {
             *p = rotation * *p;
+        }
+        if let Some(window) = &mut self.launch_window {
+            window.at = rotation * window.at;
         }
         for p in &mut self.unique {
             *p = rotation * *p;
@@ -571,7 +583,7 @@ impl Model {
         reach: Option<(Target, Vec3)>,
         speech: super::SpeechPose,
     ) -> Self {
-        let mut m = Self::default();
+        let mut m = Self { turn_pivot: Self::mannequin_turn_pivot(s), ..Self::default() };
         let skin = Color32::from_rgb(223, 180, 148);
         let graphite = Color32::from_rgb(55, 62, 73);
         let hair = match s.visible_hair_color() {
@@ -608,11 +620,24 @@ impl Model {
         let blend = s.back_stance();
         let recoil = s.back_recoil();
         let body = super::stance::Body::mannequin(pivot);
-        let shift = body.shift(blend, recoil);
-        let upper_rot = body.pitch(0.106 * blend + 0.027 * recoil);
-        let pelvis_rot = body.pitch(0.061 * blend + 0.027 * recoil);
+        let turn = if reach.is_none() && s.contact.is_none() && s.activity() == Activity::Idle && s.effect().is_none() {
+            super::rig::back_turn::Frame::sample(s)
+        } else {
+            Default::default()
+        };
+        let swap = super::rig::task_anim::avatar_change_motion();
+        let (dip, raise, yaw) = s.avatar_swap_time.map_or((0., 0., 0.), |t| swap.pose(t));
+        let posed = blend > 0. || turn.active() || turn.attention > 0. || dip > 0. || raise > 0.;
+        let toes = [0.145, -0.145].map(|x| vec3(x, -0.916, 0.090));
+        let marks = turn.marks(m.turn_pivot, toes);
+        let shift = body.shift(blend, recoil) + turn.shift(body, toes, marks)
+            - vec3(0., 1., 0.48) * (dip * body.length * swap.depth);
+        let upper_rot = Quat::from_rotation_y(0.32 * turn.lead + 0.27 * turn.gaze.x + yaw)
+            * body.pitch(0.106 * blend + 0.027 * recoil + 0.115 * turn.attention + turn.torso_pitch + swap.torso_pitch(dip, raise));
+        let hip_turn = Quat::from_rotation_y(yaw * 0.4);
+        let pelvis_rot = hip_turn * body.pitch(0.061 * blend + 0.027 * recoil);
         let transform = |p: Vec3, q: Quat| {
-            if blend == 0. {
+            if !posed {
                 p
             } else {
                 pivot + shift + q * (p - pivot)
@@ -745,7 +770,7 @@ impl Model {
                 Some(Target::Head),
             ),
         }
-        if blend > 0. {
+        if posed {
             for face in &mut m.faces {
                 face.vertices = face.vertices.map(upper);
             }
@@ -798,6 +823,9 @@ impl Model {
                 upper(rest_hand),
                 upper(hand),
             );
+            let gather = upper_rot * vec3(side * 0.12, -0.31, 0.28);
+            let lift = upper_rot * vec3(side * 0.19, 0.40, 0.10);
+            let hand = hand.lerp(shoulder + gather.lerp(lift, raise), raise + (1. - raise) * 0.7 * dip);
             let goal = reach
                 .filter(|(part, _)| *part == target)
                 .map_or(hand, |(_, p)| p);
@@ -811,12 +839,12 @@ impl Model {
             } else {
                 Target::RightFoot
             };
-            let hip = shift
-                + vec3(
+            let hip = vec3(
                     side * 0.115 + balance * 0.64,
                     -0.18 - balance.abs() * 0.22,
                     0.0,
                 );
+            let hip = pivot + shift + hip_turn * (hip - pivot);
             let rest_ankle = hip + vec3(side * 0.03, -0.69, -0.015);
             let rest_knee = hip + vec3(side * 0.02, -0.35, 0.058);
             let (rise, stride) = s.step_offset(side);
@@ -824,7 +852,9 @@ impl Model {
                 vec3(side * 0.145 + 0.10 * s.torso_lean, -0.87 + rise + 0.065 * s.torso_hold, -0.015 + stride - 0.105 * s.torso_hold),
                 |(_, p)| p,
             );
-            let (knee, ankle) = super::ik::solve(hip, rest_knee, rest_ankle, goal, Vec3::Z);
+            let leg = usize::from(side < 0.);
+            let (goal, foot_rot) = turn.foot(leg, body, goal, toes[leg], marks[leg]);
+            let (knee, ankle) = super::ik::solve(hip, rest_knee, rest_ankle, goal, foot_rot * Vec3::Z);
             m.anchors.push((foot, ankle));
             m.limb(
                 hip,
@@ -841,9 +871,9 @@ impl Model {
                 None,
             );
             m.ball(
-                ankle + vec3(0.0, -0.052, 0.06),
+                ankle + foot_rot * vec3(0.0, -0.052, 0.06),
                 vec3(0.084, 0.066, 0.13),
-                rot,
+                foot_rot,
                 cloth,
                 Some(foot),
             );
@@ -928,9 +958,11 @@ impl Model {
         if s.censor() {
             m.censor = Some([upper(vec3(sway, 0.22, 0.)), pelvis(vec3(sway, -0.19, 0.))]);
         }
-        if speech != super::SpeechPose::default() || s.head_impact.angle != 0. || s.head_impact.roll != 0. || s.torso_hold > 0. {
+        if turn.active() || turn.attention > 0. || speech != super::SpeechPose::default()
+            || s.head_impact.angle != 0. || s.head_impact.roll != 0. || s.torso_hold > 0. {
             let pivot = upper(vec3(sway, 0.48, 0.));
-            let r = Quat::from_rotation_x(speech.nod + s.head_impact.angle - 0.08 * s.torso_hold)
+            let r = Quat::from_rotation_y(0.65 * turn.lead + 0.51 * turn.gaze.x)
+                * Quat::from_rotation_x(speech.nod + s.head_impact.angle - 0.08 * s.torso_hold + turn.gaze.y)
                 * Quat::from_rotation_z(speech.sway + s.head_impact.roll + 0.10 * s.torso_lean);
             for f in m
                 .faces
@@ -1098,11 +1130,17 @@ impl View {
         }
     }
 
-    pub(super) fn for_state(rect: Rect, zoom: f32, state: &Companion) -> Self {
-        Self {
-            yaw: 0.08 + PI * state.turn_fraction(),
-            ..Self::new(rect, zoom, state.pose)
-        }
+    pub(super) fn for_state(rect: Rect, zoom: f32, state: &Companion, pivot: Vec3) -> Self {
+        let mut view = Self::new(rect, zoom, Pose::Front);
+        view.turn(state, pivot);
+        view
+    }
+
+    pub(super) fn turn(&mut self, state: &Companion, pivot: Vec3) {
+        let yaw = state.turn_yaw();
+        let travel = self.rot() * (pivot - Quat::from_rotation_y(yaw) * pivot);
+        self.center += egui::vec2(travel.x, -travel.y) * self.scale;
+        self.yaw += yaw;
     }
     pub(super) fn pitch(&self) -> f32 {
         self.pitch
@@ -1391,6 +1429,7 @@ pub(super) fn model_rgb(
         Rect::from_min_size(Pos2::ZERO, egui::vec2(side as f32, side as f32)),
         state.distance_scale(),
         state,
+        model.turn_pivot,
     );
     let mut frame = [30, 38, 48].repeat(size * size);
     for (rect, alpha) in view.shadow_rows(&model) {

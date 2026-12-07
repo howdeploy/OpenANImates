@@ -7,6 +7,7 @@ use std::{
     os::unix::{
         fs::{FileTypeExt, MetadataExt, PermissionsExt},
         net::UnixStream,
+        process::CommandExt,
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -276,21 +277,256 @@ fn find_app<'a>(reg: &'a AppRegistry, query: &str) -> Option<&'a AppEntry> {
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct DiscoveredApp {
+    id: String,
+    name: String,
+    generic_name: Option<String>,
+    command: String,
+    args: Vec<String>,
+    desktop_file: String,
+}
+
+fn desktop_entry_dirs() -> Vec<PathBuf> {
+    let mut dirs_out = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        dirs_out.push(home.join(".local/share/applications"));
+        dirs_out.push(home.join(".local/share/flatpak/exports/share/applications"));
+    }
+    dirs_out.push(PathBuf::from("/usr/local/share/applications"));
+    dirs_out.push(PathBuf::from("/usr/share/applications"));
+    dirs_out.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+    dirs_out
+}
+
+/// Splits a freedesktop `Exec=` line into tokens, handling simple quotes/escapes and stripping
+/// field codes (`%u`, `%U`, `%f`, `%F`, `%i`, `%c`, `%k`, etc.).
+fn parse_desktop_exec(raw: &str) -> Option<(String, Vec<String>)> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = raw.trim().chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some('"') if ch == '\\' => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                }
+            }
+            Some(_) => cur.push(ch),
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        cur.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+                _ => cur.push(ch),
+            },
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    // Skip leading `env KEY=VAL ...` wrapper if present.
+    let mut idx = 0;
+    if tokens.first().map(String::as_str) == Some("env") {
+        idx = 1;
+        while idx < tokens.len() && tokens[idx].contains('=') {
+            idx += 1;
+        }
+    }
+    let program = tokens.get(idx)?.clone();
+    let args: Vec<String> = tokens
+        .into_iter()
+        .skip(idx + 1)
+        .filter(|tok| {
+            !(tok.len() == 2
+                && tok.starts_with('%')
+                && matches!(
+                    tok.as_bytes()[1],
+                    b'f' | b'F' | b'u' | b'U' | b'd' | b'D' | b'n' | b'N' | b'i' | b'c' | b'k' | b'v' | b'm'
+                ))
+        })
+        .collect();
+    Some((program, args))
+}
+
+fn parse_desktop_file(path: &Path) -> Option<DiscoveredApp> {
+    let raw = fs::read_to_string(path).ok()?;
+    let mut in_entry = false;
+    let mut entry_type = String::new();
+    let mut name = String::new();
+    let mut generic_name: Option<String> = None;
+    let mut exec_line = String::new();
+    let mut try_exec: Option<String> = None;
+    let mut hidden = false;
+    let mut no_display = false;
+    let mut terminal = false;
+
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.trim() {
+            "Type" => entry_type = v.to_owned(),
+            "Name" if name.is_empty() => name = v.to_owned(),
+            "GenericName" if generic_name.is_none() => generic_name = Some(v.to_owned()),
+            "Exec" if exec_line.is_empty() => exec_line = v.to_owned(),
+            "TryExec" => try_exec = Some(v.to_owned()),
+            "Hidden" => hidden = v.eq_ignore_ascii_case("true"),
+            "NoDisplay" => no_display = v.eq_ignore_ascii_case("true"),
+            "Terminal" => terminal = v.eq_ignore_ascii_case("true"),
+            _ => {}
+        }
+    }
+    if entry_type != "Application" || hidden || no_display || terminal || name.is_empty() || exec_line.is_empty() {
+        return None;
+    }
+    if let Some(te) = try_exec.as_deref() {
+        resolve_command(te)?;
+    }
+    let (command, args) = parse_desktop_exec(&exec_line)?;
+    resolve_command(&command)?;
+    let stem = path.file_stem()?.to_string_lossy().to_lowercase();
+    Some(DiscoveredApp {
+        id: stem,
+        name,
+        generic_name,
+        command,
+        args,
+        desktop_file: path.to_string_lossy().into_owned(),
+    })
+}
+
+fn scan_desktop_entries(query: Option<&str>, limit: usize) -> Vec<DiscoveredApp> {
+    let q = query.map(normalize_text).filter(|s| !s.is_empty());
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in desktop_entry_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+                continue;
+            }
+            let Some(app) = parse_desktop_file(&path) else {
+                continue;
+            };
+            if !seen_ids.insert(app.id.clone()) {
+                continue;
+            }
+            if let Some(ref needle) = q {
+                let id = normalize_text(&app.id);
+                let name = normalize_text(&app.name);
+                let generic = app.generic_name.as_deref().map(normalize_text).unwrap_or_default();
+                let cmd = normalize_text(&app.command);
+                let matched = id.contains(needle)
+                    || needle.contains(&id)
+                    || name.contains(needle)
+                    || needle.contains(&name)
+                    || (!generic.is_empty() && generic.contains(needle))
+                    || cmd.contains(needle);
+                if !matched {
+                    continue;
+                }
+            }
+            out.push(app);
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+fn spawn_detached_linux(program: &Path, args: &[String], extra_args: &[String]) -> Result<(), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    for arg in extra_args {
+        if !arg.contains('\0') {
+            cmd.arg(arg);
+        }
+    }
+    for (key, _) in std::env::vars() {
+        if key.starts_with("OPENANIMATES_") || key.starts_with("ANTIGRAVITY_") {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd.env_remove("HTTP_PROXY")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("ALL_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("all_proxy")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // Detach the launched desktop app into its own session so it survives companion shutdown
+    // and never receives terminal/job-control signals meant for OpenANImates.
+    unsafe {
+        cmd.pre_exec(|| {
+            let _ = libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Не удалось запустить {}: {e}", program.display()))?;
+    // Brief health check to catch immediate startup errors (bad flags, missing shared libs).
+    std::thread::sleep(Duration::from_millis(120));
+    match child.try_wait() {
+        Ok(Some(status)) if !status.success() => {
+            return Err(format!(
+                "Приложение {} сразу завершилось с кодом {}",
+                program.display(),
+                status
+            ));
+        }
+        Ok(Some(_)) => return Ok(()),
+        Ok(None) | Err(_) => {}
+    }
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 pub fn launcher_schema() -> Value {
     json!({
         "name": "desktop_launcher",
-        "description": "Manage and launch desktop applications on the user's Linux PC (terminal, browser, editor, etc.). Actions: 'list' (show configured apps and config file path), 'launch' (open an app by id, name, or Russian/English alias), 'set' (add or update an app in desktop-apps.json after confirming with the user), 'remove' (delete an app by id).",
+        "description": "Manage and launch desktop applications on the user's Linux PC (terminal, browser, editor, Discord, Telegram, Steam, etc.). Actions: 'list' (show configured apps in desktop-apps.json), 'discover' (scan installed Linux .desktop apps optionally filtered by 'app'), 'launch' (open an app by id/name/alias; checks desktop-apps.json first, then falls back to installed .desktop apps), 'set' (add or update an app in desktop-apps.json), 'remove' (delete an app by id).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "launch", "set", "remove"],
+                    "enum": ["list", "discover", "launch", "set", "remove"],
                     "description": "Operation to perform."
                 },
                 "app": {
                     "type": "string",
-                    "description": "For 'launch' or 'remove': app id, name, or alias (e.g. 'terminal', 'терминал', 'browser', 'blender')."
+                    "description": "For 'launch', 'discover', or 'remove': app id, name, or alias (e.g. 'terminal', 'терминал', 'browser', 'discord', 'blender')."
                 },
                 "id": {
                     "type": "string",
@@ -342,6 +578,20 @@ pub fn handle_launcher(arguments: &Value, active: &dyn Fn() -> bool) -> Result<V
             "config_path": config_str,
             "apps": reg.apps,
         })),
+        "discover" => {
+            let query = arguments["app"]
+                .as_str()
+                .or_else(|| arguments["id"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let found = scan_desktop_entries(query, 40);
+            Ok(json!({
+                "ok": true,
+                "query": query,
+                "count": found.len(),
+                "apps": found,
+            }))
+        }
         "launch" => {
             let query = arguments["app"]
                 .as_str()
@@ -349,28 +599,74 @@ pub fn handle_launcher(arguments: &Value, active: &dyn Fn() -> bool) -> Result<V
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or("Для launch укажите параметр app")?;
-            let Some(entry) = find_app(&reg, query) else {
-                let known: Vec<_> = reg
-                    .apps
-                    .iter()
-                    .map(|a| json!({"id": a.id, "name": a.name, "aliases": a.aliases}))
-                    .collect();
-                return Ok(json!({
-                    "ok": false,
-                    "status": "not_configured",
-                    "requested": query,
-                    "config_path": config_str,
-                    "known_apps": known,
-                    "hint": "Приложение ещё не назначено в конфиге. Спроси у пользователя команду или путь запуска и сохрани через desktop_launcher(action='set')."
-                }));
+            let extra_args: Vec<String> = arguments["extra_args"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .filter(|s| !s.contains('\0'))
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let (app_id, app_name, command_str, default_args, source) = if let Some(entry) = find_app(&reg, query) {
+                (
+                    entry.id.clone(),
+                    entry.name.clone(),
+                    entry.command.clone(),
+                    entry.args.clone(),
+                    "registry",
+                )
+            } else {
+                let discovered = scan_desktop_entries(Some(query), 8);
+                let q_norm = normalize_text(query);
+                let exact = discovered.iter().find(|d| {
+                    normalize_text(&d.name) == q_norm || normalize_text(&d.id) == q_norm
+                });
+                let picked = exact.or_else(|| (discovered.len() == 1).then(|| &discovered[0]));
+                if let Some(d) = picked {
+                    (
+                        d.id.clone(),
+                        d.name.clone(),
+                        d.command.clone(),
+                        d.args.clone(),
+                        "desktop_entry",
+                    )
+                } else {
+                    let known: Vec<_> = reg
+                        .apps
+                        .iter()
+                        .map(|a| json!({"id": a.id, "name": a.name, "aliases": a.aliases}))
+                        .collect();
+                    return Ok(json!({
+                        "ok": false,
+                        "status": if discovered.is_empty() { "not_configured" } else { "ambiguous" },
+                        "requested": query,
+                        "config_path": config_str,
+                        "known_apps": known,
+                        "discovered_candidates": discovered,
+                        "hint": if discovered.is_empty() {
+                            "Приложение не найдено ни в desktop-apps.json, ни среди .desktop-файлов. Попробуй action='discover' или спроси команду у пользователя и сохрани через action='set'."
+                        } else {
+                            "Найдено несколько похожих .desktop-приложений. Уточни выбор и передай точный id или сохрани нужное через action='set'."
+                        }
+                    }));
+                }
             };
-            let Some(program) = resolve_command(&entry.command) else {
+
+            let Some(program) = resolve_command(&command_str) else {
+                crate::agent_task::hub().finish_app_launch(
+                    &app_name,
+                    false,
+                    Some("command_not_found".into()),
+                );
                 return Ok(json!({
                     "ok": false,
                     "status": "command_not_found",
-                    "app": entry.id,
-                    "name": entry.name,
-                    "command": entry.command,
+                    "app": app_id,
+                    "name": app_name,
+                    "command": command_str,
                     "config_path": config_str,
                     "hint": "Команда не найдена в системе. Спроси у пользователя правильный путь/команду и обнови через desktop_launcher(action='set')."
                 }));
@@ -378,43 +674,31 @@ pub fn handle_launcher(arguments: &Value, active: &dyn Fn() -> bool) -> Result<V
             if !active() {
                 return Err("Запрос рабочего стола истёк".into());
             }
-            let mut cmd = Command::new(&program);
-            cmd.args(&entry.args);
-            if let Some(extra) = arguments["extra_args"].as_array() {
-                for item in extra {
-                    if let Some(s) = item.as_str() {
-                        if !s.contains('\0') {
-                            cmd.arg(s);
-                        }
-                    }
+
+            crate::agent_task::hub().begin_app_launch(&app_id, &app_name);
+            match spawn_detached_linux(&program, &default_args, &extra_args) {
+                Ok(()) => {
+                    crate::agent_task::hub().finish_app_launch(&app_name, true, None);
+                    Ok(json!({
+                        "ok": true,
+                        "started": app_name,
+                        "id": app_id,
+                        "source": source,
+                        "command": program.to_string_lossy(),
+                    }))
+                }
+                Err(err) => {
+                    crate::agent_task::hub().finish_app_launch(&app_name, false, Some(err.clone()));
+                    Ok(json!({
+                        "ok": false,
+                        "status": "exited_early",
+                        "app": app_id,
+                        "name": app_name,
+                        "command": program.to_string_lossy(),
+                        "error": err,
+                    }))
                 }
             }
-            let mut child = cmd
-                .env_remove("OPENANIMATES_API_KEY")
-                .env_remove("OPENANIMATES_DSH_API_KEY")
-                .env_remove("OPENANIMATES_STT_KEY")
-                .env_remove("OPENANIMATES_TTS_KEY")
-                .env_remove("OPENANIMATES_TELEGRAM_TOKEN")
-                .env_remove("HTTP_PROXY")
-                .env_remove("HTTPS_PROXY")
-                .env_remove("ALL_PROXY")
-                .env_remove("http_proxy")
-                .env_remove("https_proxy")
-                .env_remove("all_proxy")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Не удалось запустить {}: {e}", entry.name))?;
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            Ok(json!({
-                "ok": true,
-                "started": entry.name,
-                "id": entry.id,
-                "command": program.to_string_lossy(),
-            }))
         }
         "set" => {
             let raw_id = arguments["id"]
@@ -511,7 +795,7 @@ pub fn handle_launcher(arguments: &Value, active: &dyn Fn() -> bool) -> Result<V
                 "config_path": config_str,
             }))
         }
-        _ => Err("Неизвестный action: используйте list, launch, set или remove".into()),
+        _ => Err("Неизвестный action: используйте list, discover, launch, set или remove".into()),
     }
 }
 

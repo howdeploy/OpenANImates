@@ -22,8 +22,12 @@ mod tests {
         assert_eq!(c.turn_fraction(), 0.);
         c.advance(Companion::TURN_MS / 2);
         assert_eq!(c.turn_fraction(), 0.5);
+        let style = c.turn_style;
         c.act(Action::Pose(Pose::Front)).unwrap();
         assert_eq!(c.turn_fraction(), 0.5);
+        assert_eq!(c.turn_style.support(), style.support());
+        assert_eq!(c.turn_style.step_width, style.step_width);
+        assert_eq!(c.turn_style.torso_tilt, style.torso_tilt);
         c.advance(Companion::TURN_MS / 2);
         assert_eq!(c.turn_fraction(), 0.25);
         c.advance(Companion::TURN_MS / 2);

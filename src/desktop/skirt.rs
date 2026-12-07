@@ -3266,11 +3266,10 @@ impl Simulation {
             }
             let pre_lifted = !lifted_cols.is_empty();
             let any_hold = pre_lifted || max_hold > 0.01;
-            let smooth_w = if mesh.swing.is_none() || any_limb_tilted || rel_col_move > 0.0005 * scale || max_hold > 0.0 {
-                1.0
-            } else {
-                0.0
-            };
+            // Always keep smooth collision mode active so `is_pelvis_cap` matches bind-pose
+            // `margins_with_sag` and sub-millimetre idle collider motion (e.g. forearm in OpenANI-1)
+            // never flips collision geometry between frames.
+            let smooth_w = 1.0_f32;
             let substep_eval = ColliderEval::new(
                 up_dir,
                 smooth_w,
@@ -3732,11 +3731,7 @@ impl Simulation {
         let final_hold = cloth.contact_hold.iter().copied().fold(0.0f32, f32::max);
         cloth.surface_release = if final_limb_tilted { 1. } else { (cloth.surface_release - dt / 0.30).max(0.) };
         let recovery = cloth.surface_release;
-        let final_smooth_w = if mesh.swing.is_none() || final_limb_tilted || rel_col_move > 0.0005 * scale || final_hold > 0.0 {
-            1.0
-        } else {
-            0.0
-        };
+        let final_smooth_w = 1.0_f32;
         let bind_eval = ColliderEval::new(
             final_up,
             final_smooth_w,

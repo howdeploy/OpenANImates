@@ -1,5 +1,6 @@
 //! Deterministic companion interactions. Every duration is in milliseconds.
 mod actions;
+pub mod agent_task;
 pub mod wardrobe;
 pub use actions::{resolve_action, Action, Effect, Event};
 #[cfg(feature = "packages")]
@@ -257,6 +258,25 @@ impl HeadImpact {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct TurnStyle {
+    mirrored: bool,
+    step_width: f32,
+    torso_tilt: f32,
+}
+
+impl TurnStyle {
+    fn draw(at: u64) -> Self {
+        use std::hash::{BuildHasher, RandomState};
+        let bits = RandomState::new().hash_one(at).to_le_bytes();
+        let signed = |b: u8| 2. * f32::from(b) / 255. - 1.;
+        Self { mirrored: bits[0] & 1 != 0, step_width: signed(bits[1]), torso_tilt: signed(bits[2]) }
+    }
+
+    fn sign(self) -> f32 { if self.mirrored { -1. } else { 1. } }
+    fn support(self) -> usize { usize::from(!self.mirrored) }
+}
+
 #[derive(Clone, Debug)]
 pub struct Companion {
     #[cfg(feature="chat")]
@@ -307,6 +327,11 @@ pub struct Companion {
     step_from: Option<(f32, u64, u64)>,
     reaction_until: Option<u64>,
     turn_from: Option<(f32, u64)>,
+    turn_style: TurnStyle,
+    avatar_swap_time: Option<f32>,
+    inspecting_screen: bool,
+    screen_started: u64,
+    screen_focus: f32,
     dance_return: Option<u64>,
     back_tap: Option<u64>,
 }
@@ -361,6 +386,11 @@ impl Default for Companion {
             step_from: None,
             reaction_until: None,
             turn_from: None,
+            turn_style: TurnStyle::default(),
+            avatar_swap_time: None,
+            inspecting_screen: false,
+            screen_started: 0,
+            screen_focus: 0.,
             dance_return: None,
             back_tap: None,
         }
@@ -368,16 +398,35 @@ impl Default for Companion {
 }
 
 impl Companion {
-    pub const TURN_MS: u64 = 1100;
+    pub const TURN_MS: u64 = 1950;
     fn ease(age: u64, duration: u64) -> f32 {
         let t = (age as f32 / duration as f32).clamp(0., 1.);
         t * t * t * (t * (t * 6. - 15.) + 10.)
     }
+    fn facing_back(&self) -> bool {
+        self.pose == Pose::Back || self.inspecting_screen
+    }
     pub fn turn_fraction(&self) -> f32 {
-        let end = if self.pose == Pose::Back { 1. } else { 0. };
+        let end = if self.facing_back() { 1. } else { 0. };
         self.turn_from.map_or(end, |(from, at)| {
-            from + (end - from) * Self::ease(self.now.saturating_sub(at), Self::TURN_MS)
+            let t = (self.now.saturating_sub(at) as f32 / Self::TURN_MS as f32).min(1.);
+            // Ramp speed over the outer quarters and cruise through the weight transfer.
+            let half = t.min(1. - t);
+            let u = (4. * half).min(1.);
+            let distance = (0.25 * u.powi(3) * (1. - 0.5 * u) + (half - 0.25).max(0.)) / 0.75;
+            let progress = if t <= 0.5 { distance } else { 1. - distance };
+            from + (end - from) * progress
         })
+    }
+    fn turn_yaw(&self) -> f32 {
+        std::f32::consts::PI * self.turn_style.sign() * self.turn_fraction()
+    }
+    fn begin_turn(&mut self, to_back: bool) {
+        let from = self.turn_fraction();
+        if to_back && from == 0. {
+            self.turn_style = TurnStyle::draw(self.now);
+        }
+        self.turn_from = Some((from, self.now));
     }
     pub fn back_stance(&self) -> f32 {
         if self.activity == Activity::Dance {
@@ -385,7 +434,7 @@ impl Companion {
         }
         let p = ((self.turn_fraction() - 0.35) / 0.65).clamp(0., 1.);
         let lean = p * p * p * (p * (p * 6. - 15.) + 10.);
-        lean * self
+        lean * (1. - self.screen_focus) * self
             .dance_return
             .map_or(1., |at| Self::ease(self.now.saturating_sub(at), 550))
     }
@@ -396,11 +445,23 @@ impl Companion {
         }) * self.back_stance()
     }
     pub fn turn_to(&mut self, pose: Pose) {
-        if pose != self.pose {
-            let from = self.turn_fraction();
-            self.pose = pose;
-            self.turn_from = Some((from, self.now));
+        if !self.inspecting_screen && pose != self.pose {
+            self.begin_turn(pose == Pose::Back);
         }
+        self.pose = pose;
+    }
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    fn inspect_screen(&mut self, active: bool) {
+        if self.inspecting_screen == active {
+            return;
+        }
+        if self.pose == Pose::Front {
+            self.begin_turn(active);
+        }
+        if active && self.screen_focus == 0. {
+            self.screen_started = self.now;
+        }
+        self.inspecting_screen = active;
     }
     pub const LIFT_MS: u64 = 30_000;
     pub fn now(&self) -> u64 {
@@ -571,6 +632,12 @@ impl Companion {
     pub fn advance(&mut self, ms: u64) {
         let before = self.reaction;
         self.now = self.now.saturating_add(ms);
+        let fade = ms as f32 / 450.;
+        self.screen_focus = if self.inspecting_screen {
+            (self.screen_focus + fade).min(1.)
+        } else {
+            (self.screen_focus - fade).max(0.)
+        };
         let dt = ms as f32 * 0.001;
         let held = self.contact.as_ref().is_some_and(|c| c.target == Target::Torso);
         let blend = 1. - (-dt * if held { 10. } else { 7. }).exp();

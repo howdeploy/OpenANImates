@@ -1,5 +1,6 @@
 #[path = "articulation.rs"]
 mod articulation;
+mod avatar_change;
 #[cfg(all(feature="desktop",not(target_os="android")))]
 mod live;
 #[cfg(all(feature="desktop",not(target_os="android")))]
@@ -364,6 +365,7 @@ enum EngineSubtab {
     Physics,
     Body,
     Lighting,
+    Openani,
     Misc,
 }
 
@@ -500,6 +502,15 @@ const SETTINGS_SEARCH: &[SettingsSearchEntry] = &[
         harness: None,
     },
     SettingsSearchEntry {
+        title: "OpenANI-1",
+        section: "Опции движка",
+        keywords: "openani openani-1 idle behavior preset calm lively weight shift amplitude smoothing поведение пресет спокойный живой перенос веса амплитуда сглаживание",
+        page: SettingsPage::Engine,
+        scene: None,
+        engine: Some(EngineSubtab::Openani),
+        harness: None,
+    },
+    SettingsSearchEntry {
         title: "Прочее",
         section: "Опции движка",
         keywords: "misc censor bars debug прочее цензура полоски",
@@ -596,6 +607,14 @@ enum AvatarSelection {
     File(PathBuf),
     Outfit,
     Previous,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathPickTarget {
+    DanceCatalog,
+    CompanionMemory,
+    AgentMemory,
+    DshRuntime,
 }
 
 #[derive(Default)]
@@ -705,7 +724,6 @@ struct App {
     avatar_files: AvatarFiles,
     last_package: Option<PathBuf>,
     loaded_path: String,
-    dance_path: String,
     dance_catalog_path: Option<std::path::PathBuf>,
     /// The scale on screen; it follows `target_zoom`.
     zoom: f32,
@@ -717,6 +735,7 @@ struct App {
     frame_bg_input: String,
     backdrop: backdrop::Backdrop,
     bg_picker: Option<std::sync::mpsc::Receiver<Option<PathBuf>>>,
+    path_picker: Option<(PathPickTarget, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
     convert_job: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     ledge_settings: LedgeSettings,
     ledge: ledge::LedgeTracker,
@@ -752,6 +771,7 @@ struct App {
     releasing: Option<Release>,
     /// An outfit being changed with a snap of the fingers.
     switching: Option<Switch>,
+    avatar_change: Option<avatar_change::Change>,
     /// An authored motion being played: its name, when it began, and how many knocks have landed.
     performing: Option<(String, u64, usize)>,
     /// Whether the angry emotion burst before the final 3 hard knocks has already fired.
@@ -860,7 +880,6 @@ impl Default for App {
             avatar_files: Default::default(),
             last_package: None,
             loaded_path: String::new(),
-            dance_path: String::new(),
             dance_catalog_path: None,
             zoom: 1.,
             target_zoom: 1.,
@@ -870,6 +889,7 @@ impl Default for App {
             frame_bg_input: String::new(),
             backdrop: backdrop::Backdrop::default(),
             bg_picker: None,
+            path_picker: None,
             convert_job: None,
             ledge_settings: LedgeSettings::default(),
             ledge: ledge::LedgeTracker::default(),
@@ -894,6 +914,7 @@ impl Default for App {
             grab_velocity: Vec3::ZERO,
             releasing: None,
             switching: None,
+            avatar_change: None,
             performing: None,
             knock_angry_triggered: false,
             knock_anchor: None,
@@ -1196,7 +1217,6 @@ impl App {
         self.notice = p.avatar_error.clone().unwrap_or_default();
         self.saved = p.clone();
         if let Some(path) = &p.dance_catalog {
-            self.dance_path = path.display().to_string();
             self.dance_catalog_path = Some(path.clone());
             self.set_dance_catalog(Some(path))?;
         } else if let Some(catalog) = dance::Catalog::discover() {
@@ -1384,9 +1404,12 @@ impl App {
         self.answer_knock_at = None;
         self.end_performance();
         if let Some(Resource::Animated(r)) = &mut next {
-            // Play a short welcoming mini-dance + spin on character load/switch; on mid-snap
-            // outfit swaps of the same character, go straight into calm neutral idle sway.
-            let start_t = if self.switching.is_some() { rig::intro::INTRO_DURATION } else { 0.0 };
+            // A covered character change and a wardrobe snap both reveal the standing pose.
+            let start_t = if self.switching.is_some() || self.state.avatar_swap_time.is_some() {
+                rig::intro::duration()
+            } else {
+                0.
+            };
             r.warmup = Some((start_t, 1.0));
             r.live_blend = 0.0;
         }
@@ -1846,11 +1869,8 @@ impl App {
                 if !self.saved.characters.contains(&manifest) {
                     self.saved.characters.push(manifest.clone());
                 }
-                if let Err(e) = self.switch_avatar(ctx, Some(&manifest)) {
-                    self.notice = format!("Пакет собран, но не открылся: {e}");
-                } else {
-                    self.notice = "Модель сконвертирована в OpenANI-1 и загружена".into();
-                }
+                self.request_avatar_change(ctx, AvatarSelection::Package(manifest));
+                self.notice = "Модель сконвертирована в OpenANI-1".into();
             }
             Err(msg) if msg.is_empty() => {
                 self.notice.clear();
@@ -2003,10 +2023,7 @@ impl App {
                     return;
                 };
                 if let Some(sel) = selection {
-                    if let Err(e) = self.select_avatar(ctx, sel) {
-                        self.notice = e;
-                        self.menu = None;
-                    }
+                    self.request_avatar_change(ctx, sel);
                 } else {
                     self.settings = true;
                     self.open_avatar_files(SettingsPage::ModelFiles);
@@ -2716,6 +2733,41 @@ impl App {
                 }
             }
         }
+        if let Some((target, rx)) = &self.path_picker {
+            let target = *target;
+            match rx.try_recv() {
+                Ok(Some(path)) => {
+                    self.path_picker = None;
+                    match target {
+                        PathPickTarget::DanceCatalog => {
+                            let result = std::path::absolute(&path)
+                                .map_err(|e| e.to_string())
+                                .and_then(|abs| self.set_dance_catalog(Some(&abs)));
+                            self.notice = result.err().unwrap_or_default();
+                        }
+                        PathPickTarget::CompanionMemory => {
+                            self.chat.memory.companion_repo = path;
+                            self.changed = Some(Instant::now());
+                        }
+                        PathPickTarget::AgentMemory => {
+                            self.chat.memory.repo = path;
+                            self.changed = Some(Instant::now());
+                        }
+                        PathPickTarget::DshRuntime => {
+                            self.chat.dsh.runtime_dir = Some(path);
+                            self.changed = Some(Instant::now());
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.path_picker = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(120));
+                }
+            }
+        }
         // On Linux/Wayland the transparent window is a fullscreen overlay and the settings panel
         // floats inside it: dragging its title bar must move the egui area, never the OS window,
         // or the whole overlay slides off the output and ledge snapping breaks.
@@ -2770,6 +2822,7 @@ impl App {
                                 (EngineSubtab::Physics, "Физика"),
                                 (EngineSubtab::Body, "Настройка тела"),
                                 (EngineSubtab::Lighting, "Освещение"),
+                                (EngineSubtab::Openani, "OpenANI-1"),
                                 (EngineSubtab::Misc, "Прочее"),
                             ];
                             theme::subtabs(ui, "engine_subtabs", &mut this.engine_tab, &items);
@@ -3489,6 +3542,14 @@ impl App {
                                                 changed = true;
                                             }
                                         }
+                                        EngineSubtab::Openani => {
+                                            #[cfg(feature = "desktop")]
+                                            this.live_behavior_settings(ui);
+                                            #[cfg(not(feature = "desktop"))]
+                                            theme::card(ui, |ui| {
+                                                theme::caption(ui, "OpenANI-1 доступен в настольной сборке.");
+                                            });
+                                        }
                                         EngineSubtab::Misc => {
                                             theme::card_title(ui, "Контент и 18+");
                                             theme::card(ui, |ui| {
@@ -3645,21 +3706,60 @@ impl App {
                                 Dances => {
                                     theme::card_title(ui, "Источник библиотеки");
                                     theme::card(ui, |ui| {
-                                        theme::caption(ui, if cfg!(feature = "packages") {
-                                            "Каталог JSON, папка танцев или файл .me, .unity3d, .bundle"
+                                        let picking = this.path_picker.is_some();
+                                        if let Some(path) = &this.dance_catalog_path {
+                                            let title = path
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().into_owned())
+                                                .unwrap_or_else(|| path.display().to_string());
+                                            theme::value_row(ui, "Подключено", |ui| {
+                                                ui.label(egui::RichText::new(title).strong().color(theme::text()));
+                                            });
+                                            theme::caption(ui, &path.display().to_string());
                                         } else {
-                                            "Каталог танцев · JSON"
-                                        });
-                                        theme::field(ui, &mut this.dance_path);
-                                        ui.horizontal_wrapped(|ui| {
-                                            if ui.add(theme::primary("Подключить")).clicked() {
-                                                let result = std::path::absolute(this.dance_path.trim()).map_err(|e| e.to_string())
-                                                    .and_then(|path| this.set_dance_catalog(Some(&path)));
-                                                this.notice = result.err().unwrap_or_default();
-                                            }
-                                            if this.dance_catalog_path.is_some() && theme::button(ui, "Отключить").clicked() {
-                                                this.notice = this.set_dance_catalog(None).err().unwrap_or_default();
-                                            }
+                                            theme::note(
+                                                ui,
+                                                if cfg!(feature = "packages") {
+                                                    "Выберите папку с танцами, JSON-каталог или пакет .me / .unity3d / .bundle."
+                                                } else {
+                                                    "Выберите папку с танцами или JSON-каталог."
+                                                },
+                                            );
+                                        }
+                                        ui.add_space(4.);
+                                        ui.add_enabled_ui(!picking, |ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                if ui.add(theme::primary("Выбрать папку…")).clicked() {
+                                                    this.path_picker = Some((
+                                                        PathPickTarget::DanceCatalog,
+                                                        backdrop::pick_directory_async(
+                                                            ctx.clone(),
+                                                            "Выберите папку библиотеки танцев",
+                                                        ),
+                                                    ));
+                                                }
+                                                if theme::button(ui, "Выбрать файл…").clicked() {
+                                                    let patterns = if cfg!(feature = "packages") {
+                                                        "*.json *.me *.unity3d *.bundle"
+                                                    } else {
+                                                        "*.json"
+                                                    };
+                                                    this.path_picker = Some((
+                                                        PathPickTarget::DanceCatalog,
+                                                        backdrop::pick_file_async(
+                                                            ctx.clone(),
+                                                            "Выберите каталог или пакет танцев",
+                                                            "Библиотека танцев",
+                                                            patterns,
+                                                        ),
+                                                    ));
+                                                }
+                                                if this.dance_catalog_path.is_some()
+                                                    && theme::quiet(ui, "Отключить").clicked()
+                                                {
+                                                    this.notice = this.set_dance_catalog(None).err().unwrap_or_default();
+                                                }
+                                            });
                                         });
                                         theme::rule(ui);
                                         theme::value_row(ui, "Танцев в библиотеке", |ui| {
@@ -3861,12 +3961,30 @@ impl App {
                                                         (Runtime::Path, "Внешний dsh (PATH)"),
                                                     ]);
                                                     if cfg.runtime != Runtime::Path {
-                                                        theme::caption(ui, "Каталог runtime DSH (пусто для комплекта рядом с приложением)");
-                                                        let mut path = cfg.runtime_dir.as_deref()
-                                                            .map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                                                        if theme::field(ui, &mut path).changed() {
-                                                            cfg.runtime_dir = (!path.trim().is_empty()).then(|| path.trim().into());
-                                                        }
+                                                        theme::rule(ui);
+                                                        let picking = this.path_picker.is_some();
+                                                        let label = cfg
+                                                            .runtime_dir
+                                                            .as_deref()
+                                                            .map(|p| p.display().to_string())
+                                                            .unwrap_or_else(|| "Комплект рядом с приложением".into());
+                                                        theme::value_row(ui, "Каталог runtime DSH", |ui| {
+                                                            if cfg.runtime_dir.is_some() && theme::quiet(ui, "Сбросить").clicked() {
+                                                                cfg.runtime_dir = None;
+                                                            }
+                                                            ui.add_enabled_ui(!picking, |ui| {
+                                                                if theme::button(ui, "Выбрать папку…").clicked() {
+                                                                    this.path_picker = Some((
+                                                                        PathPickTarget::DshRuntime,
+                                                                        backdrop::pick_directory_async(
+                                                                            ctx.clone(),
+                                                                            "Выберите каталог runtime DSH",
+                                                                        ),
+                                                                    ));
+                                                                }
+                                                            });
+                                                        });
+                                                        theme::caption(ui, &label);
                                                     }
                                                 }
                                                 match cfg.selection() {
@@ -3942,11 +4060,28 @@ impl App {
                                                     theme::rule(ui);
                                                     theme::toggle(ui, &mut cfg.desktop, "Разрешить доступ к памяти в этом клиенте и CLI");
                                                     theme::rule(ui);
-                                                    theme::caption(ui, "Абсолютный путь к папке памяти компаньона");
-                                                    let mut cpath = cfg.companion_repo.to_string_lossy().into_owned();
-                                                    if theme::field(ui, &mut cpath).changed() { cfg.companion_repo = cpath.into(); }
-                                                    if cfg.desktop && cfg.companion_repo.as_os_str().is_empty() {
-                                                        theme::alert(ui, "Укажите абсолютный путь к папке для памяти компаньона.");
+                                                    let picking = this.path_picker.is_some();
+                                                    let has_dir = !cfg.companion_repo.as_os_str().is_empty();
+                                                    theme::value_row(ui, "Папка памяти компаньона", |ui| {
+                                                        if has_dir && theme::quiet(ui, "Сбросить").clicked() {
+                                                            cfg.companion_repo = PathBuf::new();
+                                                        }
+                                                        ui.add_enabled_ui(!picking, |ui| {
+                                                            if theme::button(ui, "Выбрать папку…").clicked() {
+                                                                this.path_picker = Some((
+                                                                    PathPickTarget::CompanionMemory,
+                                                                    backdrop::pick_directory_async(
+                                                                        ctx.clone(),
+                                                                        "Выберите папку памяти компаньона",
+                                                                    ),
+                                                                ));
+                                                            }
+                                                        });
+                                                    });
+                                                    if has_dir {
+                                                        theme::caption(ui, &cfg.companion_repo.display().to_string());
+                                                    } else if cfg.desktop {
+                                                        theme::alert(ui, "Выберите папку для памяти компаньона.");
                                                     }
                                                 }
                                             });
@@ -3963,11 +4098,28 @@ impl App {
                                                     theme::rule(ui);
                                                     theme::toggle(ui, &mut cfg.desktop, "Разрешить доступ к памяти в этом клиенте и CLI");
                                                     theme::rule(ui);
-                                                    theme::caption(ui, "Абсолютный путь к папке LLM Wiki агента");
-                                                    let mut path = cfg.repo.to_string_lossy().into_owned();
-                                                    if theme::field(ui, &mut path).changed() { cfg.repo = path.into(); }
-                                                    if cfg.desktop && cfg.repo.as_os_str().is_empty() {
-                                                        theme::alert(ui, "Укажите абсолютный путь к папке Markdown-вики агента.");
+                                                    let picking = this.path_picker.is_some();
+                                                    let has_dir = !cfg.repo.as_os_str().is_empty();
+                                                    theme::value_row(ui, "Папка LLM Wiki агента", |ui| {
+                                                        if has_dir && theme::quiet(ui, "Сбросить").clicked() {
+                                                            cfg.repo = PathBuf::new();
+                                                        }
+                                                        ui.add_enabled_ui(!picking, |ui| {
+                                                            if theme::button(ui, "Выбрать папку…").clicked() {
+                                                                this.path_picker = Some((
+                                                                    PathPickTarget::AgentMemory,
+                                                                    backdrop::pick_directory_async(
+                                                                        ctx.clone(),
+                                                                        "Выберите папку LLM Wiki агента",
+                                                                    ),
+                                                                ));
+                                                            }
+                                                        });
+                                                    });
+                                                    if has_dir {
+                                                        theme::caption(ui, &cfg.repo.display().to_string());
+                                                    } else if cfg.desktop {
+                                                        theme::alert(ui, "Выберите папку Markdown-вики агента.");
                                                     }
                                                     if is_dsh && !dsh_stock && cfg.desktop && !custom_mcp {
                                                         theme::alert(ui, "В «Инструменты → MCP» включите «Профиль подключает MCP личной памяти», чтобы DSH получал инструменты вики.");
@@ -4463,10 +4615,9 @@ impl App {
             }
         }
         if let Some(choice) = avatar_choice {
-            match self.select_avatar(ctx, choice) {
-                Ok(()) => { self.settings_page = Avatar; self.notice.clear(); }
-                Err(error) => self.notice = error,
-            }
+            self.settings_page = Avatar;
+            self.notice.clear();
+            self.request_avatar_change(ctx, choice);
         }
         let outside_click = now - opened > 0.15
             && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
@@ -4606,7 +4757,8 @@ impl App {
                     ui.set_width(width);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.;
-                        let right_reserve = 40.;
+                        let show_send = !listening && (!self.draft.trim().is_empty() || self.chat_screen);
+                        let right_reserve = if show_send { 98. } else { 40. };
                         if listening {
                             ui.allocate_ui(egui::vec2((ui.available_width() - right_reserve).max(40.), 32.), |ui| {
                                 ui.horizontal_centered(|ui| {
@@ -4717,45 +4869,36 @@ impl eframe::App for App {
         self.last += Duration::from_millis(ms);
         self.state.advance(ms);
         self.tick_switch(ctx);
+        self.tick_avatar_change(ctx, (ms as f32 * 0.001).min(0.06));
         if let Some(Resource::Animated(rig)) = &mut self.mesh {
             let dt = (ms as f32 / 1000.).min(0.1);
             let interrupted = self.state.activity() != Activity::Idle
+                || self.state.avatar_swap_time.is_some()
                 || self.contact.is_some_and(|(target, _)| !matches!(target, Target::Hem(_)))
                 || self.breast_grab.is_some()
                 || self.performing.is_some()
                 || self.switching.is_some()
                 || rig.act.is_some()
                 || rig.speech != SpeechPose::default();
-            if rig.live_pose.is_some() {
-                let dancing_intro = !interrupted
-                    && rig.warmup.is_some_and(|(t, _)| t < rig::intro::INTRO_DURATION);
-                if dancing_intro {
-                    rig.live_blend = 0.0;
-                    if let Some((t, _)) = rig.warmup {
-                        rig.warmup = Some((t + dt, 1.0));
-                    }
-                } else {
-                    rig.live_blend = (rig.live_blend + dt / 0.70).min(1.0);
-                    if let Some((t, _)) = rig.warmup {
-                        if rig.live_blend >= 1.0 || interrupted {
-                            rig.warmup = None;
-                        } else {
-                            rig.warmup = Some((t + dt, 1.0));
-                        }
-                    }
-                }
+            let intro_end = rig::intro::duration();
+            let welcome_playing = !interrupted && rig.warmup.is_some_and(|(t, w)| t < intro_end && w >= 1.);
+            rig.live_blend = if rig.live_pose.is_some() && !welcome_playing {
+                (rig.live_blend + dt / 0.70).min(1.)
             } else {
-                rig.live_blend = 0.0;
-                if let Some((t, w)) = rig.warmup {
-                    let next_t = t + dt;
-                    let fade_out = interrupted || next_t >= rig::intro::INTRO_DURATION;
-                    let next_w = if fade_out {
-                        (w - dt / if interrupted { 0.25 } else { 0.45 }).max(0.0)
-                    } else {
-                        (w + dt / 0.35).min(1.0)
-                    };
-                    rig.warmup = (next_w > 1e-3).then_some((next_t, next_w));
-                }
+                0.
+            };
+            if let Some((t, w)) = rig.warmup {
+                // Fade from the interrupted heading; advancing through 180° can flip the return arc.
+                let cancelling = interrupted || (t < intro_end && w < 1.);
+                let next_t = if cancelling { t } else { t + dt };
+                let next_w = if cancelling {
+                    w - dt / 0.25
+                } else if next_t >= intro_end && rig.live_pose.is_none() {
+                    w - dt / 0.45
+                } else {
+                    w
+                };
+                rig.warmup = (next_w > 1e-3 && rig.live_blend < 1.).then_some((next_t, next_w));
             }
         }
         // Apply wardrobe snap and hair spray timings BEFORE rendering the scene so there is no 1-frame lag.
@@ -4942,7 +5085,7 @@ impl eframe::App for App {
                 } else {
                     over_button
                 };
-                let clear = !blocked && !over_button;
+                let clear = !blocked && !over_button && self.avatar_change.is_none();
                 if bridge_ready && !clear && bridge_wheel != 0 {
                     // The compositor hands the wheel over apart from the pointer: an open list takes it.
                     ctx.input_mut(|i| i.smooth_scroll_delta.y += bridge_wheel as f32 * MENU_ROW);
@@ -4970,12 +5113,18 @@ impl eframe::App for App {
                 } else {
                     self.zoom
                 };
-                let mut view = View::for_state(rect, zoom * self.state.distance_scale(), &self.state);
+                let mut view = View::new(rect, zoom * self.state.distance_scale(), Pose::Front);
                 if self.window_mode == WindowMode::Framed {
                     backdrop::apply_view(&mut view, rect, &self.frame_settings);
                 } else {
                     view.center += self.stage_offset;
                 }
+                let pivot = match &self.mesh {
+                    Some(Resource::Animated(rig)) => rig.turn_pivot(&self.state),
+                    Some(Resource::Static(model)) => model.turn_pivot,
+                    None => Model::mannequin_turn_pivot(&self.state),
+                };
+                view.turn(&self.state, pivot);
                 // Match LinuxKnock.cs: cubic smoothstep `weight`, SmoothDamp hips anchor (`0.15s`),
                 // `LookHeight = 0.47m`, `CloseDistance = 1.75m`, and ShojiWM `lower` + vertical shift compensation.
                 let dt_knock = (ms as f32 / 1000.).clamp(1e-4, 0.1);
@@ -5173,6 +5322,7 @@ impl eframe::App for App {
                 }
                 let mut head_circle = None;
                 let mut head_anchor = None;
+                let mut launch_anchor = None;
                 let (hit, anchor, nylon_hit, foot_grip) = if let Some(Resource::Animated(r)) = &self.mesh {
                     // A hand or a foot is taken before anything else under the pointer, even from
                     // behind cloth.
@@ -5208,6 +5358,10 @@ impl eframe::App for App {
                             radius,
                         });
                     }
+                    if let Some(cue) = frame.model.launch_window {
+                        let p = view.rot() * cue.at;
+                        launch_anchor = Some((cue, view.center + egui::vec2(p.x, -p.y) * view.scale, frame.model.metre * view.scale));
+                    }
                     let on_head = press.or(pointer).zip(head_circle).is_some_and(|(p, (center, radius))| {
                         let d = (p - center) / radius;
                         (d.x / 1.2).powi(2) + (d.y / 1.55).powi(2) <= 1.
@@ -5223,6 +5377,9 @@ impl eframe::App for App {
                         }
                     };
                     let stage_painter = ui.painter().with_clip_rect(rect);
+                    if let Some(change) = &mut self.avatar_change {
+                        change.update_geometry(&frame.model, view, &frame.faces);
+                    }
                     if let (Some((_,renderer)),Some(assets))=(&self.gpu,&r.fragments){
                         let corner_radius = if self.window_mode == WindowMode::Framed {
                             backdrop::FRAME_RADIUS as f32
@@ -5276,9 +5433,13 @@ impl eframe::App for App {
                         .or_else(|| hit.flatten().and_then(|t| frame.model.anchor(t)));
                     (hit, anchor, nylon_hit, foot_grip)
                 } else if let Some(Resource::Static(model)) = &self.mesh {
-                    ui.painter().add(egui::Shape::mesh(view.shadow_mesh(model)));
+                    let stage_painter = ui.painter().with_clip_rect(rect);
+                    stage_painter.add(egui::Shape::mesh(view.shadow_mesh(model)));
                     let faces = view.project(model);
-                    let hit = view.paint(ui.painter(), model, &faces, press.or(pointer));
+                    if let Some(change) = &mut self.avatar_change {
+                        change.update_geometry(model, view, &faces);
+                    }
+                    let hit = view.paint(&stage_painter, model, &faces, press.or(pointer));
                     #[cfg(feature = "desktop")]
                     if !drag && self.input_native.enabled() {
                         body = self.frame.static_region(
@@ -5315,8 +5476,17 @@ impl eframe::App for App {
                         scene::paint_hammer(ui.painter(), p, self.state.effect());
                     }
                 }
+                let task_snapshot = crate::agent_task::hub().snapshot();
                 emotions::paint(ui.painter(), &self.state, head_anchor, ctx.input(|i| i.time));
-                if self.state.reaction() != crate::Reaction::Neutral || self.state.affection > 0. {
+                if !self.frame.grab_active() {
+                    if let Some((cue, point, metre)) = launch_anchor {
+                        rig::task_anim::paint_overlay(ui.painter(), cue, point, metre);
+                    }
+                }
+                if self.state.reaction() != crate::Reaction::Neutral
+                    || self.state.affection > 0.
+                    || rig::task_anim::needs_repaint(&task_snapshot)
+                {
                     ctx.request_repaint_after(Duration::from_millis(16));
                 }
                 if clear {
@@ -5740,6 +5910,9 @@ impl eframe::App for App {
                         self.end_contact();
                     }
                 }
+                if let Some(change) = &mut self.avatar_change {
+                    change.paint(ui.painter(), rect);
+                }
                 if self.window_mode == WindowMode::Framed {
                     self.backdrop.paint_border(ui.painter(), rect);
                 }
@@ -5756,6 +5929,8 @@ impl eframe::App for App {
         self.menu_ui(ctx);
         self.settings_ui(ctx);
         self.chat_ui(ctx, global_ptt, release_tap);
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        self.state.inspect_screen(self.chat.inspecting_screen());
         #[cfg(all(feature = "desktop", target_os = "linux"))]
         if let Some(bridge) = &self.shoji {
             if self.window_mode == WindowMode::Transparent

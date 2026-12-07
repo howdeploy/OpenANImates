@@ -1,6 +1,8 @@
 //! A turn is committed to history only after the selected adapter returns a valid reply.
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc;
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 #[cfg(not(target_os = "android"))]
 use std::{io, process::Stdio};
@@ -59,6 +61,8 @@ pub struct Chat {
 }
 
 struct Pending {
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    screen: Option<Arc<AtomicBool>>,
     #[cfg(not(target_os="android"))]
     avatar: Option<crate::dsh::avatar::Owner>,
     private: bool,
@@ -141,6 +145,11 @@ impl Chat {
             .as_ref()
             .filter(|p| !p.optional)
             .map(|p| p.question.as_str())
+    }
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    pub(crate) fn inspecting_screen(&self) -> bool {
+        self.pending.as_ref().and_then(|p| p.screen.as_ref())
+            .is_some_and(|s| s.load(Ordering::Relaxed))
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
@@ -462,6 +471,11 @@ impl Chat {
         } else {
             None
         };
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        let screen = (capture_screen && matches!(transport, Transport::Dsh(..)))
+            .then(|| Arc::new(AtomicBool::new(true)));
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        let worker_screen = screen.clone();
         let worker = std::thread::Builder::new().name("companion-chat".into()).spawn(move||{
             let response=tokio::runtime::Builder::new_current_thread().enable_all().build()
                 .map_err(|_|"Не удалось создать исполнитель запросов".to_string()).and_then(|rt|rt.block_on(async {
@@ -470,16 +484,19 @@ impl Chat {
                         #[allow(unused_mut)]
                         let mut blocks: Vec<_> = request.messages.iter().map(|m| serde_json::json!({"type":"text","text":m.content})).collect();
                         #[cfg(all(feature = "desktop", target_os = "linux"))]
-                        if capture_screen {
+                        if let Some(viewing) = worker_screen {
                             let screen = tokio::select! {
                                 biased;
                                 _ = &mut cancelled => return Err("Запрос отменён".into()),
                                 image = crate::dsh::screen::capture() => image,
                             };
-                            blocks.push(screen.unwrap_or_else(|_| serde_json::json!({
-                                "type":"text",
-                                "text":"Снимок экрана недоступен. Сообщи об этом пользователю."
-                            })));
+                            blocks.push(screen.unwrap_or_else(|_| {
+                                viewing.store(false, Ordering::Relaxed);
+                                serde_json::json!({
+                                    "type":"text",
+                                    "text":"Снимок экрана недоступен. Сообщи об этом пользователю."
+                                })
+                            }));
                         }
                         if let Some(handle) = dsh_handle {
                             return handle.turn(cfg, dir, &request.model, blocks, request.optional, memory, cancelled).await;
@@ -501,6 +518,8 @@ impl Chat {
         }
         self.partial.clear();
         self.pending = Some(Pending {
+            #[cfg(all(feature = "desktop", target_os = "linux"))]
+            screen,
             #[cfg(not(target_os="android"))]
             avatar:body_queue,
             private,

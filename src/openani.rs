@@ -2,11 +2,84 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IdlePreset {
+    Calm,
+    #[default]
+    Lively,
+    WeightShift,
+}
+
+impl IdlePreset {
+    /// Base idle rotation gains for (torso/head, shoulders/arms, hands/fingers).
+    pub fn base_gains(self) -> (f32, f32, f32) {
+        match self {
+            Self::Calm => (0.16, 0.08, 0.06),
+            Self::Lively => (0.26, 0.14, 0.07),
+            Self::WeightShift => (0.24, 0.13, 0.07),
+        }
+    }
+
+    pub fn uses_weight_shift(self) -> bool {
+        matches!(self, Self::WeightShift)
+    }
+}
+
+fn default_idle_amplitude() -> f32 {
+    1.0
+}
+
+fn default_idle_smoothing() -> f32 {
+    0.50
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub program: String,
     pub args: Vec<String>,
+    #[serde(default)]
+    pub idle_preset: IdlePreset,
+    #[serde(default = "default_idle_amplitude")]
+    pub idle_amplitude: f32,
+    #[serde(default = "default_idle_smoothing")]
+    pub idle_smoothing: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            program: String::new(),
+            args: Vec::new(),
+            idle_preset: IdlePreset::default(),
+            idle_amplitude: default_idle_amplitude(),
+            idle_smoothing: default_idle_smoothing(),
+        }
+    }
+}
+
+impl Settings {
+    /// Effective idle parameters sent to `openani_producer.py` on every frame sample.
+    pub fn idle_wire(&self) -> serde_json::Value {
+        let (torso, arm, hand) = self.idle_preset.base_gains();
+        let amp = if self.idle_amplitude.is_finite() {
+            self.idle_amplitude.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        let smoothing = if self.idle_smoothing.is_finite() {
+            self.idle_smoothing.clamp(0.0, 1.0)
+        } else {
+            default_idle_smoothing()
+        };
+        serde_json::json!({
+            "torso_gain": (torso * amp).clamp(0.0, 1.2),
+            "arm_gain": (arm * amp).clamp(0.0, 1.0),
+            "hand_gain": (hand * amp).clamp(0.0, 0.6),
+            "smoothing": smoothing,
+        })
+    }
 }
 
 #[cfg(all(feature = "desktop", not(target_os = "android")))]

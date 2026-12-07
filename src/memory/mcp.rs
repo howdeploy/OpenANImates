@@ -84,7 +84,14 @@ impl Turn {
                 {
                     return Err("Запрос рабочего стола уже исполнен или параметры недопустимы".into());
                 }
-                return operation.execute(&|| self.live());
+                crate::agent_task::hub().begin_tool("desktop_request", "Запрос агента");
+                let res = operation.execute(&|| self.live());
+                crate::agent_task::hub().finish_tool(
+                    "Запрос агента",
+                    res.is_ok(),
+                    res.as_ref().err().cloned(),
+                );
+                return res;
             }
             let result=if self.avatar_calls.fetch_add(1,Ordering::Relaxed)>=24{
                 Err("Лимит аватара — 24 операции за ход".into())
@@ -434,7 +441,7 @@ impl Bridge {
             text.push_str(" Use avatar_state to inspect the active 3D model, character identity, outfit, pose, available OpenANI-1 3D gestures, and recent touches. When the user asks about your model or character, use the character's human name and readable outfit name from avatar_state rather than technical words like 'companion', 'default', or 'file'. To perform an OpenANI-1 3D gesture (heart, heart-cheek, heart-send, wave, wave-both, wave-high, wave-left, hem), call avatar_apply(action='gesture', value='heart'). To show an emotion (love/happy/embarrassed/angry/confused/frustrated) or change outfit/pose, call avatar_apply (sequence is optional for standalone emotions/gestures) and confirm only after a successful tool result. Reuse the same request_id when retrying the same action.");
             #[cfg(all(feature = "desktop", target_os = "linux"))]
             if turn.input.launcher_enabled {
-                text.push_str(" To launch and configure Linux applications (terminal, browser, editor, or any app the user asks for), use desktop_launcher: action='list' (list apps and desktop-apps.json path), action='launch' (launch by name/alias), action='set' (add or update an app in config), action='remove' (delete). If the user asks to open an app that is not configured or whose command is missing, ask for the exact command or executable path and save it with desktop_launcher(action='set'). Confirm a launch only after a successful tool response.");
+                text.push_str(" To launch and configure Linux applications (terminal, browser, editor, Discord, Telegram, Steam, or any app the user asks for), use desktop_launcher: action='list' (show desktop-apps.json), action='discover' (find installed system .desktop apps), action='launch' (launch by name/alias — checks desktop-apps.json first, then automatically falls back to .desktop entries), action='set' (save an app in config), action='remove' (delete). If an app is not found, call discover or ask the user for the exact command and save it via action='set'. Confirm a launch only after a successful tool response.");
             }
         }
         #[cfg(all(feature = "desktop", target_os = "linux"))]
