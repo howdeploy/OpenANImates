@@ -43,6 +43,10 @@ fn run_with_profile(
     allowed: &str,
     mut mock: impl FnMut(&str, &[u8]) -> Vec<u8> + Send + 'static,
 ) -> std::process::Output {
+    // Keep profile and state per test. Run Cargo's existing gateway and sibling CLI
+    // rather than copying an executable that a parallel process could still hold open.
+    let profile_path = dir.join("openanimates-profile.json");
+    std::fs::write(&profile_path, serde_json::to_vec(&profile).unwrap()).unwrap();
     let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = server.local_addr().unwrap();
     server.set_nonblocking(true).unwrap();
@@ -74,31 +78,14 @@ fn run_with_profile(
         }
     });
     let url = format!("http://{addr}");
-    // Each test owns its portable profile, independently of any installed avatar.
-    let bot = dir.join(format!(
-        "openanimates-telegram{}",
-        std::env::consts::EXE_SUFFIX
-    ));
-    std::fs::copy(env!("CARGO_BIN_EXE_openanimates-telegram"), &bot).unwrap();
-    if profile["dsh"]["custom_memory_mcp"] == true {
-        std::fs::copy(
-            env!("CARGO_BIN_EXE_openanimates"),
-            dir.join(format!("openanimates{}", std::env::consts::EXE_SUFFIX)),
-        )
-        .unwrap();
-    }
-    std::fs::write(
-        dir.join("openanimates-profile.json"),
-        serde_json::to_vec(&profile).unwrap(),
-    )
-    .unwrap();
-    let out = Command::new(bot)
+    let out = Command::new(env!("CARGO_BIN_EXE_openanimates-telegram"))
+        .current_dir(dir)
         .arg("--once")
         .env("OPENANIMATES_TELEGRAM_TOKEN", "fake-token")
         .env("OPENANIMATES_TELEGRAM_ALLOWED", allowed)
         .env("OPENANIMATES_TELEGRAM_BASE", &url)
         .env("OPENANIMATES_TELEGRAM_STATE", dir.join("state.json"))
-        .env_remove("OPENANIMATES_TELEGRAM_PROFILE")
+        .env("OPENANIMATES_TELEGRAM_PROFILE", &profile_path)
         .env("OPENANIMATES_CHAT_URL", format!("{url}/chat"))
         .env_remove("OPENANIMATES_CHAT_HARNESS")
         .env_remove("OPENANIMATES_CHAT_MODEL")
@@ -110,11 +97,10 @@ fn run_with_profile(
         .env_remove("OPENANIMATES_API_KEY")
         .env_remove("OPENANIMATES_STT_KEY")
         .env_remove("OPENANIMATES_TTS_KEY")
-        .output()
-        .unwrap();
+        .output();
     stop.store(true, Ordering::Release);
     thread.join().unwrap();
-    out
+    out.unwrap()
 }
 fn msg(n: i64, id: i64, text: &str) -> Value {
     json!({"update_id":n,"message":{"from":{"id":id},"chat":{"id":id,"type":"private"},"text":text}})
@@ -169,6 +155,10 @@ fn dsh_resumes_each_authorized_account_in_its_own_session() {
 fn shared_notes_only_for_enabled_owner_accounts_across_gateway_restarts() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
+    #[cfg(unix)]
+    let canonical = dir.canonicalize().unwrap();
+    #[cfg(unix)]
+    let dir = canonical.as_path();
     let profile = json!({"memory":{"enabled":true,"desktop":true,
         "telegram_enabled":true,"telegram_ids":[101],"repo":dir.join("private-memory")}});
     let observed = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
@@ -235,7 +225,8 @@ fn shared_notes_only_for_enabled_owner_accounts_across_gateway_restarts() {
 #[test]
 fn telegram_model_tools_use_the_gateway_sibling_and_actual_private_chat() {
     let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
+    let canonical = tmp.path().canonicalize().unwrap();
+    let dir = canonical.as_path();
     let profile = json!({"harness":"dsh","model":"test","dsh":{"program":"python3","custom_memory_mcp":true,
         "args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixtures/memory_dsh.py"),"--telegram-fixture",dir.join("trace")]},
         "memory":{"enabled":true,"desktop":true,"telegram_enabled":true,"telegram_ids":[101],"repo":dir.join("notes")}});

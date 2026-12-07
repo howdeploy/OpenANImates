@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 fn client(dir: &Path, mode: &str) -> Command {
+    let repo = dir.canonicalize().unwrap().join("notes");
     let peer = dir.join("dsh");
     if !peer.exists() {
         fs::copy(
@@ -19,7 +20,7 @@ fn client(dir: &Path, mode: &str) -> Command {
         fs::set_permissions(&peer, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut cfg = json!({"harness":"dsh","model":"test","dsh":{"runtime":"path"},"speech":{"speak_replies":false},
-        "memory":{"enabled":mode!="off","desktop":true,"repo":dir.join("notes")}});
+        "memory":{"enabled":mode!="off","desktop":true,"repo":repo}});
     if mode == "custom" {
         cfg["dsh"] = json!({"program":peer,"args":["untouched argument"],"custom_memory_mcp":true});
     } else if mode == "compatible" {
