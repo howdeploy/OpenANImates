@@ -52,6 +52,10 @@ fn run_with_profile(
         while !done.load(Ordering::Acquire) {
             match server.accept() {
                 Ok((mut s, _)) => {
+                    // Some platforms inherit nonblocking mode from the listener.
+                    s.set_nonblocking(false).unwrap();
+                    s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    s.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
                     let (path, body) = incoming(&s);
                     let reply = mock(&path, &body);
                     write!(
@@ -165,7 +169,8 @@ fn dsh_resumes_each_authorized_account_in_its_own_session() {
 fn shared_notes_only_for_enabled_owner_accounts_across_gateway_restarts() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let profile = json!({"memory":{"enabled":true,"desktop":true,"telegram_ids":[101],"repo":dir.join("private-memory")}});
+    let profile = json!({"memory":{"enabled":true,"desktop":true,
+        "telegram_enabled":true,"telegram_ids":[101],"repo":dir.join("private-memory")}});
     let observed = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     for (seq, id, text) in [
         (1, 101, "Запомни: Синий флаг у мельницы"),
@@ -186,16 +191,24 @@ fn shared_notes_only_for_enabled_owner_accounts_across_gateway_restarts() {
                 _ => panic!("unexpected provider call {path}"),
             },
         );
-        assert_eq!(out.status.success(), id == 101);
+        let error = String::from_utf8_lossy(&out.stderr);
+        if seq == 1 {
+            assert!(out.status.success(), "fixture update {seq}: {error}");
+        } else {
+            // The gateway retries the denied update on the next run. That error must not
+            // prevent another chat's authorized reply or disclose its contents to user 102.
+            assert!(!out.status.success() && error.contains("выключена"), "fixture update {seq}: {error}");
+            assert!(!error.contains("Синий флаг"));
+        }
     }
     let replies = observed.lock().unwrap();
+    assert_eq!(replies.len(), 2);
+    assert!(replies.iter().all(|reply| reply["chat_id"] == 101));
     assert!(replies[0]["text"]
         .as_str()
         .unwrap()
         .starts_with("Записано."));
-    let denied = replies[1]["text"].as_str().unwrap();
-    assert!(denied.contains("выключена") && !denied.contains("Синий"));
-    assert!(replies[2]["text"]
+    assert!(replies[1]["text"]
         .as_str()
         .unwrap()
         .contains("Синий флаг у мельницы"));
@@ -225,7 +238,7 @@ fn telegram_model_tools_use_the_gateway_sibling_and_actual_private_chat() {
     let dir = tmp.path();
     let profile = json!({"harness":"dsh","model":"test","dsh":{"program":"python3","custom_memory_mcp":true,
         "args":[concat!(env!("CARGO_MANIFEST_DIR"),"/tests/fixtures/memory_dsh.py"),"--telegram-fixture",dir.join("trace")]},
-        "memory":{"enabled":true,"desktop":true,"telegram_ids":[101],"repo":dir.join("notes")}});
+        "memory":{"enabled":true,"desktop":true,"telegram_enabled":true,"telegram_ids":[101],"repo":dir.join("notes")}});
     let out = run_with_profile(dir, profile, "101", |path, body| match path {
         "/botfake-token/getUpdates" => api(json!([msg(1, 101, "Мой белый маяк у моря.")])),
         "/botfake-token/sendMessage" => {

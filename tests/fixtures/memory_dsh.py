@@ -48,7 +48,7 @@ if armed:
     if mode != "custom":
         assert sys.argv[1:4] == ["--profile","sdk-minimal","--patch"]
         patch=Path(sys.argv[4]).read_text()
-        assert patch.count("disabled: true")==7 and patch.count("- insert:")==1
+        assert "disabled:" not in patch and patch.count("- insert:")==1
         assert cred["token"] not in patch and "args: [memory-mcp]" in patch
         if mode == "compatible":
             assert sys.argv[5] == "--patch"
@@ -115,7 +115,9 @@ for line in sys.stdin:
     elif method=="session/wait": send(id=key,result={})
     elif method=="shutdown":
         if armed:
-            assert call(helper,"memory_note",body="После хода")["isError"]
+            late=call(helper,"memory_note",quote="белый маяк")
+            assert late["isError"]
+            assert late["content"][0]["text"] == "Вызов вне активной пользовательской реплики"
             helper.stdin.close()
             helper.wait(timeout=3)
             record(revoked=True,descriptor=str(desc))

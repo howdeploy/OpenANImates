@@ -343,6 +343,7 @@ pub(in crate::ui) struct Grab {
     /// Both palms as last posed: the wrist, the knuckle and the forearm's length, left then right.
     palms: [Option<(Vec3, Vec3, f32)>; 2],
     stand: Option<Stand>,
+    support_release: Option<SupportRelease>,
     /// The snap of the fingers that changes an outfit: its time and when the hand starts down.
     snap: Option<(f32, f32)>,
     /// Both feet as last posed: the ankle, the ball and the leg's length, left then right.
@@ -416,9 +417,12 @@ fn place_arm(pose: &mut Pose, [upper, elbow, wrist]: [usize; 3], target: Vec3, h
 }
 
 impl Grab {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn transition(
         &mut self,
+        rig: &Rig,
         local: &mut [Trs],
+        world: &mut Vec<Mat4>,
         weights: &mut [Vec<f32>],
         state: &crate::Companion,
         motion: Option<usize>,
@@ -427,7 +431,7 @@ impl Grab {
         sample_ms: Option<u64>,
         warmup: bool,
         limb: Option<Target>,
-    ) -> bool {
+    ) {
         let resumed = motion.is_none() && clip.is_none() && !act
             && self.sample_ms.zip(sample_ms).is_some_and(|(old, new)| new.saturating_sub(old) > 500);
         self.sample_ms = sample_ms;
@@ -439,6 +443,28 @@ impl Grab {
                     let lift_start = !previous.5 && layers.5 && previous.0 == layers.0
                         && previous.1 == layers.1 && previous.2 == layers.2 && previous.6 == layers.6;
                     if !lift_start {
+                        if limb.is_some() || self.shown.len() != local.len() {
+                            self.support_release = None;
+                        } else {
+                            let stand = self.stand.take();
+                            if stand.is_some() {
+                                // External motion skips update(), so retire the live foot press here.
+                                self.pressed = false;
+                            }
+                            let support = stand.map(|stand| {
+                                let hips = if stand.left {
+                                    [stand.raised.hip, stand.support.hip]
+                                } else {
+                                    [stand.support.hip, stand.raised.hip]
+                                };
+                                (stand.support, hips)
+                            }).or_else(|| self.support_release.as_ref().map(|pin| (pin.leg, pin.hips)));
+                            self.support_release = support.map(|(leg, hips)| SupportRelease {
+                                leg,
+                                hips,
+                                from: rig.world(&self.shown)[leg.foot],
+                            });
+                        }
                         self.transition_from.clone_from(&self.shown);
                         self.transition_weights.clone_from(&self.shown_weights);
                         self.transition_at = state.now();
@@ -460,9 +486,12 @@ impl Grab {
         if age >= duration || self.transition_from.len() != local.len() {
             self.transition_from.clear();
             self.transition_weights.clear();
+            self.support_release = None;
         } else {
             let t = age as f32 / duration as f32;
             let weight = smoother(t);
+            // Read the current unheld ankle before blending away its world transform.
+            let support_to = self.support_release.as_ref().map(|pin| world[pin.leg.foot]);
             for (next, from) in local.iter_mut().zip(&self.transition_from) {
                 next.t = from.t.lerp(next.t, weight);
                 next.r = from.r.slerp(next.r, weight);
@@ -473,8 +502,13 @@ impl Grab {
                     *n = *f + (*n - *f) * weight;
                 }
             }
+            *world = rig.world(local);
+            if age > 0 {
+                if let Some((pin, to)) = self.support_release.as_ref().zip(support_to) {
+                    pin.apply(&mut Pose { rig, local, world }, to, weight);
+                }
+            }
         }
-        !self.transition_from.is_empty()
     }
 
     pub(super) fn remember_pose(&mut self, local: &[Trs], weights: &[Vec<f32>]) {
@@ -561,8 +595,8 @@ impl Grab {
         let mut pose = Pose { rig, local, world };
         let foot = pointer.filter(|(target, _)| matches!(target, Target::LeftFoot | Target::RightFoot));
         let pointer = pointer.filter(|(target, _)| matches!(target, Target::LeftHand | Target::RightHand));
-        if self.held.is_none() && (foot.is_some() || self.stand.is_some()) {
-            self.stand(&mut pose, &camera, foot.map(|(target, point)| (target, camera.screen(mv(point)))), began, dt, input.pixels);
+        if let Some((target, point)) = foot.filter(|_| self.held.is_none()) {
+            self.stand(&mut pose, &camera, (target, camera.screen(mv(point))), began, dt, input.pixels);
         } else if foot.is_none() {
             self.stand = None;
         }
@@ -796,6 +830,49 @@ fn raise_clavicle(held: &Held, pose: &mut Pose, frame: Quat, engage: f32) -> boo
     moved
 }
 
+fn cross_body_target(
+    mut local: Vec3,
+    ray: Vec3,
+    side: f32,
+    cross_cap: f32,
+    grab_radius_sq: f32,
+) -> Vec3 {
+    // Softly saturate extreme cross-body reach past the opposite shoulder.
+    let outward = side * local.x;
+    if outward < 0. {
+        let band = 0.22 * cross_cap;
+        let excess = -outward - (cross_cap - band);
+        if excess > 0. {
+            local.x = -side * (cross_cap - band * band / (band + excess));
+        }
+    }
+    // Measure the capped reach. With an oblique camera, motion along the ray can move
+    // sideways in the body frame; limit the depth shift rather than moving off that ray.
+    let ray_radius_sq = on_plane(local, ray).length_squared();
+    let mut depth = 0.4 * ray.z * (grab_radius_sq - ray_radius_sq.min(1.));
+    let outward = side * local.x;
+    let sideways = side * ray.x * depth;
+    if outward + sideways < -cross_cap {
+        depth *= ((outward + cross_cap) / -sideways).clamp(0., 1.);
+    }
+    local + ray * depth
+}
+
+#[cfg(test)]
+#[test]
+fn oblique_drag_depth_preserves_cross_body_limit() {
+    let cap = 0.6;
+    for side in [-1., 1.] {
+        for yaw in [-30_f32, 30.] {
+            let ray = Quat::from_rotation_y(yaw.to_radians()) * Vec3::Z;
+            let target = Vec3::new(-side * 1.35, 0.1, 0.);
+            let result = cross_body_target(target, ray, side, cap, 1.);
+            assert!(result.x * side >= -cap - 1e-6, "side={side} yaw={yaw}: {result:?}");
+            assert!(result.z > 0.015, "side={side} yaw={yaw}: {result:?}");
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn solve(held: &mut Held, pose: &mut Pose, camera: &Camera, screen: Vec2, frame: Quat, engage: f32, dt: f32, fore_base: Quat) {
     let arm = held.arm;
@@ -817,22 +894,15 @@ fn solve(held: &mut Held, pose: &mut Pose, camera: &Camera, screen: Vec2, frame:
     }
     let side = if held.left { -1. } else { 1. };
     let back = frame.inverse();
-    let mut local = back * (target - shoulder) / length;
     let local_ray = back * ray;
-    // Borrow depth from inward pointer travel. The bounded slope leaves room for the elbow to flex.
-    let ray_radius_sq = on_plane(local, local_ray).length_squared();
-    local += local_ray * (0.4 * local_ray.z * (held.grab_radius_sq - ray_radius_sq.min(1.)));
-    let mut outward = side * local.x;
-    // Softly saturate extreme cross-body reach past the opposite shoulder.
-    if outward < 0. {
-        let cross_cap = (held.shoulder_span + 0.16).clamp(0.45, 0.68);
-        let band = 0.22 * cross_cap;
-        let excess = -outward - (cross_cap - band);
-        if excess > 0. {
-            outward = -(cross_cap - band * band / (band + excess));
-            local.x = side * outward;
-        }
-    }
+    let mut local = cross_body_target(
+        back * (target - shoulder) / length,
+        local_ray,
+        side,
+        (held.shoulder_span + 0.16).clamp(0.45, 0.68),
+        held.grab_radius_sq,
+    );
+    let outward = side * local.x;
 
     // Build real torso and head capsules in `frame` space (metres relative to shoulder) so neither
     // the hand nor the elbow/forearm can enter the chest, belly, neck, or head on any avatar.
@@ -1321,6 +1391,23 @@ impl Leg {
     }
 }
 
+/// Keep only the supporting leg's world-space constraint as the held pose eases out.
+struct SupportRelease {
+    leg: Leg,
+    hips: [usize; 2],
+    from: Mat4,
+}
+
+impl SupportRelease {
+    fn apply(&self, pose: &mut Pose, to: Mat4, weight: f32) {
+        let [left, right] = self.hips.map(|hip| pose.position(hip));
+        let forward = (right - left).cross(Vec3::Y).normalize_or_zero();
+        let ankle = mv(self.from.w_axis.truncate().lerp(to.w_axis.truncate(), weight));
+        let rotation = mq(rotation(self.from).slerp(rotation(to), weight));
+        self.leg.place(pose, ankle, forward, rotation);
+    }
+}
+
 /// Standing on one leg while the other foot is held.
 struct Stand {
     raised: Leg,
@@ -1340,56 +1427,48 @@ struct Stand {
 }
 
 impl Grab {
-    /// Pose the held foot. `pointer` is the foot and the pointer's place on screen while the
-    /// button is down.
-    fn stand(&mut self, pose: &mut Pose, camera: &Camera, pointer: Option<(Target, Vec2)>, began: bool, dt: f32, pixels: f32) {
-        if let (true, Some((target, mouse))) = (began, pointer) {
+    /// Pose the held foot. Release is handled by the layer transition.
+    fn stand(&mut self, pose: &mut Pose, camera: &Camera, (target, mouse): (Target, Vec2), began: bool, dt: f32, pixels: f32) {
+        if began {
             self.stand = Self::begin_stand(pose, camera, target, mouse, pixels);
         }
         let Some(stand) = &mut self.stand else { return };
-        let down = pointer.is_some();
-        if let Some((_, mouse)) = pointer {
-            let length = stand.raised.length(pose);
-            let screen = mouse + stand.offset;
-            let mut goal = camera.point(screen, stand.depth);
-            let (left_leg, right_leg) = if stand.left {
-                (stand.raised, stand.support)
-            } else {
-                (stand.support, stand.raised)
-            };
-            let body_forward = on_plane(
-                pose.position(right_leg.hip) - pose.position(left_leg.hip),
-                Vec3::Y,
-            )
-            .cross(Vec3::Y)
-            .normalize_or_zero();
-            // A lifted foot comes forward in front of her, including when it started stepped back
-            // (such as the right foot in `Idle_Loop`).
-            let lift = inverse_lerp(stand.start.y, stand.start.y + length, goal.y);
-            let forward_bring = smooth(inverse_lerp(0., 0.16 * length, goal.y - stand.start.y));
-            if (-camera.forward).dot(body_forward) > 0.2 {
-                let ref_depth = camera
-                    .depth(pose.position(stand.raised.hip))
-                    .min(camera.depth(stand.planted));
-                let behind = (stand.depth - ref_depth).max(0.);
-                goal -= camera.forward * (behind * forward_bring + 0.28 * length * lift);
-            } else {
-                let hip_fwd = pose
-                    .position(stand.raised.hip)
-                    .dot(body_forward)
-                    .max(stand.planted.dot(body_forward));
-                let behind = (hip_fwd - stand.start.dot(body_forward)).max(0.);
-                goal += body_forward * (behind * forward_bring + 0.28 * length * lift);
-            }
-            goal.y = goal.y.clamp(stand.start.y, stand.start.y + length * 1.1);
-            let alpha = 1. - (-22. * dt.max(0.)).exp();
-            stand.goal = stand.goal.lerp(goal, alpha);
+        let length = stand.raised.length(pose);
+        let screen = mouse + stand.offset;
+        let mut goal = camera.point(screen, stand.depth);
+        let (left_leg, right_leg) = if stand.left {
+            (stand.raised, stand.support)
+        } else {
+            (stand.support, stand.raised)
+        };
+        let body_forward = on_plane(
+            pose.position(right_leg.hip) - pose.position(left_leg.hip),
+            Vec3::Y,
+        )
+        .cross(Vec3::Y)
+        .normalize_or_zero();
+        // A lifted foot comes forward in front of her, including when it started stepped back
+        // (such as the right foot in `Idle_Loop`).
+        let lift = inverse_lerp(stand.start.y, stand.start.y + length, goal.y);
+        let forward_bring = smooth(inverse_lerp(0., 0.16 * length, goal.y - stand.start.y));
+        if (-camera.forward).dot(body_forward) > 0.2 {
+            let ref_depth = camera
+                .depth(pose.position(stand.raised.hip))
+                .min(camera.depth(stand.planted));
+            let behind = (stand.depth - ref_depth).max(0.);
+            goal -= camera.forward * (behind * forward_bring + 0.28 * length * lift);
+        } else {
+            let hip_fwd = pose
+                .position(stand.raised.hip)
+                .dot(body_forward)
+                .max(stand.planted.dot(body_forward));
+            let behind = (hip_fwd - stand.start.dot(body_forward)).max(0.);
+            goal += body_forward * (behind * forward_bring + 0.28 * length * lift);
         }
-        stand.engage = towards(stand.engage, if down { 1. } else { 0. }, dt * if down { 9. } else { 4.5 });
-        if !down && stand.engage <= 0. {
-            self.stand = None;
-            return;
-        }
+        goal.y = goal.y.clamp(stand.start.y, stand.start.y + length * 1.1);
+        let alpha = 1. - (-22. * dt.max(0.)).exp();
+        stand.goal = stand.goal.lerp(goal, alpha);
+        stand.engage = towards(stand.engage, 1., dt * 9.);
         balance(stand, pose);
     }
 

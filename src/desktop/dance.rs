@@ -797,29 +797,36 @@ mod tests {
         app.catalog = std::sync::Arc::new(Catalog::load(&file).unwrap());
         app.chat.dance_names = app.catalog.names();
         let ctx = eframe::egui::Context::default();
+        let wait_for_catalog_dance = |app: &mut App| {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                app.tick_dance(&ctx).unwrap();
+                if let Some(playback) = &app.playback {
+                    assert_eq!(playback.index, 0);
+                    assert_eq!(app.state.activity(), crate::Activity::Dance);
+                    break;
+                }
+                assert!(Instant::now() < deadline, "catalog dance never started");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
         assert!(!app
             .chat
             .handle_phrase(&mut app.state, "Ани, станцуй образец!")
             .unwrap());
-        app.tick_dance(&ctx).unwrap();
-        assert_eq!(app.state.activity(), crate::Activity::Dance);
+        // The first tick starts the worker; a later tick installs its result.
+        wait_for_catalog_dance(&mut app);
         app.chat.handle_phrase(&mut app.state, "хватит").unwrap();
         app.tick_dance(&ctx).unwrap();
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while app.loading.is_some() {
-            app.tick_dance(&ctx).unwrap();
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
         assert!(app.playback.is_none());
         assert_eq!(app.state.activity(), crate::Activity::Idle);
-        app.choose(&ctx, 5, 1);
-        app.tick_dance(&ctx).unwrap();
-        while app.playback.is_none() {
-            app.tick_dance(&ctx).unwrap();
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
+        let dance_group = super::super::GROUPS
+            .iter()
+            .position(|&group| group == "Танцы")
+            .unwrap();
+        // With the default mannequin, Stop and the built-in dance precede the catalog.
+        app.choose(&ctx, dance_group, 2);
+        wait_for_catalog_dance(&mut app);
         let play = app.playback.as_mut().unwrap();
         let before = super::super::scene::Model::mannequin_motion(
             &app.state,

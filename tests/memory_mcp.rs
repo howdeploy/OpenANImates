@@ -119,9 +119,17 @@ fn cancelled_turn_removes_credentials_and_rejects_late_mcp_writes() {
     }
     writeln!(input, "cancel").unwrap();
     drop(input);
-    assert!(child.wait().unwrap().success());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line == "cancelled"));
     let events = turns(dir);
-    assert!(events.iter().any(|e| e["revoked"] == true));
+    let waiting = events.iter().find(|e| e["waiting"] == true).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e["revoked"] == true && e["descriptor"] == waiting["descriptor"]));
+    assert!(!Path::new(waiting["descriptor"].as_str().unwrap()).exists());
     assert!(!dir.join("notes").exists());
 }
 

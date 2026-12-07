@@ -6216,8 +6216,10 @@ impl Rig {
             } else {
                 None
             };
-            if grab.transition(
+            grab.transition(
+                self,
                 &mut local,
+                &mut world,
                 &mut weights,
                 state,
                 motion.map(|_| self.dance_index.unwrap_or(0)),
@@ -6226,9 +6228,7 @@ impl Rig {
                 live.map(|p| p.time_ms),
                 warmup_active.is_some(),
                 pointer.map(|v| v.0),
-            ) {
-                world = self.world(&local);
-            }
+            );
             if motion.is_none() {
                 grab.update(self, &mut local, &mut world, pointer);
             }
@@ -7598,12 +7598,24 @@ mod tests {
             rest["hands"]["right"]["digits"]
         );
         s.advance(700);
-        for z in [Zone::Left, Zone::Center, Zone::Right] {
+        // The side zones are screen-relative in the front pose; only center uses both hands.
+        for (z, gripping_hands) in [
+            (Zone::Left, &["right"][..]),
+            (Zone::Center, &["left", "right"][..]),
+            (Zone::Right, &["left"][..]),
+        ] {
             s.lift(z).unwrap();
-            s.advance(600);
-            let lift = metrics(&rig, &s, None, None);
+            // Check the held pose after the cloth finishes rising, not just after the reach.
+            s.advance(1050);
+            let mut lift = Value::Null;
+            let lifted_model = rig.evaluate(None, &s, None, None, Some(&mut lift));
             for side in ["left", "right"] {
                 let h = &lift["hands"][side];
+                if !gripping_hands.contains(&side) {
+                    assert!(h["pinch"]["hem_target"].is_null(), "{z:?} {side}");
+                    assert_eq!(h["wrist"], rest["hands"][side]["wrist"], "{z:?} {side}");
+                    continue;
+                }
                 assert!(
                     vec(&h["palm_normal"]).z < -0.5,
                     "{z:?} {side} {}",
@@ -7612,6 +7624,13 @@ mod tests {
                 assert!(vec(&h["wrist"]).distance(vec(&rest["hands"][side]["wrist"])) > 0.06);
                 let miss = h["pinch"]["hem_distance"].as_f64().unwrap();
                 assert!(miss < 0.012, "{z:?} {side} missed hem by {miss}");
+                let center = vec(&h["pinch"]["center"]);
+                assert!(
+                    lifted_model.anchors.iter().any(|&(target, anchor)| {
+                        matches!(target, Target::Hem(_)) && anchor.distance(center) < 0.012
+                    }),
+                    "{z:?} {side} missed the posed hem"
+                );
                 let gap = h["pinch"]["gap"].as_f64().unwrap();
                 assert!(gap < 0.029, "{z:?} {side} pinch gap {gap}");
             }
@@ -7807,14 +7826,18 @@ mod tests {
         });
         let id = app.chat.dsh_directory.clone();
         app.switch_avatar(&ctx, Some(&package)).unwrap();
+        // Package assets are returned as canonical paths, but the temp root may be an alias.
+        let assert_loaded = |app: &App, path: &Path| {
+            assert_eq!(Path::new(&app.loaded_path), path.canonicalize().unwrap());
+        };
         assert_eq!(app.state.outfit_id(), "rain");
-        assert_eq!(app.loaded_path, model.to_string_lossy());
+        assert_loaded(&app, &model);
         let previous = app.state.clone();
         app.state.set_hairstyle("waves".into());
         assert_eq!(app.state.style, previous.style);
         assert_eq!(app.state.outfit, previous.outfit);
         app.commit_outfit(&ctx, previous);
-        assert_eq!(app.loaded_path, other.to_string_lossy());
+        assert_loaded(&app, &other);
         let previous = app.state.clone();
         app.choose(&ctx, 1, 1);
         // She changes with a snap of her fingers: the outfit is on after the first one.
@@ -7832,7 +7855,7 @@ mod tests {
             .handle_phrase(&mut app.state, "Лист, надень rain")
             .unwrap();
         app.commit_outfit(&ctx, previous);
-        assert_eq!(app.loaded_path, model.to_string_lossy());
+        assert_loaded(&app, &model);
         app.contact = Some((Target::LeftHand, Vec3::Y));
         #[cfg(not(target_os="android"))]
         {
@@ -7846,7 +7869,7 @@ mod tests {
                     app.apply_avatar_call(&ctx,call);
                     assert_eq!(worker.join().unwrap().unwrap()["state"]["outfit"],id);
                 });
-                assert_eq!(app.loaded_path,path.to_string_lossy());
+                assert_loaded(&app, path);
                 assert_eq!(app.state.outfit_id(),id);
             }
             app.contact=Some((Target::LeftHand,Vec3::Y));
@@ -7857,7 +7880,7 @@ mod tests {
         std::fs::write(&package, manifest.to_string()).unwrap();
         assert!(app.switch_avatar(&ctx, Some(&package)).is_err());
         assert_eq!(app.contact, Some((Target::LeftHand, Vec3::Y)));
-        assert_eq!(app.loaded_path, model.to_string_lossy());
+        assert_loaded(&app, &model);
         assert!(app.state.release().is_ok());
         app.switch_avatar(&ctx, None).unwrap();
         assert!(app.contact.is_none());
@@ -7943,7 +7966,12 @@ mod tests {
         );
         s.lift(Zone::Center).unwrap();
         s.advance(600);
-        assert!(rig.frame(None, &s, None).anchor(hem).unwrap().y > origin.y + 0.17);
+        let rising = rig.frame(None, &s, None).anchor(hem).unwrap();
+        // The hands reach first; the cloth lift reaches full amplitude after 1050 ms.
+        s.advance(450);
+        let lifted = rig.frame(None, &s, None).anchor(hem).unwrap();
+        assert!(origin.y < rising.y && rising.y < lifted.y);
+        assert!(lifted.y > origin.y + 0.17);
         s.stop_lift().unwrap();
         let patches = |left| {
             base.anchors.iter().filter_map(move |&(t, p)| {
@@ -8003,6 +8031,11 @@ mod tests {
         app.saved = crate::profile::Profile::load(&profile).unwrap();
         app.sync_asset(&ctx, Some(&dir.path().join("base.glb")))
             .unwrap();
+        // A newly loaded avatar is animated. Check cache reuse once it is idle.
+        let Some(super::super::Resource::Animated(rig)) = &mut app.mesh else {
+            panic!("expected a rigged avatar");
+        };
+        assert!(rig.warmup.take().is_some());
         let render = |app: &mut App| {
             let Some(super::super::Resource::Animated(r)) = app.mesh.as_ref() else {
                 panic!()
@@ -8299,7 +8332,7 @@ mod tests {
         let mut base = Value::Null;
         let front = rig.evaluate(None, &s, None, None, Some(&mut base));
         s.turn_to(crate::Pose::Back);
-        s.advance(600);
+        s.advance(Companion::TURN_MS);
         let mut back = Value::Null;
         let idle = rig.evaluate(None, &s, None, None, Some(&mut back));
         let p = |v: &Value, n: &str| {
@@ -8338,7 +8371,7 @@ mod tests {
         let sample = super::super::dance::Sample::default();
         let back_authored = rig.frame_motion(None, &s, None, Some(&sample));
         s.turn_to(crate::Pose::Front);
-        s.advance(600);
+        s.advance(Companion::TURN_MS);
         let front_authored = rig.frame_motion(None, &s, None, Some(&sample));
         assert_eq!(
             back_authored.faces[0].vertices,
@@ -8485,7 +8518,15 @@ mod tests {
             state.release().unwrap();
             state.advance(16);
             let release = show(&state, None);
-            assert!(release.anchor(held).unwrap().distance(last.anchor(held).unwrap()) < 1e-5);
+            let from = last.anchor(held).unwrap();
+            let to = release.anchor(held).unwrap();
+            assert!(to.distance(from) < 1e-5, "{held:?} release jumped: {from:?} -> {to:?}");
+            let support = Target::RightFoot;
+            assert!(release.anchor(support).unwrap().distance(last.anchor(support).unwrap()) < 1e-5);
+            state.advance(160);
+            let easing = show(&state, None).anchor(held).unwrap();
+            assert!(easing.distance(from) > 0.01);
+            assert!(easing.distance(start) < from.distance(start));
             state.press(Target::Head).unwrap();
             state.advance(16);
             show(&state, Some((Target::Head, rest.anchor(Target::Head).unwrap())));
@@ -8496,6 +8537,175 @@ mod tests {
         }
     }
 
+
+    fn foot_frame(rig: &Rig, state: &Companion, grab: &mut grab::Grab, reach: Option<(Target, Vec3)>) -> Model {
+        grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: state.now() });
+        rig.evaluate_inner(None, state, reach, None, None, true, None, None, Some(grab))
+    }
+
+    fn lifted_foot(held: Target) -> (Rig, Companion, grab::Grab, Model, Model) {
+        let rig = articulated();
+        let mut state = Companion::default();
+        let mut grab = grab::Grab::default();
+        let rest = foot_frame(&rig, &state, &mut grab, None);
+        let start = rest.anchor(held).unwrap();
+        let side = if held == Target::LeftFoot { 1. } else { -1. };
+        let goal = start + Vec3::new(side * 0.22, 0.28, 0.);
+        state.press(held).unwrap();
+        for i in 0..24 {
+            state.advance(16);
+            let point = start.lerp(goal, (i as f32 / 12.).min(1.));
+            foot_frame(&rig, &state, &mut grab, Some((held, point)));
+        }
+        state.advance(16);
+        let last = foot_frame(&rig, &state, &mut grab, Some((held, goal)));
+        assert!(last.anchor(held).unwrap().y > start.y + 0.15);
+        (rig, state, grab, rest, last)
+    }
+
+    fn assert_support_stays_planted_on_release(held: Target, support: Target) {
+        let (rig, mut state, mut grab, rest, last) = lifted_foot(held);
+        let start = rest.anchor(held).unwrap();
+        let raised = last.anchor(held).unwrap();
+        let planted = last.anchor(support).unwrap();
+        assert!(planted.distance(rest.anchor(support).unwrap()) < 0.002);
+
+        state.release().unwrap();
+        for tick in 0..=20 {
+            state.advance(16);
+            let frame = foot_frame(&rig, &state, &mut grab, None);
+            let ankle = frame.anchor(held).unwrap();
+            let support_error = frame.anchor(support).unwrap().distance(planted);
+            if tick == 0 {
+                assert!(ankle.distance(raised) < 1e-5, "{held:?} jumped on release");
+                assert!(support_error < 1e-5, "{support:?} jumped on release");
+            } else if tick == 10 {
+                assert!(ankle.distance(raised) > 0.01 && ankle.distance(start) < raised.distance(start));
+            } else if tick == 20 {
+                assert!(ankle.distance(start) < 1e-5, "{held:?} did not return to idle");
+            }
+            assert!(support_error < 0.002, "{support:?} drifted {support_error} after {} ms", tick * 16);
+        }
+    }
+
+    #[test]
+    fn foot_release_keeps_right_support_planted() {
+        assert_support_stays_planted_on_release(Target::LeftFoot, Target::RightFoot);
+    }
+
+    #[test]
+    fn foot_release_keeps_left_support_planted() {
+        assert_support_stays_planted_on_release(Target::RightFoot, Target::LeftFoot);
+    }
+
+    #[test]
+    fn foot_release_follows_the_current_unheld_step_and_live_pose() {
+        let held = Target::RightFoot;
+        let support = Target::LeftFoot;
+        let (mut rig, mut state, mut grab, _, last) = lifted_foot(held);
+        let planted = last.anchor(support).unwrap();
+        let live_pose = |time_ms, angle| {
+            let wire = json!({"type":"pose","time_ms":time_ms,"rotations":{
+                "rightUpperArm":Quat::from_rotation_z(angle).to_array(),
+            }});
+            Arc::new(crate::openani::Pose::decode(&serde_json::to_vec(&wire).unwrap(), time_ms).unwrap())
+        };
+        rig.live_pose = Some(live_pose(state.now(), 0.));
+        state.release().unwrap();
+        state.act(crate::Action::StepBack(true)).unwrap();
+        for tick in 0..=24 {
+            state.advance(16);
+            let raw = rig.evaluate_inner(None, &state, None, None, None, true, None, None, None);
+            let shown = foot_frame(&rig, &state, &mut grab, None);
+            let moving = raw.anchor(support).unwrap();
+            // Same easing as the local pose, but interpolated in world space at the ankle.
+            let t = (tick as f32 / 20.).min(1.);
+            let weight = t * t * t * (t * (t * 6. - 15.) + 10.);
+            let expected = planted.lerp(moving, weight);
+            let error = shown.anchor(support).unwrap().distance(expected);
+            assert!(error < 0.002, "support missed moving target by {error} at tick {tick}");
+            if tick == 10 {
+                // A new sample at the same blend age must move the upper body immediately.
+                let before = shown.anchor(Target::RightHand).unwrap();
+                rig.live_pose = Some(live_pose(state.now(), 0.8));
+                let after = foot_frame(&rig, &state, &mut grab, None).anchor(Target::RightHand).unwrap();
+                assert!(after.distance(before) > 0.05, "release froze the live pose");
+            }
+            if tick == 16 {
+                assert!(expected.distance(planted) > 0.015, "step did not move the blend target");
+            }
+            if tick >= 20 {
+                for target in [held, support, Target::RightHand] {
+                    assert!(shown.anchor(target).unwrap().distance(raw.anchor(target).unwrap()) < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn foot_release_can_be_interrupted_by_grabbing_the_other_foot() {
+        let (rig, mut state, mut grab, _, _) = lifted_foot(Target::LeftFoot);
+        state.release().unwrap();
+        state.advance(16);
+        foot_frame(&rig, &state, &mut grab, None);
+        state.advance(64);
+        let before = foot_frame(&rig, &state, &mut grab, None);
+        let held = Target::RightFoot;
+        let support = Target::LeftFoot;
+        let start = before.anchor(held).unwrap();
+        state.press(held).unwrap();
+        state.advance(16);
+        let began = foot_frame(&rig, &state, &mut grab, Some((held, start)));
+        let plant = before.anchor(support).unwrap();
+        assert!(began.anchor(held).unwrap().distance(start) < 1e-5);
+        assert!(began.anchor(support).unwrap().distance(plant) < 1e-5);
+        for i in 1..=24 {
+            state.advance(16);
+            let point = start + Vec3::Y * (0.18 * (i as f32 / 12.).min(1.));
+            let frame = foot_frame(&rig, &state, &mut grab, Some((held, point)));
+            if i == 24 {
+                assert!(frame.anchor(held).unwrap().y > start.y + 0.1, "old support pin held the new dragged foot");
+                assert!(frame.anchor(support).unwrap().distance(plant) < 0.002, "new support was not planted");
+            }
+        }
+        state.release().unwrap();
+        state.advance(16);
+        foot_frame(&rig, &state, &mut grab, None);
+        state.advance(320);
+        let settled = foot_frame(&rig, &state, &mut grab, None);
+        let raw = rig.evaluate_inner(None, &state, None, None, None, true, None, None, None);
+        for target in [held, support] {
+            assert!(settled.anchor(target).unwrap().distance(raw.anchor(target).unwrap()) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn foot_grab_resumes_after_external_dance_without_another_press() {
+        for held in [Target::LeftFoot, Target::RightFoot] {
+            let (rig, mut state, mut grab, _, last) = lifted_foot(held);
+            let point = last.anchor(held).unwrap();
+            let sample = super::super::dance::Sample::default();
+            for _ in 0..32 {
+                state.advance(16);
+                grab.set(grab::Input {
+                    rotation: Quat::IDENTITY,
+                    pixels: rig.pixels(270.),
+                    now_ms: state.now(),
+                });
+                // The caller still has a pointer, but external motion owns the pose.
+                rig.evaluate_inner(None, &state, Some((held, point)), Some(&sample), None, true, None, None, Some(&mut grab));
+            }
+            state.advance(16);
+            let resumed = foot_frame(&rig, &state, &mut grab, Some((held, point)));
+            let mut shown = resumed.anchor(held).unwrap();
+            for tick in 1..=32 {
+                state.advance(16);
+                let raised = point + Vec3::Y * (0.25 * (tick as f32 / 16.).min(1.));
+                shown = foot_frame(&rig, &state, &mut grab, Some((held, raised))).anchor(held).unwrap();
+            }
+            assert!(shown.y > resumed.anchor(held).unwrap().y + 0.1, "{held:?} did not resume tracking: {shown:?}");
+        }
+    }
 
     #[test]
     fn animated_glb_and_embedded_gltf_skin_interpolation_and_rest_pose() {
