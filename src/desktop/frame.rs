@@ -223,6 +223,7 @@ impl FrameCache {
                 || self.grab.active()
                 || rig.act.is_some()
                 || rig.knock_time.is_some()
+                || super::rig::task_anim::frame().is_some()
                 || rig.look.is_some_and(|(_, weight)| weight > 0.)
                 || rig.speech != super::SpeechPose::default(),
         );

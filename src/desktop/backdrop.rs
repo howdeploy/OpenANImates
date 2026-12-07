@@ -196,11 +196,24 @@ impl Backdrop {
 
 /// Open a native OS file picker in a background thread so the UI never freezes.
 pub(super) fn pick_image_async(ctx: egui::Context) -> std::sync::mpsc::Receiver<Option<PathBuf>> {
+    pick_file_async(
+        ctx,
+        "Выберите фон для портретного режима",
+        "Изображения",
+        "*.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG",
+    )
+}
+
+/// Open a native OS directory picker in a background thread.
+pub(super) fn pick_directory_async(
+    ctx: egui::Context,
+    title: &'static str,
+) -> std::sync::mpsc::Receiver<Option<PathBuf>> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("backdrop-picker".into())
+        .name("dir-picker".into())
         .spawn(move || {
-            let picked = run_native_file_dialog();
+            let picked = run_native_dialog(title, true, "", "");
             let _ = tx.send(picked);
             ctx.request_repaint();
         })
@@ -208,17 +221,40 @@ pub(super) fn pick_image_async(ctx: egui::Context) -> std::sync::mpsc::Receiver<
     rx
 }
 
-fn run_native_file_dialog() -> Option<PathBuf> {
+/// Open a native OS file picker with custom title and filter in a background thread.
+pub(super) fn pick_file_async(
+    ctx: egui::Context,
+    title: &'static str,
+    filter_label: &'static str,
+    patterns: &'static str,
+) -> std::sync::mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("file-picker".into())
+        .spawn(move || {
+            let picked = run_native_dialog(title, false, filter_label, patterns);
+            let _ = tx.send(picked);
+            ctx.request_repaint();
+        })
+        .ok();
+    rx
+}
+
+fn run_native_dialog(
+    title: &str,
+    directory: bool,
+    filter_label: &str,
+    patterns: &str,
+) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(out) = std::process::Command::new("zenity")
-            .args([
-                "--file-selection",
-                "--title=Выберите фон для портретного режима",
-                "--file-filter=Изображения | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG",
-            ])
-            .output()
-        {
+        let mut zenity_args = vec!["--file-selection".to_owned(), format!("--title={title}")];
+        if directory {
+            zenity_args.push("--directory".to_owned());
+        } else if !patterns.is_empty() {
+            zenity_args.push(format!("--file-filter={filter_label} | {patterns}"));
+        }
+        if let Ok(out) = std::process::Command::new("zenity").args(&zenity_args).output() {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
                 if !s.is_empty() {
@@ -227,12 +263,54 @@ fn run_native_file_dialog() -> Option<PathBuf> {
             }
             return None;
         }
-        if let Ok(out) = std::process::Command::new("kdialog")
-            .args([
-                "--getopenfilename",
-                ".",
-                "*.png *.jpg *.jpeg *.webp | Изображения",
-            ])
+        let kdialog_out = if directory {
+            std::process::Command::new("kdialog")
+                .args(["--getexistingdirectory", "."])
+                .output()
+        } else {
+            let filter = if patterns.is_empty() {
+                "*".to_owned()
+            } else {
+                format!("{patterns} | {filter_label}")
+            };
+            std::process::Command::new("kdialog")
+                .args(["--getopenfilename", ".", &filter])
+                .output()
+        };
+        if let Ok(out) = kdialog_out {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(s));
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = if directory {
+            format!("POSIX path of (choose folder with prompt \"{}\")", title.replace('"', "\\\""))
+        } else {
+            format!("POSIX path of (choose file with prompt \"{}\")", title.replace('"', "\\\""))
+        };
+        if let Ok(out) = std::process::Command::new("osascript").args(["-e", &script]).output() {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(s));
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let ps = if directory {
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
+        } else {
+            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; if ($d.ShowDialog() -eq 'OK') { $d.FileName }"
+        };
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", ps])
             .output()
         {
             if out.status.success() {
@@ -243,6 +321,7 @@ fn run_native_file_dialog() -> Option<PathBuf> {
             }
         }
     }
+    let _ = (title, directory, filter_label, patterns);
     None
 }
 

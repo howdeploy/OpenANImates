@@ -20,6 +20,10 @@ pub(super) mod grab;
 pub(super) mod act;
 #[path = "task_anim.rs"]
 pub(super) mod task_anim;
+#[path = "back_turn.rs"]
+pub(super) mod back_turn;
+#[path = "notebook.rs"]
+pub(super) mod notebook;
 #[path = "correctives.rs"]
 mod correctives;
 #[path = "intro.rs"]
@@ -106,7 +110,9 @@ pub struct Rig {
     pub(super) live_pose:Option<Arc<crate::openani::Pose>>,
     /// Smooth fade-in weight (0..1) when OpenANI-1 starts delivering frames.
     pub(super) live_blend: f32,
-    /// Welcome mini-dance with spin (`0..intro::INTRO_DURATION`) followed by calm neutral
+    /// Smooth blend weight (0..1) for the procedural standing weight-shift layer.
+    pub(super) live_weight_shift: f32,
+    /// Welcome mini-dance with spin followed by calm neutral
     /// idle sway `(elapsed_sec, weight)`, fading smoothly into OpenANI-1 live motion when ready.
     pub(super) warmup: Option<(f32, f32)>,
     /// Per-bone world-space corrections bringing A-pose/lowered limbs to canonical T-pose.
@@ -145,6 +151,7 @@ pub struct Rig {
     hit_nodes: Vec<Option<Target>>,
     center: Vec3,
     rest_hips: Vec3,
+    turn_pivots: [Vec3; 2],
     scale: f32,
     ground_y: f32,
     correctives: Vec<correctives::Corrective>,
@@ -3125,6 +3132,7 @@ impl Rig {
             fragments:fragment_assets,
             live_pose:None,
             live_blend: 1.0,
+            live_weight_shift: 0.0,
             warmup: None,
             to_tpose: Default::default(),
             rest_rotations:vec![],
@@ -3162,6 +3170,7 @@ impl Rig {
             hit_nodes,
             center: Vec3::ZERO,
             rest_hips: Vec3::ZERO,
+            turn_pivots: [Vec3::ZERO; 2],
             scale: 1.,
             ground_y: 0.,
             correctives,
@@ -3219,6 +3228,10 @@ impl Rig {
             .get("hips")
             .map_or(rig.center, |&hips| neutral_pre[hips].w_axis.truncate());
         rig.scale = 2. / norm_extent;
+        rig.turn_pivots = [("leftToes", "leftFoot"), ("rightToes", "rightFoot")].map(|(toe, foot)| {
+            rig.bones.get(toe).or_else(|| rig.bones.get(foot))
+                .map_or(Vec3::ZERO, |&i| rig.scaled(neutral_pre[i].w_axis.truncate()) * 0.45)
+        });
         rig.ground_y = if lo.y.abs() >= 0.005 { lo.y } else { 0. };
         rig.humanoid = rig.as_humanoid();
         if let Some(a)=rig.fragments.as_mut().and_then(Arc::get_mut){
@@ -5117,46 +5130,70 @@ impl Rig {
             self.bones.get(name).map(|&i| world[i].w_axis.truncate())
         })
     }
-    fn lean_back(&self, local: &mut [Trs], world: &mut Vec<Mat4>, state: &Companion) {
+    pub(super) fn turn_pivot(&self, state: &Companion) -> Vec3 {
+        self.turn_pivots[state.turn_style.support()]
+    }
+    fn back_pose(&self, local: &mut [Trs], world: &mut Vec<Mat4>, state: &Companion, turn: &back_turn::Frame) {
         let blend = state.back_stance();
-        if blend <= 0. {
+        if blend <= 0. && !turn.active() && turn.attention == 0. {
             return;
         }
         let (Some(body), Some(&hips)) = (self.body(world), self.bones.get("hips")) else {
             return;
         };
-        let feet = ["leftFoot", "rightFoot"].map(|n| world[self.bones[n]]);
+        let legs = [
+            ["leftUpperLeg", "leftLowerLeg", "leftFoot"],
+            ["rightUpperLeg", "rightLowerLeg", "rightFoot"],
+        ].map(|chain| chain.map(|n| self.bones[n]));
+        let feet = legs.map(|[_, _, i]| world[i]);
+        let toe_nodes = ["leftToes", "rightToes"].map(|n| self.bones.get(n).copied());
+        let toes = std::array::from_fn(|i| toe_nodes[i].map_or(
+            feet[i].w_axis.truncate() + body.front * (0.13 * body.length),
+            |n| world[n].w_axis.truncate(),
+        ));
+        let toe_rotations = toe_nodes.map(|node| node.map(|n| hands::rotation(world[n])));
+        let marks = turn.marks(self.unscaled(self.turn_pivot(state)), toes);
         let recoil = state.back_recoil();
+        let targets = [0, 1].map(|i| turn.foot(i, body, feet[i].w_axis.truncate(), toes[i], marks[i]));
+        let mut shift = body.shift(blend, recoil) + turn.shift(body, toes, marks);
+        if turn.active() {
+            // Sink only as far as the longer reach requires, so IK can keep the toe planted.
+            for (i, leg) in legs.iter().enumerate() {
+                let [hip, knee, ankle] = leg.map(|j| world[j].w_axis.truncate());
+                let reach = 0.998 * (hip.distance(knee) + knee.distance(ankle));
+                let d = hip + shift - targets[i].0;
+                let height = (reach * reach - d.x * d.x - d.z * d.z).max(0.).sqrt();
+                shift.y -= (d.y - height).max(0.) * turn.plant;
+            }
+        }
         let parent = self.parents[hips].map_or(self.basis, |n| world[n]);
-        local[hips].t += parent
-            .inverse()
-            .transform_vector3(body.shift(blend, recoil));
+        local[hips].t += parent.inverse().transform_vector3(shift);
+        self.world_into(local, world);
+        turn.upper_body(self, local, world, body);
+        if blend <= 0. && !turn.active() {
+            return;
+        }
         for (bone, pitch) in [
             ("hips", 0.061 * blend + 0.027 * recoil),
             ("spine", 0.045 * blend),
             ("neck", -0.045 * blend - 0.026 * recoil),
         ] {
-            if let Some(&i) = self.bones.get(bone) {
+            if let Some(&i) = self.bones.get(bone).filter(|_| pitch != 0.) {
                 hands::world_delta(self, local, world, i, body.pitch(pitch));
                 self.world_into(local, world);
             }
         }
-        for (names, planted) in [
-            ["leftUpperLeg", "leftLowerLeg", "leftFoot"],
-            ["rightUpperLeg", "rightLowerLeg", "rightFoot"],
-        ]
-        .into_iter()
-        .zip(feet)
-        {
-            let chain = names.map(|name| self.bones[name]);
+        for (side, (chain, planted)) in legs.into_iter().zip(feet).enumerate() {
+            let rest = chain.map(|i| local[i].r);
+            let (goal, foot_rotation) = targets[side];
             let [root, knee, foot] = chain.map(|i| world[i].w_axis.truncate());
             let relative = |p: Vec3| (p - root) / body.length;
             let (knee, foot) = super::ik::solve_leg(
                 Vec3::ZERO,
                 relative(knee),
                 relative(foot),
-                relative(planted.w_axis.truncate()),
-                body.front,
+                relative(goal),
+                turn.toe_yaw(side) * body.front,
             );
             self.align_chain(
                 local,
@@ -5166,9 +5203,22 @@ impl Rig {
                 root + foot * body.length,
             );
             let ankle = chain[2];
-            let delta = hands::rotation(planted) * hands::rotation(world[ankle]).inverse();
+            let delta = foot_rotation * hands::rotation(planted) * hands::rotation(world[ankle]).inverse();
             hands::world_delta(self, local, world, ankle, delta);
+            let weight = turn.plant.max(blend);
+            if weight < 1. {
+                for (i, start) in chain.into_iter().zip(rest) {
+                    local[i].r = start.slerp(local[i].r, weight).normalize();
+                }
+            }
             self.world_into(local, world);
+            if turn.active() {
+                if let (Some(toe), Some(start)) = (toe_nodes[side], toe_rotations[side]) {
+                    let delta = turn.toe_yaw(side) * start * hands::rotation(world[toe]).inverse();
+                    hands::world_delta(self, local, world, toe, Quat::IDENTITY.slerp(delta, weight));
+                    self.world_into(local, world);
+                }
+            }
         }
     }
     pub(super) fn has_skirt(&self) -> bool {
@@ -5708,6 +5758,16 @@ impl Rig {
         } else {
             0.
         };
+        let task_frame = task_anim::frame();
+        let turn = if motion.is_none() && clip.is_none() && state.activity() == Activity::Idle
+            && self.act.is_none() && self.knock_time.is_none() && task_frame.is_none()
+            && reach.is_none() && state.contact.is_none() && !grab.as_deref().is_some_and(|g| g.active())
+            && state.effect().is_none()
+        {
+            back_turn::Frame::sample(state)
+        } else {
+            back_turn::Frame::default()
+        };
         let warmup_active = self.warmup.filter(|&(_, w)| {
             w > 1e-3
                 && motion.is_none()
@@ -5715,19 +5775,20 @@ impl Rig {
                 && state.activity() == Activity::Idle
                 && self.act.is_none()
                 && self.knock_time.is_none()
-                && state.back_stance() <= 0.01
+                && state.back_stance() <= 0.01 && !turn.active() && turn.attention == 0.
         });
         let mut world = self.world(&local);
         let garment = (self.bound && self.standing && motion.is_none() && clip.is_none())
             .then(|| self.garment(state));
+        let body_mix = live_mix * (1. - turn.turning);
         if let Some(bands) = &garment {
-            let stand_live = live.filter(|_| live_mix >= 0.999 && warmup_active.is_none());
+            let stand_live = live.filter(|_| body_mix >= 0.999 && warmup_active.is_none());
             self.stand_arms(&mut local, &mut world, bands, stand_live);
         }
-        let base_standing_local = (live.is_some() && (live_mix < 0.999 || warmup_active.is_some()))
+        let base_standing_local = (body_mix > 0. && (body_mix < 0.999 || warmup_active.is_some()))
             .then(|| local.clone());
         let mut vrm_channels = std::collections::HashMap::<String, f32>::new();
-        let intro_spin = warmup_active.is_some_and(|(t, _)| t < intro::INTRO_DURATION);
+        let intro_spin = warmup_active.is_some_and(|(t, _)| t < intro::duration());
         if let Some((t, w)) = warmup_active {
             self.apply_intro(&mut local, &mut world, &mut vrm_channels, t, w);
         }
@@ -5735,17 +5796,29 @@ impl Rig {
             if let Some(mut live_local) = base_standing_local {
                 self.apply_live(pose, &mut live_local);
                 for (dst, src) in local.iter_mut().zip(&live_local) {
-                    dst.r = dst.r.slerp(src.r, live_mix).normalize();
-                    dst.t = dst.t.lerp(src.t, live_mix);
+                    dst.r = dst.r.slerp(src.r, body_mix).normalize();
+                    dst.t = dst.t.lerp(src.t, body_mix);
                 }
-            } else {
+            } else if body_mix > 0. {
                 self.apply_live(pose, &mut local);
             }
             world = self.world(&local);
+            if self.live_weight_shift > 1e-4
+                && state.activity() == Activity::Idle
+                && !turn.active()
+                && reach.is_none()
+                && warmup_active.is_none()
+                && task_frame.is_none()
+            {
+                let ws = self.live_weight_shift * body_mix;
+                self.weight_shift(&mut local, &mut world, state.now() as f32 * 0.001, ws);
+            }
             if !pose.face.is_empty() && live_mix > 1e-3 {
                 let gaze_override = self
                     .look
                     .map_or(0., |(_, w)| w)
+                    .max(turn.turning)
+                    .max(turn.attention)
                     .max(if reach.is_some_and(|(t, _)| t.is_limb()) { 1. } else { 0. })
                     .clamp(0., 1.);
                 let mut scaled_face = std::collections::BTreeMap::new();
@@ -5868,9 +5941,12 @@ impl Rig {
             }
             world = self.world(&local);
             if clip.is_none() {
-                self.lean_back(&mut local, &mut world, state);
+                self.back_pose(&mut local, &mut world, state, &turn);
+                if let Some(pose) = live.filter(|_| turn.turning > 0. && live_mix > 0.) {
+                    turn.apply_live_sway(self, &mut local, &mut world, pose, live_mix);
+                }
             }
-            if let Some(bands) = garment.as_ref().filter(|_| warmup_active.is_none() && live.is_none_or(|p| p.standing_arms)) {
+            if let Some(bands) = garment.as_ref().filter(|_| warmup_active.is_none() && (turn.turning >= 1. || live.is_none_or(|p| p.standing_arms))) {
                 self.clear_arms(&mut local, &mut world, bands);
             }
             let authored = world.clone();
@@ -6049,7 +6125,7 @@ impl Rig {
                         let leg_fwd = self.body(&world).map_or_else(
                             || {
                                 Quat::from_rotation_y(
-                                    -std::f32::consts::PI * state.turn_fraction(),
+                                    -state.turn_yaw(),
                                 ) * Vec3::Z
                             },
                             |b| b.front,
@@ -6145,20 +6221,23 @@ impl Rig {
             self.apply_knock(&mut local, &mut world, &mut vrm_channels, time);
         }
         self.apply_vrm_face(&mut weights, &vrm_channels, speech_mouth_open);
+        let mut launch_window = None;
+        let mut notebook = None;
         if let Some((act, time)) = act {
             act.apply(self, &mut local, &mut weights, time);
             world = self.world(&local);
-        } else if self.knock_time.is_none() && state.activity() == Activity::Idle {
-            let task_snapshot = crate::agent_task::hub().snapshot();
-            if !task_snapshot.phase.is_idle() {
-                task_anim::apply_pose(
-                    self,
-                    &mut local,
-                    &mut weights,
-                    &task_snapshot,
-                    state.now() as f32 * 0.001,
-                );
-                world = self.world(&local);
+        } else if self.knock_time.is_none() && state.activity() == Activity::Idle
+            && reach.is_none() && state.contact.is_none() && !grab.as_deref().is_some_and(|g| g.active())
+        {
+            match task_frame {
+                Some(task_anim::TaskFrame::Launch(time, variant)) => {
+                    launch_window = task_anim::apply_pose(self, &mut local, &mut world, &mut weights, time, variant);
+                }
+                Some(task_anim::TaskFrame::Notebook(t)) if motion.is_none() && clip.is_none()
+                    && !intro_spin && state.effect().is_none() => {
+                    notebook = notebook::pose(self, &mut local, &mut world, t);
+                }
+                _ => {}
             }
         }
         let carry = state.torso_hold;
@@ -6282,6 +6361,8 @@ impl Rig {
                     0.
                 } else {
                     (1. - limb_w).clamp(0., 1.) * (1. - 0.55 * carry).clamp(0., 1.)
+                        * (1. - notebook.as_ref().map_or(0., |n| n.attention))
+                        * (1. - turn.attention.max(turn.lead.abs()))
                 };
                 let (look_yaw, look_pitch) = self.look
                     .filter(|(_, w)| *w > 0. && free > 0.)
@@ -6363,6 +6444,9 @@ impl Rig {
                 grab.remember(self, &local, &weights, &world);
             }
         }
+        if let Some(time) = state.avatar_swap_time {
+            self.outgoing_avatar_pose(&mut local, &mut world, time);
+        }
         if !self.correctives.is_empty() || !self.twists.is_empty() {
             // The limbs wind along their length first; the corrective bones then shape the joints.
             for twist in &self.twists { twist.apply(&self.rest, &mut local); }
@@ -6416,7 +6500,10 @@ impl Rig {
         }
         let mut model = Model::default();
         model.feet = self.foot_segments(&world);
+        model.launch_window = launch_window;
+        model.notebook = notebook.and_then(|n| n.attach(self, &world));
         model.metre = self.scale;
+        model.turn_pivot = self.turn_pivot(state);
         let embarrassed_blush = if state.reaction() == crate::Reaction::Embarrassed {
             0.65 * (state.reaction_age_ms() as f32 / 180.).clamp(0., 1.)
         } else {
@@ -6848,6 +6935,9 @@ impl Rig {
             };
             let garment_deformed = fitted_garment.is_some() || panel.is_some();
             let points: &[Vec3] = fitted_garment.as_deref().unwrap_or(fabric_points);
+            if let Some(book) = model.notebook.as_mut() {
+                book.clear_hand_surface(points, targets);
+            }
             let allow_nylon = skirt.as_deref().is_none_or(|s| s.physics().stockings_tear)
                 || state.stockings_damaged()
                 || nylon.as_deref().is_some_and(super::nylon::Simulator::active);
@@ -7457,6 +7547,7 @@ pub fn inspect_model(args: &[String], use_profile: bool) -> Result<String, Strin
             egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(440., 610.)),
             1.,
             &state,
+            model.turn_pivot,
         );
         let projected = view.project(&model);
         let colors = projected
@@ -7820,7 +7911,17 @@ mod tests {
             content: "Синий фонарь".into(),
         });
         let id = app.chat.dsh_directory.clone();
-        app.switch_avatar(&ctx, Some(&package)).unwrap();
+        app.request_avatar_change(&ctx, super::super::AvatarSelection::Package(package.clone()));
+        let _ = ctx.run(egui::RawInput { time: Some(1.), ..Default::default() }, |ctx| {
+            app.tick_avatar_change(ctx, f32::MAX);
+            assert_ne!(app.loaded_path, model.to_string_lossy());
+            app.avatar_change.as_mut().unwrap().paint(&ctx.debug_painter(), ctx.screen_rect());
+            app.tick_avatar_change(ctx, 0.1);
+            assert_ne!(app.loaded_path, model.to_string_lossy());
+        });
+        let _ = ctx.run(egui::RawInput { time: Some(2.), ..Default::default() }, |ctx| {
+            app.tick_avatar_change(ctx, 0.1);
+        });
         assert_eq!(app.state.outfit_id(), "rain");
         assert_eq!(app.loaded_path, model.to_string_lossy());
         let previous = app.state.clone();
@@ -8465,6 +8566,54 @@ mod tests {
                 assert!(streamed.anchor(Target::RightFoot).unwrap().distance(ordinary.anchor(Target::RightFoot).unwrap())<1e-6);
             }
         }
+    }
+
+    #[test]
+    fn welcome_turn_pivots_on_the_right_toe_while_the_left_foot_is_free() {
+        let rig = articulated();
+        let support = rig.bones["rightToes"];
+        let free = rig.bones["leftFoot"];
+        let floor_mark = rig.world(&rig.rest)[support].w_axis.truncate();
+        let sample = |t| {
+            let mut local = rig.rest.clone();
+            let mut world = rig.world(&local);
+            rig.apply_intro(&mut local, &mut world, &mut Default::default(), t, 1.);
+            world
+        };
+        for t in [0.72, 1.31, 1.73] {
+            let pose = sample(t);
+            assert!(pose[support].w_axis.truncate().distance(floor_mark) < 1e-4);
+            // The same phase of the 2.5-second idle loop after the entrance.
+            assert!(pose[free].w_axis.y > sample(t + 2.5)[free].w_axis.y + 0.01);
+        }
+    }
+
+    #[test]
+    fn back_turn_limits_live_spine_tilt_and_keeps_gaze_and_foot_contacts() {
+        let mut rig = articulated();
+        let mut state = Companion::default();
+        state.turn_to(crate::Pose::Back);
+        state.advance(Companion::TURN_MS / 2);
+        let mut before = json!({});
+        let base = rig.evaluate(None, &state, None, None, Some(&mut before));
+        let roll = Quat::from_rotation_z(0.7).to_array();
+        let yaw = Quat::from_rotation_y(0.9).to_array();
+        let wire = json!({"type":"pose", "time_ms":0, "rotations":{
+            "spine":roll, "chest":yaw, "head":yaw, "leftUpperLeg":roll, "rightFoot":roll
+        }});
+        rig.live_pose = Some(Arc::new(crate::openani::Pose::decode(&serde_json::to_vec(&wire).unwrap(), 0).unwrap()));
+        let mut after = json!({});
+        let live = rig.evaluate(None, &state, None, None, Some(&mut after));
+        for foot in [Target::LeftFoot, Target::RightFoot] {
+            assert!(live.anchor(foot).unwrap().distance(base.anchor(foot).unwrap()) < 1e-5);
+        }
+        let rotation = |frame: &serde_json::Value, bone: &str, key: &str| {
+            Quat::from_array(serde_json::from_value(frame["bones"][bone][key].clone()).unwrap())
+        };
+        let change = |bone, key| rotation(&before, bone, key).angle_between(rotation(&after, bone, key));
+        assert!((1.9..2.1).contains(&change("spine", "local_rotation").to_degrees()));
+        assert!(change("chest", "local_rotation") < 0.001);
+        assert!(change("head", "rotation") < 0.001);
     }
 
     #[test]

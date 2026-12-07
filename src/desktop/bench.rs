@@ -158,7 +158,7 @@ pub fn bench_frame(args: &[String]) -> Result<String, String> {
                 _ => None,
             };
             let before_prepare = Instant::now();
-            let view = View::for_state(rect, state.distance_scale(), &state);
+            let view = View::for_state(rect, state.distance_scale(), &state, rig.turn_pivot(&state));
             let (frame, hit, stages) = cache.prepare(
                 &rig,
                 &state,

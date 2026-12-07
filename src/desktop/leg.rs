@@ -43,10 +43,62 @@ fn position(m: Mat4) -> Vec3 {
 }
 
 impl Rig {
+    /// Subtle standing weight-shift loop: shifts the pelvis gently toward the supporting leg,
+    /// softly bends the free knee, and pins both feet to the floor via 2-bone leg IK.
+    pub(super) fn weight_shift(
+        &self,
+        local: &mut [Trs],
+        world: &mut Vec<Mat4>,
+        time_sec: f32,
+        amount: f32,
+    ) {
+        let amount = amount.clamp(0., 1.);
+        if amount <= 1e-4 {
+            return;
+        }
+        let (Some(body), Some(&hips)) = (self.body(world), self.bones.get("hips")) else { return };
+        let feet = LEGS.map(|[thigh, knee, ankle, _]| {
+            let ankle = *self.bones.get(ankle)?;
+            Some(([*self.bones.get(thigh)?, *self.bones.get(knee)?, ankle], world[ankle]))
+        });
+        if feet.iter().any(Option::is_none) {
+            return;
+        }
+        // Slow ~10s natural sway with gentle settle on each supporting leg.
+        let raw = (time_sec * 0.62).sin();
+        let sway = raw.signum() * raw.abs().powf(0.9) * amount;
+        let lateral = sway * 0.015;
+        let drop = sway.abs() * 0.005;
+        let left_axis = body.up.cross(body.front).try_normalize().unwrap_or(Vec3::X);
+        let parent = self.parents[hips].map_or(self.basis, |i| world[i]);
+        let shift = (left_axis * lateral - body.up * drop) / self.scale;
+        local[hips].t += parent.inverse().transform_vector3(shift);
+        // Subtle pelvic counter-roll and spine compensation.
+        let roll = (sway * 0.7_f32).to_radians();
+        *world = self.world(local);
+        world_delta(self, local, world, hips, Quat::from_axis_angle(body.front, roll));
+        if let Some(&spine) = self.bones.get("spine") {
+            *world = self.world(local);
+            world_delta(self, local, world, spine, Quat::from_axis_angle(body.front, -roll * 0.8));
+        }
+        *world = self.world(local);
+        for (side, foot) in feet.into_iter().enumerate() {
+            let Some((chain, planted)) = foot else { continue };
+            let unloaded = if side == 0 { (-sway).max(0.) } else { sway.max(0.) };
+            let sign = if side == 0 { 1. } else { -1. };
+            let pole = (body.front + left_axis * (sign * 0.08 * unloaded)).normalize();
+            let goal = position(planted);
+            self.solve_leg_end(local, world, chain, goal, pole);
+            let delta = super::hands::rotation(planted) * super::hands::rotation(world[chain[2]]).inverse();
+            world_delta(self, local, world, chain[2], delta);
+            *world = self.world(local);
+        }
+    }
+
     pub(super) fn step(&self, local: &mut [Trs], world: &mut Vec<Mat4>, state: &crate::Companion) {
         let depth = state.step_depth();
         let Some(&hips) = self.bones.get("hips").filter(|_| depth > 0.) else { return };
-        let forward = Quat::from_rotation_y(-std::f32::consts::PI * state.turn_fraction()) * Vec3::Z;
+        let forward = Quat::from_rotation_y(-state.turn_yaw()) * Vec3::Z;
         let stride = -0.24 * depth * forward;
         let dip = 0.026 * (std::f32::consts::PI * depth).sin().powi(2);
         let feet = LEGS.map(|[thigh, knee, ankle, _]| {

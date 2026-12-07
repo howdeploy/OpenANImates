@@ -1,5 +1,4 @@
-//! Startup mini-dance with spin and neutral idle sway adapted from the CC0
-//! Universal Animation Library (`UAL1.glb`: `Dance_Loop` + `Idle_Loop`).
+//! One-shot welcome turn over the CC0 Universal Animation Library's neutral idle sway.
 //! Retargets via world-space deltas from canonical T-pose onto any humanoid rig.
 use super::{Rig, Trs};
 use glam::{Mat4, Quat, Vec3};
@@ -9,16 +8,33 @@ use std::{
     sync::OnceLock,
 };
 
-/// Duration of the welcome mini-dance + 360° spin played on character load/switch (seconds).
-pub(in crate::ui) const INTRO_DURATION: f32 = 2.6;
+pub(in crate::ui) fn duration() -> f32 {
+    super::task_anim::welcome_motion().support[3]
+}
 
 /// Duration of the universal humanoid screen-knock clip (seconds, `HOLD_BEFORE=6, HOLD_AFTER=9, RATE=30`).
 pub(in crate::ui) const KNOCK_DURATION: f32 = 8.1333;
 
 #[derive(Deserialize)]
 struct Pack {
-    dance: ClipData,
     idle: ClipData,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Welcome {
+    spin: [f32; 2],
+    support: [f32; 4],
+    free_foot: [f32; 4],
+    foot_offset: [f32; 3],
+    phrases: Vec<Phrase>,
+}
+
+#[derive(Deserialize)]
+struct Phrase {
+    window: [f32; 4],
+    // Anatomical yaw, pitch and roll, in degrees relative to the standing pose.
+    joints: Vec<(String, f32, f32, f32)>,
 }
 
 #[derive(Deserialize)]
@@ -107,11 +123,6 @@ struct Clip {
     bones: HashMap<String, Vec<Quat>>,
 }
 
-struct Library {
-    dance: Clip,
-    idle: Clip,
-}
-
 impl Clip {
     fn from_data(d: ClipData) -> Self {
         let hips = d.hips.into_iter().map(Vec3::from_array).collect();
@@ -143,15 +154,12 @@ impl Clip {
     }
 }
 
-fn library() -> &'static Library {
-    static LIB: OnceLock<Library> = OnceLock::new();
-    LIB.get_or_init(|| {
+fn idle_clip() -> &'static Clip {
+    static IDLE: OnceLock<Clip> = OnceLock::new();
+    IDLE.get_or_init(|| {
         let pack: Pack = serde_json::from_str(include_str!("intro_motion.json"))
             .expect("bundled intro_motion.json must be valid");
-        Library {
-            dance: Clip::from_data(pack.dance),
-            idle: Clip::from_data(pack.idle),
-        }
+        Clip::from_data(pack.idle)
     })
 }
 
@@ -325,8 +333,123 @@ pub(super) fn compute_to_tpose(rig: &Rig, neutral: &[Mat4]) -> HashMap<String, Q
 }
 
 impl Rig {
-    /// Applies the startup mini-dance with a graceful 360° spin (`0..INTRO_DURATION`),
-    /// then smoothly crossfades into neutral idle sway (`Idle_Loop`) with natural blinking.
+    pub(super) fn outgoing_avatar_pose(&self, local: &mut [Trs], world: &mut Vec<Mat4>, time: f32) {
+        use super::hands;
+        let motion = super::task_anim::avatar_change_motion();
+        let (dip, raise, yaw) = motion.pose(time);
+        let body = self.body(world).unwrap_or_else(|| crate::ui::stance::Body::mannequin(Vec3::ZERO));
+        let hip_turn = Quat::from_axis_angle(body.up, yaw * 0.4);
+        let body_turn = Quat::from_axis_angle(body.up, yaw);
+        if let Some(&hips) = self.bones.get("hips").filter(|_| dip > 0.) {
+            let feet = ["leftFoot", "rightFoot"].map(|name| self.bones.get(name).map(|&i| world[i]));
+            let parent = self.parents[hips].map_or(self.basis, |p| world[p]);
+            let shift = -(Vec3::Y + body.front * 0.48) * (motion.depth * dip * body.length);
+            local[hips].t += parent.inverse().transform_vector3(shift);
+            hands::world_delta(self, local, world, hips, hip_turn);
+            self.world_into(local, world);
+            for (names, planted) in [
+                ["leftUpperLeg", "leftLowerLeg", "leftFoot"],
+                ["rightUpperLeg", "rightLowerLeg", "rightFoot"],
+            ].into_iter().zip(feet) {
+                let [Some(a), Some(b), Some(c)] = names.map(|n| self.bones.get(n).copied()) else { continue };
+                let Some(planted) = planted else { continue };
+                let [hip, knee, foot] = [a,b,c].map(|i| world[i].w_axis.truncate());
+                let (knee, ankle) = super::super::ik::solve_leg(hip, knee, foot, planted.w_axis.truncate(), hip_turn * body.front);
+                self.align_chain(local, world, [a,b,c], knee, ankle);
+                let sole = hands::rotation(planted) * hands::rotation(world[c]).inverse();
+                hands::world_delta(self, local, world, c, sole);
+                self.world_into(local, world);
+            }
+        }
+        if let Some(&spine) = self.bones.get("spine") {
+            let lean = body.pitch(motion.torso_pitch(dip, raise));
+            hands::world_delta(self, local, world, spine, body_turn * lean * hip_turn.inverse());
+            self.world_into(local, world);
+        }
+        let arm_weight = raise + (1. - raise) * 0.7 * dip;
+        for (sign, chain) in [(1., ["leftUpperArm","leftLowerArm","leftHand"]),
+                              (-1., ["rightUpperArm","rightLowerArm","rightHand"])] {
+            let [Some(a), Some(b), Some(c)] = chain.map(|n| self.bones.get(n).copied()) else { continue };
+            for (joint, child, low, high) in [
+                (a, b, Vec3::new(0.22, -0.83, 0.50), Vec3::new(0.68, 0.67, 0.30)),
+                (b, c, Vec3::new(0.09, -0.55, 0.83), Vec3::new(0.16, 0.96, 0.19)),
+            ] {
+                let path = low.lerp(high, raise);
+                let aimed = body_turn * (body.side * (sign * path.x) + body.up * path.y + body.front * path.z).normalize();
+                let current = world[child].w_axis.truncate() - world[joint].w_axis.truncate();
+                if let Some(dir) = current.try_normalize() {
+                    let delta = Quat::IDENTITY.slerp(Quat::from_rotation_arc(dir, aimed), arm_weight);
+                    hands::world_delta(self, local, world, joint, delta);
+                    self.world_into(local, world);
+                }
+            }
+        }
+    }
+
+    fn welcome_turn(&self, local: &mut [Trs], world: &mut Vec<Mat4>, neutral: &[Mat4], t: f32, weight: f32) {
+        use super::{hands, task_anim::{envelope, welcome_motion}};
+        let clip = welcome_motion();
+        let load = envelope(t, clip.support) * weight;
+        if load <= 0. { return; }
+        let Some(&hips) = self.bones.get("hips") else { return };
+        let body = self.body(world);
+        let horizontal = |v: Vec3, fallback| Vec3::new(v.x, 0., v.z).try_normalize().unwrap_or(fallback);
+        let front = horizontal(body.map_or(Vec3::Z, |b| b.front), Vec3::Z);
+        let side = horizontal(body.map_or(Vec3::X, |b| b.side), Vec3::X);
+        let pitch_axis = Vec3::Y.cross(front);
+        let roll_axis = side.cross(Vec3::Y);
+        let support = self.bones.get("rightToes").or_else(|| self.bones.get("rightFoot")).copied().unwrap_or(hips);
+        let pivot = world[support].w_axis.truncate().lerp(neutral[support].w_axis.truncate(), load);
+        let free_leg = self.bones.get("leftUpperLeg").zip(self.bones.get("leftLowerLeg")).zip(self.bones.get("leftFoot"))
+            .map(|((&a, &b), &foot)| ([a, b, foot], world[foot]));
+
+        for phrase in &clip.phrases {
+            let mix = envelope(t, phrase.window) * weight;
+            if mix <= 0. { continue; }
+            for (bone, yaw, pitch, roll) in &phrase.joints {
+                let Some(&i) = self.bones.get(bone) else { continue };
+                let delta = Quat::from_rotation_y(yaw.to_radians() * mix)
+                    * Quat::from_axis_angle(pitch_axis, pitch.to_radians() * mix)
+                    * Quat::from_axis_angle(roll_axis, roll.to_radians() * mix);
+                let base = hands::rotation(world[i]);
+                local[i].r = (local[i].r * base.inverse() * delta * base).normalize();
+            }
+        }
+        self.world_into(local, world);
+        let parent = self.parents[hips].map_or(self.basis, |p| world[p]);
+        let parent_inv = parent.inverse();
+        local[hips].t += parent_inv.transform_vector3(pivot - world[support].w_axis.truncate());
+        self.world_into(local, world);
+
+        if let Some((chain, foot_base)) = free_leg {
+            let [hip, knee, foot] = chain.map(|i| world[i].w_axis.truncate());
+            let length = hip.distance(knee) + knee.distance(foot);
+            let [x, y, z] = clip.foot_offset;
+            let lift = envelope(t, clip.free_foot) * weight;
+            let goal = foot_base.w_axis.truncate() + (side*x + Vec3::Y*y + front*z) * (length*lift);
+            let (knee_goal, ankle_goal) = super::super::ik::solve_leg(hip, knee, foot, goal, front);
+            let base = chain.map(|i| local[i].r);
+            self.align_chain(local, world, chain, knee_goal, ankle_goal);
+            let sole = hands::rotation(foot_base) * hands::rotation(world[chain[2]]).inverse();
+            hands::world_delta(self, local, world, chain[2], sole);
+            for (i, start) in chain.into_iter().zip(base) {
+                local[i].r = start.slerp(local[i].r, load).normalize();
+            }
+            self.world_into(local, world);
+        }
+        let [start, end] = clip.spin;
+        let u = ((t - start) / (end - start)).clamp(0., 1.);
+        if u > 0. && u < 1. {
+            let yaw = std::f32::consts::TAU * u * u * (3. - 2. * u);
+            let spin = Quat::IDENTITY.slerp(Quat::from_rotation_y(yaw), weight);
+            let offset = world[hips].w_axis.truncate() - pivot;
+            local[hips].t += parent_inv.transform_vector3(spin * offset - offset);
+            hands::world_delta(self, local, world, hips, spin);
+            self.world_into(local, world);
+        }
+    }
+
+    /// Layers the welcome turn over the retargeted idle pose used for the live-motion handoff.
     pub(super) fn apply_intro(
         &self,
         local: &mut [Trs],
@@ -338,36 +461,21 @@ impl Rig {
         if weight <= 1e-4 {
             return;
         }
-        let lib = library();
-        let dance_mix = (1. - smoother((t - (INTRO_DURATION - 0.65)) / 0.65)).clamp(0., 1.);
-        let spin_phase = smoother((t - 0.70) / 1.45);
-        let spin = if t < INTRO_DURATION {
-            Quat::from_rotation_y(std::f32::consts::TAU * spin_phase)
-        } else {
-            Quat::IDENTITY
-        };
+        let idle = idle_clip();
 
         let neutral = self.world(&self.rest);
         let root_rot = self.basis.to_scale_rotation_translation().1;
         let mut goal_w = vec![Quat::IDENTITY; self.rest.len()];
         let mut driven: HashMap<usize, &str> = HashMap::new();
         for (name, &node) in &self.bones {
-            if lib.idle.bones.contains_key(name.as_str()) {
+            if idle.bones.contains_key(name.as_str()) {
                 driven.insert(node, name.as_str());
             }
         }
 
-        let sample_clip = |bname: &str| -> Quat {
-            let idle_q = lib.idle.rot_at(bname, t).unwrap_or(Quat::IDENTITY);
-            if dance_mix > 1e-4 {
-                let dance_q = lib.dance.rot_at(bname, t).unwrap_or(idle_q);
-                idle_q.slerp(dance_q, dance_mix).normalize()
-            } else {
-                idle_q
-            }
-        };
+        let sample_clip = |name: &str| idle.rot_at(name, t).unwrap_or(Quat::IDENTITY);
 
-        let chest_track = if lib.idle.bones.contains_key("upperChest") && self.bones.contains_key("upperChest") {
+        let chest_track = if idle.bones.contains_key("upperChest") && self.bones.contains_key("upperChest") {
             "upperChest"
         } else {
             "chest"
@@ -384,7 +492,7 @@ impl Rig {
                     _ => raw_clip_q,
                 };
                 let to_t = self.to_tpose.get(bname).copied().unwrap_or(Quat::IDENTITY);
-                let target_world = (spin * clip_q * to_t * self.rest_rotations[node]).normalize();
+                let target_world = (clip_q * to_t * self.rest_rotations[node]).normalize();
                 let goal_local = (goal_parent.inverse() * target_world).normalize();
                 goal_w[node] = target_world;
                 local[node].r = local[node].r.slerp(goal_local, weight).normalize();
@@ -404,13 +512,7 @@ impl Rig {
                 .map(|fy| (rest_hips_y - fy).abs())
                 .filter(|&h| h > 0.1)
                 .unwrap_or(0.85);
-            let idle_h = lib.idle.hips_at(t);
-            let clip_h = if dance_mix > 1e-4 {
-                idle_h.lerp(lib.dance.hips_at(t), dance_mix)
-            } else {
-                idle_h
-            };
-            let shift = (spin * (clip_h * leg_h)) * weight;
+            let shift = idle.hips_at(t) * (leg_h * weight);
             let parent_inv = self.parents[hips].map_or(self.basis, |p| neutral[p]).inverse();
             local[hips].t = self.rest[hips].t + parent_inv.transform_vector3(shift);
 
@@ -432,8 +534,11 @@ impl Rig {
             *world = self.world(local);
         }
 
-        // Subtle cheerful welcome smile during the intro dance + natural periodic blinks.
-        let smile = (0.30 * dance_mix * smoother(t / 0.30) * weight).clamp(0., 1.);
+        let end = duration();
+        if t < end {
+            self.welcome_turn(local, world, &neutral, t, weight);
+        }
+        let smile = 0.30 * super::task_anim::envelope(t, [0.20, 0.72, 2.08, end]) * weight;
         let blink_cycle = (t + 1.4) % 4.2;
         let blink = if blink_cycle < 0.07 {
             smoother(blink_cycle / 0.07) * weight

@@ -284,7 +284,7 @@ impl Companion {
             || self.step_from.is_some() || self.activity != Activity::Idle
             || self.effect.is_some()
             || self.reaction_until.is_some()
-            || self.turn_from.is_some()
+            || self.turn_from.is_some() || self.avatar_swap_time.is_some() || self.inspecting_screen || self.screen_focus > 0.
             || self.dance_return.is_some()
             || self.back_tap.is_some()
     }

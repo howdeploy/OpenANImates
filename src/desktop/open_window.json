@@ -1,0 +1,95 @@
+{
+  "look": [0.08, 0.67, 1.91, 2.68],
+  "scan": [0, 0.12, 0.12, 0.46],
+  "turn": [0.12, 0.93, 1.78, 2.56],
+  "arm": [0.17, 0.92, 1.76, 2.53],
+  "palm": [0.36, 0.98, 1.88, 2.65],
+  "support": [0.19, 1.02, 1.62, 2.44],
+  "upperReady": [0.43, -0.77, 0.35],
+  "lowerReady": [0.29, 0.7, 0.54],
+  "fingerDirection": [0.74, 0.24, 0.63],
+  "palmNormal": [0.05, -0.92, 0.35],
+  "avatarChange": {
+    "crouch": [0.0, 0.46, 0.49, 1.09],
+    "raise": [0.49, 1.14],
+    "wristFollow": [0.0, 0.10, 0.85, 1.0],
+    "reveal": [1.54, 2.68],
+    "panelWidthScale": 1.36,
+    "depth": 0.76,
+    "leanDegrees": 34,
+    "turnDegrees": 18
+  },
+  "welcome": {
+    "spin": [0.46, 2.16],
+    "support": [0.00, 0.46, 2.16, 2.60],
+    "freeFoot": [0.18, 0.72, 1.73, 2.16],
+    "footOffset": [-0.08, 0.105, 0.055],
+    "phrases": [
+      {"window": [0.00, 0.41, 0.47, 0.96], "joints": [
+        ["spine", -10, 3, 1], ["chest", -8, 1, 0], ["head", 10, 0, 0],
+        ["leftUpperArm", 0, -13, 16], ["rightUpperArm", 0, 9, -10]
+      ]},
+      {"window": [0.00, 0.48, 1.96, 2.51], "joints": [
+        ["rightUpperLeg", 0, -11, 8], ["rightLowerLeg", 0, 17, -2],
+        ["rightFoot", 0, 9, -6], ["rightToes", 0, -15, 0]
+      ]},
+      {"window": [0.35, 0.79, 1.54, 2.04], "joints": [
+        ["spine", 6, -2, 0], ["leftUpperArm", 0, -18, 5], ["leftLowerArm", 0, -30, -10],
+        ["rightUpperArm", 0, -24, -6], ["rightLowerArm", 0, -34, 12]
+      ]},
+      {"window": [0.43, 0.91, 1.02, 1.39], "joints": [["neck", -12, 0, 0], ["head", -18, 0, 0]]},
+      {"window": [1.03, 1.42, 1.59, 2.10], "joints": [["neck", 10, 0, 0], ["head", 17, 0, 0]]},
+      {"window": [1.48, 2.04, 2.12, 2.60], "joints": [
+        ["chest", 5, -2, 2], ["leftUpperArm", 0, -12, 30], ["rightUpperArm", 0, -7, -21],
+        ["leftLowerArm", 0, -8, 3], ["head", -5, 5, -3]
+      ]}
+    ]
+  },
+  "backTurn": {
+    "liveSwayGain": 0.4,
+    "liveSwayLimitDegrees": 2.0,
+    "stepWidthVariation": 0.05,
+    "torsoTiltDegrees": 2.0,
+    "travel": [[0.055, 0.49], [0.49, 0.94]],
+    "swivel": [[0.015, 0.84], [0.32, 0.93]],
+    "clearance": [0.030, 0.043],
+    "heel": [[0.00, 0.15, 0.40, 0.65], [0.22, 0.44, 0.72, 0.98]],
+    "loadRight": [0.00, 0.055, 0.22, 0.49],
+    "loadLeft": [0.25, 0.49, 0.79, 1.00],
+    "glanceSeconds": 1.24,
+    "glances": [[-0.42, -0.13], [0.43, -0.08], [0.21, 0.22], [-0.32, 0.16], [-0.06, -0.16]]
+  },
+  "styles": [
+    {
+      "gazeDown": 0.06,
+      "supportWrist": [0.425, 0.47, 0.06],
+      "supportFingers": [-0.12, -0.75, 0.65],
+      "upperTouch": [0.73, -0.14, 0.66],
+      "lowerTouch": [0.71, 0.6, 0.37],
+      "window": [0.34, 1.89, 2.38],
+      "contacts": [1.16]
+    },
+    {
+      "gazeDown": 0.16,
+      "supportWrist": [0.60, 0.09, 0.07],
+      "supportFingers": [0.02, -1.0, 0.12],
+      "upperTouch": [0.78, -0.44, 0.45],
+      "lowerTouch": [0.78, 0.29, 0.55],
+      "window": [0.3, 2.06, 2.47],
+      "contacts": [1.08, 1.6]
+    }
+  ],
+  "eyes": [0, 0.21, 1.78, 2.29],
+  "notebook": {
+    "look": [0.03, 0.79, 4.12, 4.80],
+    "hold": [0.09, 0.86, 4.04, 4.71],
+    "hover": [0.03, 0.66, 4.41, 4.79],
+    "hoverGap": 0.15,
+    "coverClearance": 0.040,
+    "book": [0.56, 0.91, 4.02, 4.39],
+    "pen": [0.72, 1.05, 3.99, 4.32],
+    "start": 1.18,
+    "period": 0.64,
+    "words": [[0.033, 0.130, 0.087], [0.151, 0.243, 0.087], [0.033, 0.155, 0.017], [0.177, 0.241, 0.017]]
+  }
+}

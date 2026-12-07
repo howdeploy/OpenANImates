@@ -73,6 +73,61 @@ pub(super) struct Hand {
     radius: f32,
 }
 impl Hand {
+    pub(super) fn point(&self, local: &mut [Trs], weight: f32, tap: f32) {
+        for digit in &self.digits {
+            let curl = match digit.name {
+                "Index" => 0.24 * (1. - tap),
+                "Thumb" => 0.18,
+                _ => 0.82,
+            };
+            for (&i, &axis) in digit.joints.iter().zip(&digit.axis) {
+                local[i].r *= Quat::from_axis_angle(axis, weight * curl);
+            }
+        }
+    }
+
+    pub(super) fn orient(&self, rig: &Rig, local: &mut [Trs], world: &mut Vec<Mat4>, along: Vec3, palm: Vec3, amount: f32) -> bool {
+        let current = rotation(world[self.wrist]);
+        let (Some(frame), Some(desired_basis)) = (
+            basis(current * self.along, current * self.palm),
+            basis(along, palm),
+        ) else {
+            return false;
+        };
+        let desired = desired_basis * frame.inverse() * current;
+        let target = current.slerp(desired, amount);
+        // Distribute pronation around the forearm axis. This leaves the solved wrist position fixed.
+        if let Some(lower) = self.lower {
+            let axis = (world[self.wrist].w_axis - world[lower].w_axis)
+                .truncate()
+                .normalize_or_zero();
+            let mut q = target * current.inverse();
+            if q.w < 0. {
+                q = -q;
+            }
+            if axis.length_squared() > 0.9 {
+                let twist = 2. * q.xyz().dot(axis).atan2(q.w);
+                world_delta(
+                    rig,
+                    local,
+                    world,
+                    lower,
+                    Quat::from_axis_angle(axis, (twist * 0.63).clamp(-1.05, 1.05)),
+                );
+                *world = rig.world(local);
+            }
+        }
+        world_delta(
+            rig,
+            local,
+            world,
+            self.wrist,
+            limit(target * rotation(world[self.wrist]).inverse(), 1.75),
+        );
+        *world = rig.world(local);
+        true
+    }
+
     pub(super) fn bind(rig: &Rig, world: &[Mat4], side: &'static str, sign: f32) -> Option<Self> {
         let bone = |part: &str| rig.bones.get(&format!("{side}{part}")).copied();
         let wrist = bone("Hand")?;
@@ -270,50 +325,11 @@ impl Hand {
             ),
             Gesture::Balance => (Vec3::new(self.sign, -0.22, 0.15), -Vec3::Y),
         };
-        let current = rotation(world[self.wrist]);
-        let (Some(frame), Some(desired_basis)) = (
-            basis(current * self.along, current * self.palm),
-            basis(along, palm),
-        ) else {
+        if !self.orient(rig, local, world, along, palm, amount) {
             return;
-        };
-        let desired = desired_basis * frame.inverse() * current;
-        let target = current.slerp(desired, amount);
-        // Distribute pronation around the forearm axis. This leaves the solved wrist position fixed.
-        if let Some(lower) = self.lower {
-            let axis = (world[self.wrist].w_axis - world[lower].w_axis)
-                .truncate()
-                .normalize_or_zero();
-            let mut q = target * current.inverse();
-            if q.w < 0. {
-                q = -q;
-            }
-            if axis.length_squared() > 0.9 {
-                let twist = 2. * q.xyz().dot(axis).atan2(q.w);
-                world_delta(
-                    rig,
-                    local,
-                    world,
-                    lower,
-                    Quat::from_axis_angle(axis, (twist * 0.63).clamp(-1.05, 1.05)),
-                );
-                *world = rig.world(local);
-            }
         }
-        world_delta(
-            rig,
-            local,
-            world,
-            self.wrist,
-            limit(target * rotation(world[self.wrist]).inverse(), 1.75),
-        );
-        *world = rig.world(local);
         if g == Gesture::Hem && !self.pinch_pose.is_empty() {
-            for (d, baked) in self.digits.iter().zip(&self.pinch_pose) {
-                for (&i, &r) in d.joints.iter().zip(baked) {
-                    local[i].r = local[i].r.slerp(r, amount);
-                }
-            }
+            self.pinch(local, amount);
             *world = rig.world(local);
         } else {
             let base: Vec<_> = self
@@ -463,6 +479,33 @@ impl Hand {
             }
         }
     }
+    fn pinch(&self, local: &mut [Trs], amount: f32) {
+        for (d, baked) in self.digits.iter().zip(&self.pinch_pose) {
+            for (&i, &r) in d.joints.iter().zip(baked) {
+                local[i].r = local[i].r.slerp(r, amount);
+            }
+        }
+    }
+
+    pub(super) fn relax_fingers(&self, rig: &Rig, local: &mut [Trs], amount: f32) {
+        for digit in &self.digits {
+            let bend = match digit.name {
+                "Ring" | "Little" => 0.12,
+                "Middle" => 0.08,
+                _ => 0.04,
+            };
+            for (&i, &axis) in digit.joints.iter().zip(&digit.axis) {
+                let relaxed = rig.rest[i].r * Quat::from_axis_angle(axis, bend);
+                local[i].r = local[i].r.slerp(relaxed, amount);
+            }
+        }
+    }
+
+    pub(super) fn index_tip(&self, world: &[Mat4]) -> Option<Vec3> {
+        let digit = self.digits.iter().find(|d| d.name == "Index")?;
+        Some(world[digit.joints[2]].transform_point3(digit.tip))
+    }
+
     fn points(d: &Digit, world: &[Mat4]) -> [Vec3; 4] {
         let [a, b, c] = d.joints;
         [

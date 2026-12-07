@@ -577,7 +577,7 @@ fn package_cloth_interactive_faces() {
         let corner = part.indices.iter().position(|&v| v as usize == vertex).unwrap();
         let point = |model: &Model, c: usize| model.faces[first + c / 3].vertices[c % 3];
         let rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400., 600.));
-        let view = View::for_state(rect, 1., &state);
+        let view = View::for_state(rect, 1., &state, rig.turn_pivot(&state));
         let (mut cache, mut nylon) = (FrameCache::default(), Simulator::default());
         let (mut still_air, mut still_nylon) = (FrameCache::default(), Simulator::default());
         let mut rest = Vec3::ZERO;

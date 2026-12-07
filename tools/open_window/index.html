@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenANImates · Анимации задач</title>
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">{"imports":{"three":"/three/build/three.module.js"}}</script>
+<main>
+  <header><div><small>OpenANImates / Preview</small><h1 id="title">Открытие окна</h1></div>
+    <label class="bones"><input id="bones" type="checkbox" checked> Скелет</label></header>
+  <section id="stage" aria-label="Трёхмерная модель персонажа">
+    <canvas id="model" aria-label="Вращение камеры мышью или перетаскиванием"></canvas>
+    <canvas id="overlay" aria-hidden="true"></canvas>
+    <span id="status" role="status">Загрузка модели…</span>
+  </section>
+  <footer>
+    <button id="open" disabled>Открыть окно</button><button id="note" disabled>Записная книжка</button>
+    <button id="back" aria-pressed="false" disabled>Спиной</button><button id="screen" disabled>Рассмотреть экран</button>
+    <button id="welcome" disabled>Смена модели</button>
+    <button id="play" disabled>Пауза</button>
+    <div class="timeline"><label for="time">Положение клипа · <span id="variant">Модель A</span></label>
+      <input id="time" type="range" min="0" step="0.005" value="0" disabled></div>
+    <output id="clock" for="time">0.00 с</output>
+  </footer>
+</main>
+<script type="module" src="/preview.js"></script>
+</html>

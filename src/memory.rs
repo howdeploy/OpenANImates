@@ -279,7 +279,7 @@ fn run_bound_scoped(
     if !live() {
         return Err("Ход памяти завершён".into());
     }
-    match op {
+    let result: Result<Value, String> = match op {
         Operation::Read { id, offset } => {
             let mut v = read(&store, &id)?;
             let text = v["body"].as_str().unwrap();
@@ -469,7 +469,11 @@ fn run_bound_scoped(
                 json!({"results":hits.into_iter().take(10).map(|(_,_,_,entry)|entry).collect::<Vec<_>>()}),
             )
         }
+    };
+    if result.is_ok() && matches!(channel, Channel::Desktop) && live() {
+        crate::agent_task::hub().use_notebook();
     }
+    result
 }
 fn entry(v: &Value) -> Value {
     json!({"id":v["id"],"revision":v["revision"],"title":v["meta"]["title"],"excerpt":v["body"].as_str().unwrap_or("").chars().take(180).collect::<String>()})

@@ -601,7 +601,6 @@ pub fn inspect_input_mask(args: &[String]) -> Result<String, String> {
         state.turn_to(to);
     }
     state.advance(ms);
-    let view = View::for_state(rect, zoom, &state);
     let mut resource = if path == "mannequin" {
         None
     } else {
@@ -625,6 +624,7 @@ pub fn inspect_input_mask(args: &[String]) -> Result<String, String> {
             (&model, None)
         }
     };
+    let view = View::for_state(rect, zoom, &state, model.turn_pivot);
     let faces = view.project(model);
     let probe_point=|model:&Model,faces:&[Projected],p|{
         let hit=nearest_face(faces,model,|i|rig?.coverage(i),p,view.rot().inverse()*glam::Vec3::Z);

@@ -42,6 +42,7 @@ fn discover_default_openani() -> Option<crate::openani::Settings> {
                     return Some(crate::openani::Settings {
                         program: runner.to_string_lossy().into_owned(),
                         args: vec!["--avatar".into(), "{avatar}".into()],
+                        ..Default::default()
                     });
                 }
                 let script = dir.join("openani_producer.py");
@@ -53,6 +54,7 @@ fn discover_default_openani() -> Option<crate::openani::Settings> {
                             "--avatar".into(),
                             "{avatar}".into(),
                         ],
+                        ..Default::default()
                     });
                 }
             }
@@ -161,7 +163,10 @@ impl App {
                     }
                 }
                 let Some(Resource::Animated(rig)) = &self.mesh else { return };
-                process.sample(ms, sample_context(rig, &self.state, self.contact.map(|v| v.0)));
+                process.sample(
+                    ms,
+                    sample_context(rig, &self.state, self.contact.map(|v| v.0), &self.saved.openani),
+                );
                 // Accept freshly received frames even if a diffusion chunk took >500 ms.
                 next = latest
                     .filter(|(at, _)| at.elapsed() <= Duration::from_secs(4))
@@ -188,81 +193,39 @@ impl App {
         }
         if let Some(Resource::Animated(rig)) = &mut self.mesh {
             rig.live_pose = next;
+            let want_ws = if rig.live_pose.is_some()
+                && self.saved.openani.idle_preset.uses_weight_shift()
+            {
+                self.saved.openani.idle_amplitude.clamp(0.0, 1.5)
+            } else {
+                0.0
+            };
+            rig.live_weight_shift += (want_ws - rig.live_weight_shift) * 0.08;
+            if (want_ws - rig.live_weight_shift).abs() < 1e-3 {
+                rig.live_weight_shift = want_ws;
+            }
         }
     }
     pub(super) fn live_settings(&mut self, ui: &mut egui::Ui) {
         use super::theme;
-        let mut changed = theme::toggle(ui, &mut self.saved.openani_auto_start, "Запускать OpenANI-1 автоматически").changed();
+        let mut enabled = self.saved.openani_auto_start || self.live.is_some();
+        let mut changed = theme::toggle(ui, &mut enabled, "OpenANI-1").changed();
         if changed {
-            if self.saved.openani_auto_start {
+            self.saved.openani_auto_start = enabled;
+            if enabled {
                 self.live_user_stopped = false;
                 self.live_start_pending = true;
-            } else {
-                self.live_start_pending = false;
                 self.live_retry_at = None;
-            }
-        }
-        theme::rule(ui);
-        if let Some(process) = &self.live {
-            let stopping = process.stopping();
-            let (label, color) = if stopping {
-                ("Остановка…", theme::subtle())
+                self.live_error = None;
             } else {
-                match process.status() {
-                    Status::Starting => ("Подключение OpenANI-1…", theme::subtle()),
-                    Status::Ready { latest, .. } => match latest {
-                        Some((at, _)) if at.elapsed() <= Duration::from_secs(4) => {
-                            ("Подключён · кадры поступают", theme::accent())
-                        }
-                        Some(_) => ("Подключён · кадры устарели (>4с)", egui::Color32::from_rgb(220, 165, 60)),
-                        None => ("Подключён · ожидание кадра", theme::subtle()),
-                    },
-                    Status::Finished(_) => ("Завершение…", theme::subtle()),
-                }
-            };
-            let mut stop_clicked = false;
-            theme::value_row(ui, "Статус OpenANI-1", |ui| {
-                ui.label(egui::RichText::new(label).strong().color(color));
-                if !stopping && theme::button(ui, "Остановить").clicked() {
-                    stop_clicked = true;
-                }
-            });
-            if stop_clicked {
                 self.live_user_stopped = true;
                 self.live_start_pending = false;
                 self.live_retry_at = None;
                 self.stop_live();
             }
-        } else {
-            let has_rig = matches!(&self.mesh, Some(Resource::Animated(_)));
-            let resolved = resolve_openani_settings(&self.saved.openani);
-            let (label, color) = if !has_rig {
-                ("Недоступно: текущий аватар без скелета".to_owned(), theme::subtle())
-            } else if let Some(err) = &self.live_error {
-                (format!("Ошибка: {err}"), egui::Color32::from_rgb(220, 90, 90))
-            } else if self.live_retry_at.is_some() {
-                ("Отключился · переподключение…".to_owned(), egui::Color32::from_rgb(220, 165, 60))
-            } else if resolved.is_none() {
-                ("Генератор OpenANI-1 не найден".to_owned(), theme::subtle())
-            } else {
-                ("OpenANI-1 не запущен".to_owned(), theme::subtle())
-            };
-            theme::value_row(ui, "Статус OpenANI-1", |ui| {
-                ui.label(egui::RichText::new(label).strong().color(color));
-                if has_rig && ui.add(theme::primary("Запустить")).clicked() {
-                    self.live_user_stopped = false;
-                    self.live_start_pending = false;
-                    self.live_retry_at = None;
-                    self.live_error = None;
-                    if let Err(e) = self.start_live(ui.ctx()) {
-                        self.live_error = Some(e.clone());
-                        self.notice = e;
-                    }
-                }
-            });
-            if let Some(cfg) = resolved {
-                theme::caption(ui, &format!("Запуск: {} {}", cfg.program, cfg.args.join(" ")));
-            }
+        }
+        if let Some(err) = &self.live_error {
+            theme::alert(ui, err);
         }
         theme::fold(ui, "Параметры запуска OpenANI-1", |ui| {
             let cfg = &mut self.saved.openani;
@@ -288,11 +251,138 @@ impl App {
             self.changed = Some(Instant::now());
         }
     }
+
+    pub(super) fn live_behavior_settings(&mut self, ui: &mut egui::Ui) {
+        use super::theme;
+        use crate::openani::IdlePreset;
+
+        let mut changed = false;
+        let non_default = self.saved.openani.idle_preset != IdlePreset::default()
+            || (self.saved.openani.idle_amplitude - 1.0).abs() > 0.01
+            || (self.saved.openani.idle_smoothing - 0.50).abs() > 0.01;
+        if theme::card_title_action(
+            ui,
+            "Поведение в покое (OpenANI-1)",
+            non_default.then_some("Сбросить"),
+        ) {
+            self.saved.openani.idle_preset = IdlePreset::default();
+            self.saved.openani.idle_amplitude = 1.0;
+            self.saved.openani.idle_smoothing = 0.50;
+            changed = true;
+        }
+        theme::card(ui, |ui| {
+            let mut enabled = self.saved.openani_auto_start || self.live.is_some();
+            if theme::toggle(ui, &mut enabled, "Включить OpenANI-1").changed() {
+                self.saved.openani_auto_start = enabled;
+                if enabled {
+                    self.live_user_stopped = false;
+                    self.live_start_pending = true;
+                    self.live_retry_at = None;
+                    self.live_error = None;
+                } else {
+                    self.live_user_stopped = true;
+                    self.live_start_pending = false;
+                    self.live_retry_at = None;
+                    self.stop_live();
+                }
+                changed = true;
+            }
+            if let Some(err) = &self.live_error {
+                theme::alert(ui, err);
+            }
+            theme::rule(ui);
+            let items = [
+                (IdlePreset::Calm, "Спокойный", true, ""),
+                (IdlePreset::Lively, "Живой", true, ""),
+                (IdlePreset::WeightShift, "С переносом веса", true, ""),
+            ];
+            if theme::segmented_modes(
+                ui,
+                "openani_idle_preset",
+                &mut self.saved.openani.idle_preset,
+                &items,
+            ) {
+                changed = true;
+            }
+            let desc = match self.saved.openani.idle_preset {
+                IdlePreset::Calm => {
+                    "Едва заметное движение корпуса, головы и рук — базовая тихая стойка."
+                }
+                IdlePreset::Lively => {
+                    "Голова и корпус двигаются заметнее, плечи свободнее, кисти остаются спокойными."
+                }
+                IdlePreset::WeightShift => {
+                    "Мягкое смещение таза к опорной ноге и сгиб свободного колена с фиксацией стоп + живой верх тела."
+                }
+            };
+            theme::note(ui, desc);
+            theme::rule(ui);
+            let amp_lbl = format!("{:.0}%", self.saved.openani.idle_amplitude * 100.0);
+            if theme::slider(
+                ui,
+                "Амплитуда движения",
+                &mut self.saved.openani.idle_amplitude,
+                0.0..=2.0,
+                &amp_lbl,
+            )
+            .changed()
+            {
+                changed = true;
+            }
+            theme::rule(ui);
+            let smooth_lbl = format!("{:.0}%", self.saved.openani.idle_smoothing * 100.0);
+            if theme::slider(
+                ui,
+                "Сглаживание",
+                &mut self.saved.openani.idle_smoothing,
+                0.0..=1.0,
+                &smooth_lbl,
+            )
+            .changed()
+            {
+                changed = true;
+            }
+            theme::rule(ui);
+            theme::fold(ui, "Параметры запуска OpenANI-1", |ui| {
+                let cfg = &mut self.saved.openani;
+                theme::caption(ui, "Программа генератора");
+                changed |= theme::field(ui, &mut cfg.program).changed();
+                theme::caption(ui, "Аргументы запуска");
+                let mut remove = None;
+                for (i, arg) in cfg.args.iter_mut().enumerate() {
+                    if theme::removable(ui, "Убрать аргумент", |ui| {
+                        changed |= theme::field(ui, arg).changed();
+                    }) {
+                        remove = Some(i);
+                    }
+                }
+                if let Some(i) = remove {
+                    cfg.args.remove(i);
+                    changed = true;
+                }
+                if theme::quiet(ui, "+ Добавить аргумент").clicked() {
+                    cfg.args.push(String::new());
+                    changed = true;
+                }
+            });
+        });
+
+        if changed {
+            self.changed = Some(Instant::now());
+            ui.ctx().request_repaint();
+        }
+    }
 }
-fn sample_context(rig: &Rig, state: &Companion, held: Option<Target>) -> Value {
+fn sample_context(
+    rig: &Rig,
+    state: &Companion,
+    held: Option<Target>,
+    openani: &crate::openani::Settings,
+) -> Value {
     let mut sample = context(state, held);
     sample["garment"] = json!(rig.garment(state));
     sample["standing_arms"] = json!(rig.standing);
+    sample["idle"] = openani.idle_wire();
     sample
 }
 
@@ -414,7 +504,10 @@ pub fn probe_openani(args: &[String]) -> Result<Value, String> {
         for &time in &times {
             state.advance(time - state.now());
             if let Some(s) = &mut session {
-                s.sample(time, sample_context(&rig, &state, reach.map(|v| v.0)));
+                s.sample(
+                    time,
+                    sample_context(&rig, &state, reach.map(|v| v.0), &crate::openani::Settings::default()),
+                );
                 rig.live_pose = wait(s, Some(time), Duration::from_secs(3))?;
             }
             frames.push(snapshot(&rig, &state, time)?);
@@ -446,6 +539,7 @@ mod tests {
                     log.display().to_string(),
                     mode.into(),
                 ],
+                ..Default::default()
             };
             let mut s = Session::start(cfg, vec!["leftUpperArm".into()]).unwrap();
             let limit = Duration::from_secs(3);

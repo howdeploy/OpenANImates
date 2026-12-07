@@ -107,11 +107,17 @@ ARKIT_52 = (
     "tongueOut",
 )
 
-ARM_JOINTS = {
+UPPER_ARM_JOINTS = {
+    side + part
+    for side in ("left", "right")
+    for part in ("Shoulder", "UpperArm", "LowerArm")
+}
+
+HAND_JOINTS = {
     side + part
     for side in ("left", "right")
     for part in (
-        "Shoulder", "UpperArm", "LowerArm", "Hand",
+        "Hand",
         "ThumbMetacarpal", "ThumbProximal", "ThumbDistal",
         "IndexProximal", "IndexIntermediate", "IndexDistal",
         "MiddleProximal", "MiddleIntermediate", "MiddleDistal",
@@ -485,6 +491,9 @@ def main():
     needs_resync = False
     stop_worker = False
     worker_error = None
+    idle_cfg = (0.26, 0.14, 0.07, 0.50)  # (torso_gain, arm_gain, hand_gain, smoothing)
+    last_idle_wire = None
+    ema_rotvec = {}
     lock = threading.Lock()
     cond = threading.Condition(lock)
 
@@ -505,16 +514,38 @@ def main():
             ],
             dtype=np.float32,
         )
+        torso_gain, arm_gain, hand_gain, smooth_amt = idle_cfg
+        # Continuous stateful EMA across window boundaries so smoothing never introduces window seams.
+        alpha_idle = 1.0 - 0.86 * smooth_amt
         for name in list(rotations):
             if name == "hips" or name.endswith(("Leg", "Foot", "Toes")):
                 del rotations[name]
                 continue
-            idle_gain = 0.10 if name in ARM_JOINTS else 0.18
-            gains = idle_gain + (1.0 - idle_gain) * env
-            if np.any(gains < 0.999):
+            if name in HAND_JOINTS:
+                idle_gain = hand_gain
+            elif name in UPPER_ARM_JOINTS:
+                idle_gain = arm_gain
+            else:
+                idle_gain = torso_gain
+            active_target = max(1.0, idle_gain)
+            gains = idle_gain + (active_target - idle_gain) * env
+            if np.any(np.abs(gains - 1.0) > 1e-3) or smooth_amt > 0.01:
                 neutral = Rotation.from_quat(reference[name])
                 rel = neutral.inv() * Rotation.from_quat(rotations[name])
-                rotations[name] = (neutral * Rotation.from_rotvec(gains[:, None] * rel.as_rotvec())).as_quat()
+                rv = rel.as_rotvec()
+                if smooth_amt > 0.01:
+                    prev = ema_rotvec.get(name, rv[0].copy())
+                    filtered = np.empty_like(rv)
+                    for i in range(len(rv)):
+                        # Keep speech and commanded gestures crisp while damping idle jitter.
+                        a = alpha_idle + (1.0 - alpha_idle) * float(env[i])
+                        prev = a * rv[i] + (1.0 - a) * prev
+                        filtered[i] = prev
+                    ema_rotvec[name] = prev.copy()
+                    rv = filtered
+                else:
+                    ema_rotvec[name] = rv[-1].copy()
+                rotations[name] = (neutral * Rotation.from_rotvec(gains[:, None] * rv)).as_quat()
         return [{name: values[index] for name, values in rotations.items()} for index in range(len(frames))]
 
     def rewind_future_locked(from_frame=None):
@@ -533,6 +564,7 @@ def main():
         del source[keep:]
         del face_made[keep:]
         del face_source[keep:]
+        ema_rotvec.clear()
         generation += 1
         needs_resync = True
         cond.notify_all()
@@ -715,6 +747,18 @@ def main():
             if kind != "sample":
                 continue
             state = request.get("state", {})
+            idle_wire = state.get("idle")
+            if isinstance(idle_wire, dict) and idle_wire != last_idle_wire:
+                new_cfg = (
+                    float(np.clip(idle_wire.get("torso_gain", 0.40), 0.0, 1.2)),
+                    float(np.clip(idle_wire.get("arm_gain", 0.24), 0.0, 1.0)),
+                    float(np.clip(idle_wire.get("hand_gain", 0.10), 0.0, 0.6)),
+                    float(np.clip(idle_wire.get("smoothing", 0.25), 0.0, 1.0)),
+                )
+                with lock:
+                    idle_cfg = new_cfg
+                    last_idle_wire = dict(idle_wire)
+                    rewind_future_locked((last_sample or 0) + 6)
             rows = state.get("garment")
             changed = rows is not None and rows != worn
             if changed:

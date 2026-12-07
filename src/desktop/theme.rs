@@ -374,7 +374,7 @@ pub(super) fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) 
         .inner_margin(egui::Margin::symmetric(18, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 10.;
+            ui.spacing_mut().item_spacing = egui::vec2(8., 10.);
             add_contents(ui);
         });
 }
@@ -955,16 +955,44 @@ pub(super) fn chip(ui: &mut egui::Ui, text: &str, hint: &str) -> egui::Response 
     response.on_hover_text(hint)
 }
 
-/// Circular high-contrast send button inside the composer pill.
+/// SL UI `product-message` (`.ms-send`) matte pill send button inside the composer.
 pub(super) fn send(ui: &mut egui::Ui, hint: &str) -> egui::Response {
     let p = palette();
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(32., 32.), Sense::click());
-    let lit = ease(ui.ctx().animate_bool_with_time(response.id.with("lit"), response.hovered(), 0.14));
+    let label = "Отправить";
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(12.5),
+        p.on_primary,
+    );
+    let width = (galley.size().x + 26.).max(76.);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 32.), Sense::click());
+    let lit = ease(ui.ctx().animate_bool_with_time(
+        response.id.with("lit"),
+        response.hovered() || response.has_focus(),
+        0.16,
+    ));
+    let pressed = response.is_pointer_button_down_on();
     if ui.is_rect_visible(rect) {
-        let radius = if response.is_pointer_button_down_on() { 15. } else { 16. };
-        let fill = p.primary_fill.lerp_to_gamma(p.accent, lit * 0.25);
-        ui.painter().circle_filled(rect.center(), radius, fill);
-        Icon::Send.paint(ui.painter(), Rect::from_center_size(rect.center(), egui::vec2(15., 15.)), p.on_primary, 0);
+        let draw_rect = if pressed { rect.shrink(0.8) } else { rect };
+        let fill = p.accent.lerp_to_gamma(Color32::WHITE, lit * 0.12);
+        let painter = ui.painter();
+        painter.rect_filled(draw_rect, CornerRadius::same(11), fill);
+        // Subtle 1px top inset highlight matching SL UI `.pb-btn` / `.ms-send`.
+        painter.rect(
+            draw_rect,
+            CornerRadius::same(11),
+            Color32::TRANSPARENT,
+            Stroke::new(1_f32, Color32::from_white_alpha(if pressed { 16 } else { 36 })),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(
+            egui::pos2(
+                draw_rect.center().x - galley.size().x * 0.5,
+                draw_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            p.on_primary,
+        );
     }
     response.on_hover_text(hint)
 }
