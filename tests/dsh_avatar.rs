@@ -14,7 +14,7 @@ fn stock_sdk_controls_current_resource_with_private_memory_off() {
     .unwrap();
     fs::set_permissions(&peer, fs::Permissions::from_mode(0o700)).unwrap();
     let file = dir.join("profile.json");
-    let cfg = json!({"harness":"dsh","model":"test","dsh":{"runtime":"path"},"speech":{"speak_replies":false},
+    let cfg = json!({"harness":"dsh","model":"test","dsh":{"runtime":"path","desktop_launcher":false},"speech":{"speak_replies":false},
         "wardrobe":{"name":"Ветер","default":"home","outfits":[{"id":"home","name":"Домашний"},{"id":"road","name":"Походный","asset":"road.obj"},{"id":"broken","name":"Повреждённый","asset":"missing.obj"}]}});
     fs::write(&file, cfg.to_string()).unwrap();
     fs::write(dir.join("road.obj"), "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();

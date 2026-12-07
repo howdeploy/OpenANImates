@@ -7,8 +7,9 @@ import subprocess
 import sys
 
 assert "OPENANIMATES_MEMORY_BRIDGE" not in os.environ
+assert sys.argv[1:4] == ["--profile", "sdk-minimal", "--patch"]
 policy = Path(sys.argv[4]).read_text()
-assert policy.count("disabled: true") == 7
+assert "disabled:" not in policy
 assert "args: [avatar-mcp]" in policy and "args: [memory-mcp]" not in policy
 cli = json.loads(next(s.split("command:", 1)[1] for s in policy.splitlines() if "command:" in s))
 helper = subprocess.Popen([cli, "avatar-mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

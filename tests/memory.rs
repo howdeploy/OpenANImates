@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
 fn settings(path: &Path) -> Settings {
+    // macOS can spell the temp root through /var. The store rejects symlink components.
+    #[cfg(unix)]
+    let path = path.canonicalize().unwrap();
     Settings {
         repo: path.join("shared"),
         enabled: true,

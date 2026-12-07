@@ -78,9 +78,6 @@ fn duplex_protocol_resumes_stable_sdk_history_and_reaps_after_delayed_exit() {
             "initialize",
             "session/prompt",
             "session/wait",
-            "shutdown",
-            "initialize",
-            "session/resume",
             "session/prompt",
             "session/wait",
             "shutdown"
@@ -88,14 +85,30 @@ fn duplex_protocol_resumes_stable_sdk_history_and_reaps_after_delayed_exit() {
     );
     let prompts = lines(dir, "prompt");
     assert_eq!(prompts[0]["sessionId"], prompts[1]["sessionId"]);
-    assert_eq!(prompts[0]["sessionId"], lines(dir, "resume")[0]);
     assert_eq!(prompts[1]["contentBlocks"].as_array().unwrap().len(), 2);
     assert_eq!(prompts[1]["contentBlocks"][1]["text"], "Следующий вопрос");
-    assert_eq!(lines(dir, "exited").len(), 2);
+    assert_eq!(lines(dir, "exited"), ["slow-exit"]);
+
+    assert_eq!(
+        call(&mut peer(dir, "ok"), "После перезапуска").unwrap(),
+        "Сосна."
+    );
+    assert_eq!(
+        &lines(dir, "calls")[calls.len()..],
+        [
+            "initialize",
+            "session/resume",
+            "session/prompt",
+            "session/wait",
+            "shutdown"
+        ]
+    );
+    assert_eq!(lines(dir, "resume"), [prompts[0]["sessionId"].clone()]);
+    assert_eq!(lines(dir, "prompt")[2]["sessionId"], prompts[0]["sessionId"]);
     assert!(call(&mut peer(dir, "broken"), "Вопрос")
         .unwrap_err()
         .contains("session/resume"));
-    assert_eq!(lines(dir, "prompt").len(), 2);
+    assert_eq!(lines(dir, "prompt").len(), 3);
 }
 #[test]
 fn explicit_first_rejection_can_retry_and_bad_initialize_never_prompts() {

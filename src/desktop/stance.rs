@@ -20,16 +20,16 @@ mod tests {
         let mut c = Companion::default();
         c.act(Action::Pose(Pose::Back)).unwrap();
         assert_eq!(c.turn_fraction(), 0.);
-        c.advance(300);
+        c.advance(Companion::TURN_MS / 2);
         assert_eq!(c.turn_fraction(), 0.5);
         c.act(Action::Pose(Pose::Front)).unwrap();
         assert_eq!(c.turn_fraction(), 0.5);
-        c.advance(300);
+        c.advance(Companion::TURN_MS / 2);
         assert_eq!(c.turn_fraction(), 0.25);
-        c.advance(300);
+        c.advance(Companion::TURN_MS / 2);
         assert_eq!(c.turn_fraction(), 0.);
         c.turn_to(Pose::Back);
-        c.advance(600);
+        c.advance(Companion::TURN_MS);
         c.press(Target::Backside).unwrap();
         c.release().unwrap();
         c.advance(100);
@@ -41,9 +41,9 @@ mod tests {
         assert_eq!(c.back_stance(), 0.);
         c.stop_dance().unwrap();
         assert_eq!(c.back_stance(), 0.);
-        c.advance(190);
+        c.advance(275);
         assert_eq!(c.back_stance(), 0.5);
-        c.advance(190);
+        c.advance(275);
         assert_eq!(c.back_stance(), 1.);
     }
     #[test]

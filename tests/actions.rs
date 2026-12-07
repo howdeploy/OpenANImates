@@ -5,15 +5,19 @@ use openanimates::{
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
+// Sample after the eased lift or step has reached its plateau.
+const LIFT_FULL_SAMPLE_MS: u64 = 1_100;
+const STEP_SETTLED_SAMPLE_MS: u64 = 1_000;
+
 #[test]
 fn commands_timers_contact_events_and_quiet_repeats() {
     let mut s = Companion::default();
     s.act(resolve_action("Подними подол по центру").unwrap())
         .unwrap();
     assert_eq!(s.lift_amount(), 0.);
-    s.advance(450);
+    s.advance(LIFT_FULL_SAMPLE_MS);
     assert_eq!(s.lift_amount(), 1.);
-    s.advance(29_549);
+    s.advance(Companion::LIFT_MS - LIFT_FULL_SAMPLE_MS - 1);
     assert_eq!(s.activity(), Activity::Lift(Zone::Center));
     s.advance(1);
     assert_eq!(s.activity(), Activity::Idle);
@@ -44,10 +48,10 @@ fn commands_timers_contact_events_and_quiet_repeats() {
     assert_eq!(s.reaction(), Reaction::Neutral);
     assert!(s.context().contains("duration_ms=300"));
     s.act(Action::StepBack(true)).unwrap();
-    s.advance(750);
+    s.advance(STEP_SETTLED_SAMPLE_MS);
     assert!(s.distance_scale() < 0.8);
     s.act(Action::StepBack(false)).unwrap();
-    s.advance(750);
+    s.advance(STEP_SETTLED_SAMPLE_MS);
     assert_eq!(s.distance_scale(), 1.);
 }
 
@@ -75,7 +79,13 @@ fn spoken_hem_alias_uses_the_existing_gesture_and_dress_limits() {
         }
         assert!(!result.unwrap());
         reference.act(Action::Lift(Zone::Center)).unwrap();
-        for step in [0, 450, 29_549, 1] {
+        for step in [
+            0,
+            450,
+            LIFT_FULL_SAMPLE_MS - 450,
+            Companion::LIFT_MS - LIFT_FULL_SAMPLE_MS - 1,
+            1,
+        ] {
             state.advance(step);
             reference.advance(step);
             assert_eq!(state.activity(), reference.activity());
@@ -84,7 +94,7 @@ fn spoken_hem_alias_uses_the_existing_gesture_and_dress_limits() {
         }
         assert_eq!(state.activity(), Activity::Idle);
         assert!(!chat.handle_phrase(&mut state, phrase).unwrap());
-        state.advance(600);
+        state.advance(LIFT_FULL_SAMPLE_MS);
         assert_eq!(state.lift_amount(), 1.);
         assert!(!chat.handle_phrase(&mut state, "Ани, хватит!").unwrap());
         assert_eq!(state.activity(), Activity::Idle);

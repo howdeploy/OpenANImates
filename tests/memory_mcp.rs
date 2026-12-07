@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 fn client(dir: &Path, mode: &str) -> Command {
+    let repo = dir.canonicalize().unwrap().join("notes");
     let peer = dir.join("dsh");
     if !peer.exists() {
         fs::copy(
@@ -19,7 +20,7 @@ fn client(dir: &Path, mode: &str) -> Command {
         fs::set_permissions(&peer, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut cfg = json!({"harness":"dsh","model":"test","dsh":{"runtime":"path"},"speech":{"speak_replies":false},
-        "memory":{"enabled":mode!="off","desktop":true,"repo":dir.join("notes")}});
+        "memory":{"enabled":mode!="off","desktop":true,"repo":repo}});
     if mode == "custom" {
         cfg["dsh"] = json!({"program":peer,"args":["untouched argument"],"custom_memory_mcp":true});
     } else if mode == "compatible" {
@@ -119,9 +120,17 @@ fn cancelled_turn_removes_credentials_and_rejects_late_mcp_writes() {
     }
     writeln!(input, "cancel").unwrap();
     drop(input);
-    assert!(child.wait().unwrap().success());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .any(|line| line == "cancelled"));
     let events = turns(dir);
-    assert!(events.iter().any(|e| e["revoked"] == true));
+    let waiting = events.iter().find(|e| e["waiting"] == true).unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e["revoked"] == true && e["descriptor"] == waiting["descriptor"]));
+    assert!(!Path::new(waiting["descriptor"].as_str().unwrap()).exists());
     assert!(!dir.join("notes").exists());
 }
 

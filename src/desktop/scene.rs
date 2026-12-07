@@ -1557,15 +1557,26 @@ mod tests {
         let knock = Model::mannequin(&s, None);
         assert!(anchor(&knock, Target::LeftHand).z > anchor(&base, Target::LeftHand).z + 0.15);
         s.act(crate::Action::StepBack(true)).unwrap();
-        s.advance(185);
+        // Sample during the first foot's swing in the eased 920 ms step.
+        s.advance(365);
         let step = Model::mannequin(&s, None);
         assert!(anchor(&step, Target::LeftFoot).y > anchor(&base, Target::LeftFoot).y + 0.05);
         assert!(anchor(&step, Target::RightFoot).z > anchor(&base, Target::RightFoot).z + 0.07);
-        s.advance(565);
-        assert_eq!(
-            anchor(&Model::mannequin(&s, None), Target::LeftFoot),
-            anchor(&base, Target::LeftFoot)
-        );
+        s.advance(555);
+        let stepped_back = Model::mannequin(&s, None);
+        // The feet settle relative to the body; the view keeps the character farther away.
+        assert!(s.distance_scale() < 0.8);
+        for foot in [Target::LeftFoot, Target::RightFoot] {
+            assert_eq!(anchor(&stepped_back, foot), anchor(&base, foot));
+        }
+        s.act(crate::Action::StepBack(false)).unwrap();
+        assert!(s.distance_scale() < 0.8);
+        s.advance(920);
+        let restored = Model::mannequin(&s, None);
+        assert_eq!(s.distance_scale(), 1.);
+        for foot in [Target::LeftFoot, Target::RightFoot] {
+            assert_eq!(anchor(&restored, foot), anchor(&base, foot));
+        }
     }
     #[test]
     fn obj_supports_negative_indices_and_rejects_invalid_geometry() {
