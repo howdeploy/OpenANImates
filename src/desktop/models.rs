@@ -44,7 +44,7 @@ impl Source {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Model {
     id: String,
     #[serde(default)]
@@ -56,6 +56,7 @@ struct Model {
 #[derive(Default)]
 pub(super) struct Catalog {
     source: Option<Source>,
+    last_key: String,
     pending: Option<Job<Vec<Model>>>,
     rows: Vec<Model>,
     status: String,
@@ -131,10 +132,14 @@ impl Catalog {
                         .find_map(|suffix| path.strip_suffix(*suffix)).unwrap_or(path);
                     let resource = if list == HttpList::Voices { "audio/voices" } else { "models" };
                     url.set_path(&format!("{base}/{resource}"));
+                    let is_local = crate::chat::local_network(&url);
+                    let key = if !session_key.is_empty() { session_key }
+                        else { std::env::var(list.key()).unwrap_or_default() };
+                    if key.is_empty() && !is_local {
+                        return Err("Введите API-ключ".into());
+                    }
                     let mut req = reqwest::Client::builder().timeout(Duration::from_secs(10))
                         .redirect(reqwest::redirect::Policy::none()).build().map_err(|_| "HTTP-клиент недоступен")?.get(url);
-                    let key = if list == HttpList::Dsh && !session_key.is_empty() { session_key }
-                        else { std::env::var(list.key()).unwrap_or_default() };
                     if !key.is_empty() { req = req.bearer_auth(key); }
                     let mut res = req.send().await.map_err(|_| "Сервер моделей недоступен")?;
                     if !res.status().is_success() { return Err(format!("Сервис вернул HTTP {}", res.status())); }
@@ -158,6 +163,21 @@ impl Catalog {
                         Some("text-generation" | "chat") => matches!(list, HttpList::Chat | HttpList::Dsh),
                         _ => true,
                     });
+                    if matches!(list, HttpList::Transcription | HttpList::Speech) {
+                        let by_name: Vec<_> = rows.iter().filter(|m| {
+                            let id = m.id.to_lowercase();
+                            if list == HttpList::Transcription {
+                                ["whisper", "transcrib", "gigaam", "asr", "stt", "rnnt", "parakeet", "moonshine"]
+                                    .iter().any(|kw| id.contains(kw))
+                            } else {
+                                ["tts", "speech", "kokoro", "silero", "piper", "espeech", "v5_ru", "v4_ru", "xtts"]
+                                    .iter().any(|kw| id.contains(kw))
+                            }
+                        }).cloned().collect();
+                        if !by_name.is_empty() {
+                            rows = by_name;
+                        }
+                    }
                     rows
                 }
                 Source::Manual => return Err("У этого подключения нет каталога моделей".into()),
@@ -196,7 +216,13 @@ impl Catalog {
 
     pub fn dialog(&mut self, ui: &mut egui::Ui, chat: &Chat, state: &mut Companion) {
         self.open(chat, state);
-        let key = if state.harness == "dsh" && chat.dsh.route == Route::Compatible { &chat.dsh.api_key[..] } else { "" };
+        let key = if state.harness == "http" {
+            &chat.api_key[..]
+        } else if state.harness == "dsh" && chat.dsh.route == Route::Compatible {
+            &chat.dsh.api_key[..]
+        } else {
+            ""
+        };
         self.list(ui, "Диалоговая модель", &mut state.model, key);
         self.default_dialog(state);
     }
@@ -207,12 +233,18 @@ impl Catalog {
     }
 
     #[cfg(feature = "desktop")]
-    pub fn speech(&mut self, ui: &mut egui::Ui, label: &str, url: &str, list: HttpList, selected: &mut String) {
+    pub fn speech(&mut self, ui: &mut egui::Ui, label: &str, url: &str, list: HttpList, selected: &mut String, key: &str) {
         self.set_source(Source::Http(url.to_owned(), list));
-        self.list(ui, label, selected, "");
+        self.list(ui, label, selected, key);
     }
 
     fn list(&mut self, ui: &mut egui::Ui, label: &str, current: &mut String, key: &str) {
+        if self.last_key != key {
+            self.last_key = key.to_owned();
+            self.rows.clear();
+            self.status.clear();
+            self.pending = None;
+        }
         self.receive(ui.ctx());
         let title = self.rows.iter().find(|m| m.id == *current).filter(|m| !m.name.is_empty())
             .map(|m| m.name.clone()).unwrap_or_else(|| if current.is_empty() { "Выберите".into() } else { current.clone() });
@@ -222,8 +254,7 @@ impl Catalog {
                 if theme::choice(ui, current, true).on_hover_text("Сохранено в профиле").clicked() { return true; }
             }
             if matches!(self.source, Some(Source::Manual)) {
-                theme::caption(ui, if current.is_empty() { "У подключения нет каталога и в профиле нет сохранённого выбора." }
-                    else { "У подключения нет каталога. Используется значение из профиля." });
+                theme::caption(ui, "Нет списка моделей");
                 return false;
             }
             if self.rows.is_empty() && self.pending.is_none() && self.status.is_empty() { self.refresh(key); }
@@ -240,9 +271,8 @@ impl Catalog {
             if self.pending.is_some() {
                 ui.spinner();
                 ui.ctx().request_repaint_after(Duration::from_millis(60));
-            } else {
-                if !self.status.is_empty() { theme::caption(ui, &self.status); }
-                if theme::setting_row(ui, "Обновить список", None, None, false).clicked() { self.refresh(key); }
+            } else if !self.status.is_empty() {
+                theme::caption(ui, &self.status);
             }
             false
         }));

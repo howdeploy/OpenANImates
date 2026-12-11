@@ -463,6 +463,7 @@ impl Default for Profile {
     fn default() -> Self {
         let c = Companion::default();
         let chat = Chat::default();
+        let dsh_available = !cfg!(target_os = "android") && chat.dsh.selection().is_ok();
         Self {
             avatar_package: None,
             package: None,
@@ -478,17 +479,12 @@ impl Default for Profile {
             color: c.color,
             pose: c.pose,
             stepped_back: false,
-            model: if cfg!(target_os = "android") {
-                c.model
-            } else {
+            model: if dsh_available {
                 String::new()
-            },
-            harness: if cfg!(target_os = "android") {
-                "http"
             } else {
-                "dsh"
-            }
-            .into(),
+                c.model
+            },
+            harness: if dsh_available { "dsh" } else { "http" }.into(),
             endpoint: chat.endpoint.clone(),
             executable: chat.executable.clone(),
             dsh: chat.dsh.clone(),

@@ -96,6 +96,22 @@ CLI / chat direct interface: `openanimates memory PROFILE '<JSON>' [--text 'curr
 
 Files are stored as content-verified Markdown (`raw-*.md`, `topic-*.md`, `archive-*.md`) with `.openanimates.lock` serialization.
 
+## Building Custom OpenANImates DSH (with 1-Click ChatGPT / Codex Login)
+
+OpenANImates ships its custom DSH changes (1-click Codex/ChatGPT browser login, provider authorization UI, and agent instructions) as a compact patch over `deepseek-ai/deepseek-harness@fcc0ad4621` in `dsh/custom-dsh.patch`.
+
+```sh
+python3 tools/build-custom-dsh.py --out runtime/dsh
+```
+
+To reuse an existing local checkout of `deepseek-harness`:
+
+```sh
+python3 tools/build-custom-dsh.py --source /path/to/deepseek-harness --out runtime/dsh
+```
+
+Then either point **Settings → Harness → Runtime → DSH runtime directory** at `runtime/` (with Node in `runtime/node/`) or pass `--dsh-dir runtime/dsh` to `tools/package-runtime.py`.
+
 ## Building a Portable Runtime Bundle
 
 ```sh

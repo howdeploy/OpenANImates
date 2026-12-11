@@ -143,8 +143,8 @@ impl Wav {
 #[derive(Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SttEngine {
-    #[default]
     Gigaam,
+    #[default]
     Http,
 }
 
@@ -165,9 +165,13 @@ pub struct Settings {
     pub stt_prompt: String,
     pub stt_url: String,
     pub stt_model: String,
+    #[serde(skip)]
+    pub stt_api_key: String,
     pub tts_url: String,
     pub tts_model: String,
     pub voice: String,
+    #[serde(skip)]
+    pub tts_api_key: String,
     pub tts_engine: TtsEngine,
     pub silero_voice: String,
     pub espeech_voice: String,
@@ -175,23 +179,23 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let option = |name, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
-        let custom_stt = std::env::var("OPENANIMATES_STT_URL").is_ok()
-            || std::env::var("OPENANIMATES_STT_MODEL").is_ok();
         Self {
             speak_replies: true,
-            stt_engine: if custom_stt { SttEngine::Http } else { SttEngine::Gigaam },
+            stt_engine: SttEngine::Http,
             stt_prompt: option("OPENANIMATES_STT_PROMPT", ""),
             stt_url: option(
                 "OPENANIMATES_STT_URL",
                 "http://127.0.0.1:8080/v1/audio/transcriptions",
             ),
             stt_model: option("OPENANIMATES_STT_MODEL", "whisper-1"),
+            stt_api_key: String::new(),
             tts_url: option(
                 "OPENANIMATES_TTS_URL",
                 "http://127.0.0.1:8080/v1/audio/speech",
             ),
             tts_model: option("OPENANIMATES_TTS_MODEL", "tts-1"),
             voice: option("OPENANIMATES_TTS_VOICE", "alloy"),
+            tts_api_key: String::new(),
             tts_engine: TtsEngine::Http,
             silero_voice: "baya".into(),
             espeech_voice: "masha".into(),
@@ -232,9 +236,21 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
-async fn post(builder: reqwest::RequestBuilder, key: Option<&str>, max: usize) -> Result<Vec<u8>, String> {
+async fn post(
+    builder: reqwest::RequestBuilder,
+    key_env: Option<&str>,
+    session_key: &str,
+    max: usize,
+) -> Result<Vec<u8>, String> {
     let mut builder = builder;
-    if let Some(token) = key.and_then(|key| std::env::var(key).ok()).filter(|token| !token.is_empty()) {
+    let token = if !session_key.trim().is_empty() {
+        Some(session_key.trim().to_owned())
+    } else {
+        key_env
+            .and_then(|key| std::env::var(key).ok())
+            .filter(|token| !token.is_empty())
+    };
+    if let Some(token) = token {
         builder = builder.bearer_auth(token);
     }
     let mut response = builder
@@ -274,7 +290,9 @@ pub struct ResolvedStt {
     pub model: String,
     pub prompt: String,
     pub key: Option<&'static str>,
+    pub session_key: String,
     pub resample_16k: bool,
+    pub send_prompt: bool,
 }
 impl ResolvedStt {
     pub fn fingerprint(&self) -> String {
@@ -288,6 +306,7 @@ pub struct ResolvedTts {
     pub model: String,
     pub voice: String,
     pub key: Option<&'static str>,
+    pub session_key: String,
 }
 impl ResolvedTts {
     pub fn fingerprint(&self) -> String {
@@ -297,20 +316,20 @@ impl ResolvedTts {
 
 impl Settings {
     pub fn resolved_stt(&self) -> Result<ResolvedStt, String> {
-        let (engine_label, raw_url, raw_model, key, resample_16k) = match self.stt_engine {
+        let (engine_label, raw_url, raw_model, key, send_prompt) = match self.stt_engine {
             SttEngine::Gigaam => (
                 "GigaAM",
                 "http://127.0.0.1:8765/v1/audio/transcriptions",
                 "v3_e2e_rnnt",
                 None,
-                true,
+                false,
             ),
             SttEngine::Http => (
                 "HTTP(S)",
                 self.stt_url.as_str(),
                 self.stt_model.as_str(),
                 Some("OPENANIMATES_STT_KEY"),
-                false,
+                true,
             ),
         };
         let url = endpoint(raw_url)?;
@@ -324,7 +343,9 @@ impl Settings {
             model,
             prompt: self.stt_prompt.trim().to_owned(),
             key,
-            resample_16k,
+            session_key: self.stt_api_key.clone(),
+            resample_16k: true,
+            send_prompt,
         })
     }
     pub fn resolved_tts(&self) -> Result<ResolvedTts, String> {
@@ -363,6 +384,7 @@ impl Settings {
             model,
             voice,
             key,
+            session_key: self.tts_api_key.clone(),
         })
     }
     pub fn transcribe(&self, wav: Vec<u8>) -> Result<Job<String>, String> {
@@ -379,12 +401,13 @@ impl Settings {
                 .mime_str("audio/wav")
                 .map_err(|_| "Ошибка MIME")?;
             let mut form = Form::new().text("model", resolved.model).part("file", part);
-            if !resolved.prompt.is_empty() && !resolved.resample_16k {
+            if resolved.send_prompt && !resolved.prompt.is_empty() {
                 form = form.text("prompt", resolved.prompt);
             }
             let data = post(
                 client()?.post(resolved.url).multipart(form),
                 resolved.key,
+                &resolved.session_key,
                 1024 * 1024,
             )
             .await?;
@@ -399,7 +422,11 @@ impl Settings {
     }
     pub fn synthesize(&self, text: &str) -> Result<Job<Vec<u8>>, String> {
         let resolved = self.resolved_tts()?;
-        let cleaned = if self.tts_engine == TtsEngine::Silero {
+        let is_silero = self.tts_engine == TtsEngine::Silero
+            || resolved.model.to_lowercase().contains("silero")
+            || resolved.model.eq_ignore_ascii_case("v5_ru")
+            || resolved.model.eq_ignore_ascii_case("v4_ru");
+        let cleaned = if is_silero {
             sanitize_silero(text)
         } else {
             text.trim().to_owned()
@@ -409,7 +436,13 @@ impl Settings {
         }
         let json = serde_json::json!({"model":resolved.model,"voice":resolved.voice,"input":cleaned,"response_format":"wav"});
         Job::start(async move {
-            let bytes = post(client()?.post(resolved.url).json(&json), resolved.key, MAX_WAV).await?;
+            let bytes = post(
+                client()?.post(resolved.url).json(&json),
+                resolved.key,
+                &resolved.session_key,
+                MAX_WAV,
+            )
+            .await?;
             Wav::parse(&bytes)?;
             Ok(bytes)
         })

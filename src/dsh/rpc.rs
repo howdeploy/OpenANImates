@@ -228,7 +228,7 @@ fn command(
                 };
                 if let Some(key) = key {
                     cmd.env("OPENANIMATES_DSH_API_KEY", key);
-                } else if crate::chat::loopback(&url) {
+                } else if crate::chat::local_network(&url) {
                     cmd.env("OPENANIMATES_DSH_API_KEY", "local-no-auth");
                 }
                 json!({"api":"openai-completions","baseURL":url.as_str().trim_end_matches('/'),

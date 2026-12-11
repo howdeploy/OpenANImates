@@ -47,6 +47,7 @@ mod nylon;
 mod skirt;
 pub use rig::inspect_model;
 mod material;
+mod local_services;
 mod models;
 mod surface_gl;
 mod i18n;
@@ -379,6 +380,23 @@ enum HarnessSubtab {
     Telegram,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+enum VoiceSubtab {
+    #[default]
+    General,
+    Stt,
+    Tts,
+    Openani,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProviderMode {
+    Local,
+    Cloud,
+    Dsh,
+    Stdio,
+}
+
 impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
@@ -679,7 +697,6 @@ impl AvatarFiles {
                     }
                 }
             });
-        if theme::setting_row(ui, "Обновить список", None, None, false).clicked() { next = Some(self.directory.clone()); }
         if let Some(dir) = next { self.browse(dir, packages); }
         selected
     }
@@ -805,6 +822,8 @@ struct App {
     scene_tab: SceneSubtab,
     engine_tab: EngineSubtab,
     harness_tab: HarnessSubtab,
+    voice_tab: VoiceSubtab,
+    provider_mode: Option<ProviderMode>,
     chatting: bool,
     focus_draft: bool,
     chat_screen: bool,
@@ -814,6 +833,7 @@ struct App {
     chat: crate::chat::Chat,
     models: models::Catalog,
     providers: models::Catalog,
+    local_services: local_services::LocalScanner,
     draft: String,
     chat_status: String,
     harness_reply_status: Option<(String, Result<(), String>)>,
@@ -940,6 +960,8 @@ impl Default for App {
             scene_tab: SceneSubtab::default(),
             engine_tab: EngineSubtab::default(),
             harness_tab: HarnessSubtab::default(),
+            voice_tab: VoiceSubtab::default(),
+            provider_mode: None,
             chatting: false,
             focus_draft: false,
             chat_screen: false,
@@ -949,6 +971,7 @@ impl Default for App {
             chat: Default::default(),
             models: Default::default(),
             providers: Default::default(),
+            local_services: Default::default(),
             draft: String::new(),
             chat_status: String::new(),
             harness_reply_status: None,
@@ -2327,6 +2350,15 @@ impl App {
                 || matches!(&self.mesh, Some(Resource::Animated(r)) if r.has_outfits()))
     }
 
+    fn visible_screen(&self, ctx: &egui::Context) -> Rect {
+        let screen = ctx.screen_rect();
+        #[cfg(all(feature = "desktop", target_os = "linux"))]
+        if let Some(vis) = self.shoji.as_ref().and_then(|b| b.visible_rect(screen)) {
+            return vis;
+        }
+        screen
+    }
+
     fn menu_ui(&mut self, ctx: &egui::Context) {
         if self.menu.is_none() {
             self.cached_characters = None;
@@ -2338,8 +2370,8 @@ impl App {
         let characters = self.cached_characters.as_deref().unwrap_or(&[]);
         let char_labels: Vec<&str> = characters.iter().map(|(n, _, _)| n.as_str()).collect();
         let can_outfits = self.can_select_outfit();
+        let screen = self.visible_screen(ctx);
         let Some(menu) = &mut self.menu else { return };
-        let screen = ctx.screen_rect();
         let mut clips: Vec<_> = vec!["Остановить танец"];
         match &self.mesh {
             Some(Resource::Animated(r)) => clips.extend(r.clips.iter().map(|c| c.name.as_str())),
@@ -2438,25 +2470,35 @@ impl App {
             menu.row = labels.len().saturating_sub(1);
         }
         let compact = cfg!(target_os = "android");
+        let margin = 12.;
         let panel_width = if compact {
-            MENU_WIDTH.min(screen.width())
+            MENU_WIDTH.min((screen.width() - 2. * margin).max(120.))
         } else {
-            MENU_WIDTH.min((screen.width() - MENU_GAP) * 0.5)
+            MENU_WIDTH.min(((screen.width() - 2. * margin - MENU_GAP) * 0.5).max(120.))
         };
         let stride = panel_width + MENU_GAP;
-        let left = !compact && menu.anchor.x >= screen.left() + stride
-            && menu.anchor.x + panel_width + stride > screen.right();
-        let min_x = screen.left() + if left { stride } else { 0. };
-        let max_x = screen.right() - panel_width - if !compact && !left { stride } else { 0. };
-        let max_height = (screen.height() - 2. * MENU_PADDING - 2.).max(1.);
+        let needed = if compact { panel_width } else { panel_width + stride };
+        let space_right = (screen.right() - margin) - menu.anchor.x;
+        let space_left = menu.anchor.x - (screen.left() + margin);
+        let left = !compact && space_right < needed && (space_left >= needed || space_left > space_right);
+        let raw_x = if left {
+            menu.anchor.x - panel_width
+        } else {
+            menu.anchor.x
+        };
+        let min_x = screen.left() + margin + if !compact && left { stride } else { 0. };
+        let max_x = screen.right() - margin - panel_width - if !compact && !left { stride } else { 0. };
+        let max_height = (screen.height() - 2. * margin - 2. * MENU_PADDING - 2.).max(1.);
         let row_step = MENU_ROW + 1.;
         let root_rules_h = root_menu_rules(&visible_groups) as f32 * (MENU_RULE + 1.);
         let top = |y: f32, rows: usize, extra: f32| {
             let height = (rows as f32 * row_step + extra).min(max_height) + 2. * MENU_PADDING + 2.;
-            y.clamp(screen.top(), (screen.bottom() - height).max(screen.top()))
+            let min_y = screen.top() + margin;
+            let max_y = (screen.bottom() - margin - height).max(min_y);
+            y.clamp(min_y, max_y)
         };
         let anchor = Pos2::new(
-            menu.anchor.x.clamp(min_x, max_x.max(min_x)),
+            raw_x.clamp(min_x, max_x.max(min_x)),
             top(menu.anchor.y, visible_groups.len(), root_rules_h),
         );
         let now = ctx.input(|i| i.time);
@@ -2526,13 +2568,16 @@ impl App {
                 7 => Some(usize::from(self.window_mode == WindowMode::Framed)),
                 _ => None,
             };
+            let sub_min_x = screen.left() + margin;
+            let sub_max_x = (screen.right() - margin - panel_width).max(sub_min_x);
             let x = if compact {
                 anchor.x
             } else if left {
                 anchor.x - stride
             } else {
                 anchor.x + stride
-            };
+            }
+            .clamp(sub_min_x, sub_max_x);
             // The list stands within the height of the menu, its chosen row level with the row
             // that opened it.
             let frame = 2. * MENU_PADDING + 2.;
@@ -2673,8 +2718,12 @@ impl App {
 
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let opened_id = egui::Id::new("settings opened");
+        let placed_id = egui::Id::new("settings placed");
         if !self.settings {
-            ctx.data_mut(|d| d.remove::<f64>(opened_id));
+            ctx.data_mut(|d| {
+                d.remove::<f64>(opened_id);
+                d.remove::<bool>(placed_id);
+            });
             // Drag state must never survive the panel closing mid-drag.
             self.panel_drag = None;
             self.panel_press = None;
@@ -2684,6 +2733,10 @@ impl App {
             return;
         }
         let now = ctx.input(|i| i.time);
+        let just_opened = ctx.data(|d| d.get_temp::<bool>(placed_id).is_none());
+        if just_opened {
+            ctx.data_mut(|d| d.insert_temp(placed_id, true));
+        }
         let opened = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(opened_id, || now));
         let shown_in = theme::appear(ctx, opened, 0., theme::OPEN);
         use icons::Icon;
@@ -2699,11 +2752,30 @@ impl App {
             }
         }
         let screen = ctx.screen_rect();
-        let total_w = (screen.width() - 32.).clamp(320., 860.);
-        let total_h = (screen.height() - 48.).clamp(320., 620.);
+        let visible = self.visible_screen(ctx);
+        let margin = 16.;
+        let total_w = (visible.width() - 2. * margin).clamp(320., 860.);
+        let total_h = (visible.height() - 48.).clamp(320., 620.);
+        let char_x = screen.center().x + self.stage_offset.x;
+        let char_gap = 120.;
+        let min_x = visible.left() + margin;
+        let max_x = (visible.right() - total_w - margin).max(min_x);
+        let min_y = visible.top() + margin;
+        let max_y = (visible.bottom() - total_h - margin).max(min_y);
+        let space_right = visible.right() - margin - (char_x + char_gap);
+        let space_left = (char_x - char_gap) - (visible.left() + margin);
+        let desired_x = if space_right >= total_w {
+            char_x + char_gap
+        } else if space_left >= total_w {
+            char_x - char_gap - total_w
+        } else if space_right >= space_left {
+            visible.right() - margin - total_w
+        } else {
+            visible.left() + margin
+        };
         let default_pos = Pos2::new(
-            (screen.center().x - total_w * 0.5).clamp(screen.left() + 8., (screen.right() - total_w - 8.).max(screen.left() + 8.)),
-            (screen.center().y - total_h * 0.5).clamp(screen.top() + 8., (screen.bottom() - total_h - 8.).max(screen.top() + 8.)),
+            desired_x.clamp(min_x, max_x),
+            (visible.center().y - total_h * 0.5).clamp(min_y, max_y),
         );
         let wide = total_w >= 580.;
         let active_tab = self.settings_page.tab();
@@ -2781,11 +2853,15 @@ impl App {
         // Interactive widgets inside the title strip (EN/RU switcher, search box) keep their own
         // clicks: the OS-window drag never starts under them.
         let mut drag_blockers: Vec<egui::Rect> = Vec::new();
-        let shown = egui::Area::new("companion settings".into())
+        let mut area = egui::Area::new("companion settings".into())
             .order(egui::Order::Foreground)
             .movable(!move_os_window)
             .default_pos(default_pos)
-            .constrain_to(screen)
+            .constrain_to(visible);
+        if just_opened {
+            area = area.current_pos(default_pos);
+        }
+        let shown = area
             .show(ctx, |ui| theme::settings_window().show(ui, |ui| {
                 ui.set_opacity(shown_in);
                 let inner_w = total_w;
@@ -2841,13 +2917,25 @@ impl App {
                             theme::subtabs(ui, "harness_subtabs", &mut this.harness_tab, &items);
                             ui.add_space(6.);
                         }
+                        Voice if cfg!(feature = "desktop") => {
+                            has_subtabs = true;
+                            ui.add_space(8.);
+                            let items = [
+                                (VoiceSubtab::General, "Общие"),
+                                (VoiceSubtab::Stt, "Распознавание (STT)"),
+                                (VoiceSubtab::Tts, "Озвучка (TTS)"),
+                                (VoiceSubtab::Openani, "OpenANI-1"),
+                            ];
+                            theme::subtabs(ui, "voice_subtabs", &mut this.voice_tab, &items);
+                            ui.add_space(6.);
+                        }
                         _ => {
                             ui.add_space(4.);
                         }
                     }
                     let scroll_h = (inner_h - if has_subtabs { 126. } else { 76. }).max(160.);
                     egui::ScrollArea::vertical()
-                        .id_salt((this.settings_page, this.scene_tab, this.engine_tab, this.harness_tab))
+                        .id_salt((this.settings_page, this.scene_tab, this.engine_tab, this.harness_tab, this.voice_tab))
                         .max_height(scroll_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -3800,67 +3888,249 @@ impl App {
                                 Harness => {
                                     match this.harness_tab {
                                         HarnessSubtab::Providers => {
+                                            use crate::dsh::Route;
                                             theme::card_title(ui, "Подключение и провайдер");
                                             theme::card(ui, |ui| {
-                                                #[cfg(target_os="android")]
-                                                theme::caption(ui, "На Android доступен HTTP(S).");
-                                                theme::choices(ui, "Тип харнесса", &mut this.state.harness, &[
-                                                    #[cfg(not(target_os = "android"))]
-                                                    ("dsh".into(), "DSH SDK"),
-                                                    ("http".into(), "HTTP(S)"),
-                                                    #[cfg(not(target_os = "android"))]
-                                                    ("stdio".into(), "Программа"),
-                                                ]);
-                                                theme::rule(ui);
-                                                if this.state.harness == "dsh" {
-                                                    let cfg = &mut this.chat.dsh;
-                                                    use crate::dsh::Route;
-                                                    let previous_route = cfg.route;
-                                                    theme::choices(ui, "Маршрут DSH", &mut cfg.route, &[
-                                                        (Route::Registered, "Провайдер SDK"),
-                                                        (Route::Compatible, "Совместимый API"),
-                                                        (Route::Gpt, "GPT · OpenAI Codex"),
-                                                    ]);
-                                                    if previous_route != cfg.route {
-                                                        cfg.api_key.clear();
-                                                    }
-                                                    match cfg.route {
-                                                        Route::Registered => {
-                                                            this.providers.providers(ui, cfg);
+                                                let dsh_ready = !cfg!(target_os = "android") && this.chat.dsh.selection().is_ok();
+                                                let mut mode = this.provider_mode.unwrap_or_else(|| {
+                                                    if this.state.harness == "stdio" {
+                                                        ProviderMode::Stdio
+                                                    } else if this.state.harness == "dsh" && this.chat.dsh.route != Route::Compatible {
+                                                        ProviderMode::Dsh
+                                                    } else {
+                                                        let url = if this.state.harness == "dsh" {
+                                                            this.chat.dsh.base_url.as_str()
+                                                        } else {
+                                                            this.chat.endpoint.as_str()
+                                                        };
+                                                        if local_services::is_cloud_url(url) {
+                                                            ProviderMode::Cloud
+                                                        } else {
+                                                            ProviderMode::Local
                                                         }
-                                                        Route::Compatible => {
-                                                            theme::caption(ui, "Базовый URL API (например, http://localhost:11434/v1)");
-                                                            if theme::field(ui, &mut cfg.base_url).changed() {
-                                                                cfg.api_key.clear();
+                                                    }
+                                                });
+                                                #[cfg(not(target_os = "android"))]
+                                                let mode_items = [
+                                                    (ProviderMode::Local, "Локально", true, ""),
+                                                    (ProviderMode::Cloud, "Облако", true, ""),
+                                                    (ProviderMode::Dsh, "DSH SDK", true, ""),
+                                                    (ProviderMode::Stdio, "Программа", true, ""),
+                                                ];
+                                                #[cfg(target_os = "android")]
+                                                let mode_items = [
+                                                    (ProviderMode::Local, "Локально", true, ""),
+                                                    (ProviderMode::Cloud, "Облако", true, ""),
+                                                ];
+                                                if theme::segmented_modes(ui, "provider_source_mode", &mut mode, &mode_items) {
+                                                    this.provider_mode = Some(mode);
+                                                    match mode {
+                                                        ProviderMode::Local => {
+                                                            if dsh_ready && this.state.harness == "dsh" {
+                                                                this.chat.dsh.route = Route::Compatible;
+                                                                if local_services::is_cloud_url(&this.chat.dsh.base_url) {
+                                                                    this.chat.dsh.base_url.clear();
+                                                                    this.chat.dsh.api_key.clear();
+                                                                }
+                                                            } else {
+                                                                this.state.harness = "http".into();
+                                                                if local_services::is_cloud_url(&this.chat.endpoint) {
+                                                                    this.chat.endpoint = "http://127.0.0.1:11434/v1/chat/completions".into();
+                                                                    this.chat.api_key.clear();
+                                                                }
+                                                            }
+                                                        }
+                                                        ProviderMode::Cloud => {
+                                                            if dsh_ready && this.state.harness == "dsh" {
+                                                                this.chat.dsh.route = Route::Compatible;
+                                                                if !local_services::is_cloud_url(&this.chat.dsh.base_url) {
+                                                                    this.chat.dsh.base_url.clear();
+                                                                    this.chat.dsh.api_key.clear();
+                                                                }
+                                                            } else {
+                                                                this.state.harness = "http".into();
+                                                                if !local_services::is_cloud_url(&this.chat.endpoint) {
+                                                                    this.chat.endpoint.clear();
+                                                                    this.chat.api_key.clear();
+                                                                }
+                                                            }
+                                                        }
+                                                        ProviderMode::Dsh => {
+                                                            this.state.harness = "dsh".into();
+                                                            if this.chat.dsh.route == Route::Compatible {
+                                                                this.chat.dsh.route = Route::Registered;
+                                                            }
+                                                        }
+                                                        ProviderMode::Stdio => {
+                                                            this.state.harness = "stdio".into();
+                                                        }
+                                                    }
+                                                }
+                                                ui.add_space(6.);
+
+                                                match mode {
+                                                    ProviderMode::Local => {
+                                                        #[cfg(not(target_os = "android"))]
+                                                        {
+                                                            let active_llm_url = if this.state.harness == "dsh" && dsh_ready {
+                                                                this.chat.dsh.base_url.as_str()
+                                                            } else {
+                                                                this.chat.endpoint.as_str()
+                                                            };
+                                                            let mut extra_ports = Vec::new();
+                                                            if let Some(p) = local_services::port_from_url(&this.chat.dsh.base_url) {
+                                                                extra_ports.push(p);
+                                                            }
+                                                            if let Some(p) = local_services::port_from_url(&this.chat.endpoint) {
+                                                                extra_ports.push(p);
+                                                            }
+                                                            if let Some(svc) = this.local_services.picker_ui(
+                                                                ui,
+                                                                local_services::ServiceRole::Llm,
+                                                                active_llm_url,
+                                                                &extra_ports,
+                                                            ) {
+                                                                if this.state.harness == "dsh" && dsh_ready {
+                                                                    this.chat.dsh.route = Route::Compatible;
+                                                                    this.chat.dsh.base_url = svc.base_url.clone();
+                                                                    this.chat.dsh.api_key.clear();
+                                                                } else {
+                                                                    this.state.harness = "http".into();
+                                                                    this.chat.endpoint = svc.chat_url();
+                                                                    this.chat.api_key.clear();
+                                                                }
+                                                                if let Some(model) = svc.primary_model(local_services::ServiceRole::Llm) {
+                                                                    this.state.model = model.to_owned();
+                                                                }
+                                                            }
+                                                            theme::rule(ui);
+                                                        }
+                                                        if this.state.harness == "dsh" && dsh_ready {
+                                                            this.chat.dsh.route = Route::Compatible;
+                                                            theme::caption(ui, "URL");
+                                                            if theme::field(ui, &mut this.chat.dsh.base_url).changed() {
+                                                                this.chat.dsh.api_key.clear();
                                                             }
                                                             theme::value_row(ui, "Окно контекста, токены", |ui| {
-                                                                ui.add(egui::DragValue::new(&mut cfg.context_window).range(1..=u32::MAX));
+                                                                ui.add(egui::DragValue::new(&mut this.chat.dsh.context_window).range(1..=u32::MAX));
                                                             });
-                                                            theme::caption(ui, "API-ключ на этот запуск");
-                                                            theme::secret(ui, &mut cfg.api_key);
-                                                            theme::note(ui, "Для постоянного ключа задайте переменную OPENANIMATES_DSH_API_KEY перед запуском.");
+                                                        } else {
+                                                            this.state.harness = "http".into();
+                                                            theme::caption(ui, "URL");
+                                                            theme::field(ui, &mut this.chat.endpoint);
+                                                            theme::toggle(ui, &mut this.chat.streaming, "Потоковый ответ");
                                                         }
-                                                        Route::Gpt => {
-                                                            theme::note(ui, "В официальной панели DSH выберите «Модели → openai-login».");
-                                                            #[cfg(not(target_os = "android"))]
-                                                            if this.account_panel.is_none() && theme::button(ui, "Открыть управление аккаунтом DSH").clicked() {
-                                                                match crate::dsh::account::Panel::open(cfg.clone()) {
-                                                                    Ok(panel) => this.account_panel = Some(panel),
-                                                                    Err(e) => this.notice = e,
+                                                        this.models.dialog(ui, &this.chat, &mut this.state);
+                                                        if dsh_ready {
+                                                            theme::rule(ui);
+                                                            let mut use_dsh = this.state.harness == "dsh";
+                                                            if theme::toggle(ui, &mut use_dsh, "Использовать DSH SDK").changed() {
+                                                                if use_dsh {
+                                                                    this.state.harness = "dsh".into();
+                                                                    this.chat.dsh.route = Route::Compatible;
+                                                                } else {
+                                                                    this.state.harness = "http".into();
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                    if cfg.route != Route::Registered && !cfg.stock() {
-                                                        theme::alert(ui, "Для выбранного маршрута требуется штатный профиль DSH.");
+                                                    ProviderMode::Cloud => {
+                                                        if this.state.harness == "dsh" && dsh_ready {
+                                                            this.chat.dsh.route = Route::Compatible;
+                                                            theme::caption(ui, "URL");
+                                                            if theme::field(ui, &mut this.chat.dsh.base_url).changed() {
+                                                                this.chat.dsh.api_key.clear();
+                                                            }
+                                                            theme::caption(ui, "API-ключ");
+                                                            theme::secret(ui, &mut this.chat.dsh.api_key);
+                                                            theme::value_row(ui, "Окно контекста, токены", |ui| {
+                                                                ui.add(egui::DragValue::new(&mut this.chat.dsh.context_window).range(1..=u32::MAX));
+                                                            });
+                                                        } else {
+                                                            this.state.harness = "http".into();
+                                                            theme::caption(ui, "URL");
+                                                            if theme::field(ui, &mut this.chat.endpoint).changed() {
+                                                                this.chat.api_key.clear();
+                                                            }
+                                                            theme::caption(ui, "API-ключ");
+                                                            theme::secret(ui, &mut this.chat.api_key);
+                                                            theme::toggle(ui, &mut this.chat.streaming, "Потоковый ответ");
+                                                        }
+                                                        this.models.dialog(ui, &this.chat, &mut this.state);
+                                                        if dsh_ready {
+                                                            theme::rule(ui);
+                                                            let mut use_dsh = this.state.harness == "dsh";
+                                                            if theme::toggle(ui, &mut use_dsh, "Использовать DSH SDK").changed() {
+                                                                if use_dsh {
+                                                                    this.state.harness = "dsh".into();
+                                                                    this.chat.dsh.route = Route::Compatible;
+                                                                    if !local_services::is_cloud_url(&this.chat.dsh.base_url) {
+                                                                        this.chat.dsh.base_url = this.chat.endpoint
+                                                                            .trim_end_matches("/chat/completions")
+                                                                            .to_owned();
+                                                                    }
+                                                                } else {
+                                                                    this.state.harness = "http".into();
+                                                                    if !local_services::is_cloud_url(&this.chat.endpoint) && !this.chat.dsh.base_url.trim().is_empty() {
+                                                                        this.chat.endpoint = format!(
+                                                                            "{}/chat/completions",
+                                                                            this.chat.dsh.base_url.trim().trim_end_matches('/')
+                                                                        );
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
-                                                } else if this.state.harness == "stdio" {
-                                                    theme::caption(ui, "Путь к программе JSON Lines");
-                                                    theme::field(ui, &mut this.chat.executable);
-                                                } else {
-                                                    theme::caption(ui, "URL Chat Completions");
-                                                    theme::field(ui, &mut this.chat.endpoint);
-                                                    theme::toggle(ui, &mut this.chat.streaming, "Запрашивать поток ответа");
+                                                    ProviderMode::Dsh => {
+                                                        this.state.harness = "dsh".into();
+                                                        let cfg = &mut this.chat.dsh;
+                                                        let previous_route = cfg.route;
+                                                        theme::choices(ui, "Маршрут DSH", &mut cfg.route, &[
+                                                            (Route::Registered, "Провайдер SDK"),
+                                                            (Route::Gpt, "GPT · OpenAI Codex"),
+                                                            (Route::Compatible, "Совместимый API"),
+                                                        ]);
+                                                        if previous_route != cfg.route {
+                                                            cfg.api_key.clear();
+                                                        }
+                                                        match cfg.route {
+                                                            Route::Registered => {
+                                                                this.providers.providers(ui, cfg);
+                                                            }
+                                                            Route::Compatible => {
+                                                                theme::caption(ui, "URL");
+                                                                if theme::field(ui, &mut cfg.base_url).changed() {
+                                                                    cfg.api_key.clear();
+                                                                }
+                                                                theme::caption(ui, "API-ключ");
+                                                                theme::secret(ui, &mut cfg.api_key);
+                                                                theme::value_row(ui, "Окно контекста, токены", |ui| {
+                                                                    ui.add(egui::DragValue::new(&mut cfg.context_window).range(1..=u32::MAX));
+                                                                });
+                                                            }
+                                                            Route::Gpt => {
+                                                                theme::note(ui, "В панели DSH выберите «Модели → openai-login».");
+                                                                #[cfg(not(target_os = "android"))]
+                                                                if this.account_panel.is_none() && theme::button(ui, "Открыть управление аккаунтом DSH").clicked() {
+                                                                    match crate::dsh::account::Panel::open(cfg.clone()) {
+                                                                        Ok(panel) => this.account_panel = Some(panel),
+                                                                        Err(e) => this.notice = e,
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        if cfg.route != Route::Registered && !cfg.stock() {
+                                                            theme::alert(ui, "Для выбранного маршрута требуется штатный профиль DSH.");
+                                                        }
+                                                        if !dsh_ready {
+                                                            theme::alert(ui, "Комплект DSH не найден. Используйте «Локально» или «Облако».");
+                                                        }
+                                                    }
+                                                    ProviderMode::Stdio => {
+                                                        this.state.harness = "stdio".into();
+                                                        theme::caption(ui, "Путь к программе");
+                                                        theme::field(ui, &mut this.chat.executable);
+                                                    }
                                                 }
                                                 // Effective harness connection status
                                                 theme::rule(ui);
@@ -4309,32 +4579,44 @@ impl App {
                                 Voice => {
                                     #[cfg(feature = "desktop")]
                                     {
-                                        theme::card_title(ui, "Управление");
-                                        theme::card(ui, |ui| {
-                                            theme::toggle(ui, &mut this.global_ptt, "Правый Alt для чата и микрофона");
-                                            theme::caption(ui, "Нажмите для текста, удерживайте для записи голоса. В активном окне также работает F9.");
-                                            theme::rule(ui);
-                                            theme::toggle(ui, &mut this.speech.hands_free, "Разговор без кнопки");
-                                            theme::rule(ui);
-                                            theme::toggle(ui, &mut this.speech.settings.speak_replies, "Озвучивать ответы");
-                                        });
-                                        theme::card_title(ui, "Актуальное состояние аудио");
-                                        theme::card(ui, |ui| {
-                                            this.speech.status_ui(ui);
-                                        });
-                                        theme::card_title(ui, "Распознавание речи (STT)");
-                                        theme::card(ui, |ui| {
-                                            this.speech.recognition_ui(ui);
-                                        });
-                                        theme::card_title(ui, "Озвучка (TTS)");
-                                        theme::card(ui, |ui| {
-                                            this.speech.synthesis_ui(ui);
-                                            this.speech.timings_ui(ui);
-                                        });
-                                        theme::card_title(ui, "OpenANI-1 · анимация в реальном времени");
-                                        theme::card(ui, |ui| {
-                                            this.live_settings(ui);
-                                        });
+                                        this.local_services.ensure_scanned(&[]);
+                                        this.local_services.poll(ctx);
+                                        match this.voice_tab {
+                                            VoiceSubtab::General => {
+                                                theme::card_title(ui, "Управление");
+                                                theme::card(ui, |ui| {
+                                                    theme::toggle(ui, &mut this.global_ptt, "Правый Alt для чата и микрофона");
+                                                    theme::caption(ui, "Нажмите для текста, удерживайте для записи голоса. В активном окне также работает F9.");
+                                                    theme::rule(ui);
+                                                    theme::toggle(ui, &mut this.speech.hands_free, "Разговор без кнопки");
+                                                    theme::rule(ui);
+                                                    theme::toggle(ui, &mut this.speech.settings.speak_replies, "Озвучивать ответы");
+                                                });
+                                                theme::card_title(ui, "Состояние аудио");
+                                                theme::card(ui, |ui| {
+                                                    this.speech.status_ui(ui, &this.local_services);
+                                                });
+                                            }
+                                            VoiceSubtab::Stt => {
+                                                theme::card_title(ui, "Распознавание речи (STT)");
+                                                theme::card(ui, |ui| {
+                                                    this.speech.recognition_ui(ui, &mut this.local_services);
+                                                });
+                                            }
+                                            VoiceSubtab::Tts => {
+                                                theme::card_title(ui, "Озвучка (TTS)");
+                                                theme::card(ui, |ui| {
+                                                    this.speech.synthesis_ui(ui, &mut this.local_services);
+                                                    this.speech.timings_ui(ui);
+                                                });
+                                            }
+                                            VoiceSubtab::Openani => {
+                                                theme::card_title(ui, "OpenANI-1 · анимация в реальном времени");
+                                                theme::card(ui, |ui| {
+                                                    this.live_settings(ui);
+                                                });
+                                            }
+                                        }
                                     }
                                     #[cfg(not(feature = "desktop"))]
                                     theme::card(ui, |ui| {

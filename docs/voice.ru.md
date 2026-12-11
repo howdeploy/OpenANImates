@@ -2,10 +2,9 @@
 
 ## Озвучка (TTS) и распознавание речи (STT)
 
-Настраивается в **Настройки → Голос и микрофон**:
-- **Silero · v5_ru** — локальный сервис на порту `8765` (`systemctl --user start animates-speech.service`).
-- **ESpeech · Маша** — локальный сервис на порту `8766` (`systemctl --user start animates-espeech.service`).
-- **Свой HTTP(S)** — OpenAI-совместимые `/v1/audio/transcriptions` (STT) и `/v1/audio/speech` (TTS, `response_format: wav`).
+Настраивается в **Настройки → Голос**:
+- **Локальные сервисы на этом компьютере** — кнопка **Найти локальные** автоматически обнаруживает запущенные на Linux, Windows или macOS OpenAI-совместимые STT/TTS-серверы (Whisper, Faster-Whisper, whisper.cpp, Speaches, Kokoro-FastAPI, OpenedAI-Speech, Silero/GigaAM-бриджи и др.) и подставляет их URL, модель и голос в один клик.
+- **Свой HTTP(S)** — любой локальный, LAN (`192.168.x.x` / `10.x.x.x` / `.local`) или удалённый HTTPS OpenAI-совместимый API: `/v1/audio/transcriptions` (STT) и `/v1/audio/speech` (TTS, `response_format: wav`).
 
 ### Использование из CLI
 

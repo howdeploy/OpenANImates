@@ -46,6 +46,13 @@ enum PlaybackState {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum VoiceSource {
+    #[default]
+    Local,
+    Cloud,
+}
+
 #[derive(Default)]
 pub struct Speech {
     pub reference: Reference,
@@ -54,6 +61,8 @@ pub struct Speech {
     heard: Option<(u64, u64)>,
     ignore_before: Option<Instant>,
     pub settings: Settings,
+    stt_source: Option<VoiceSource>,
+    tts_source: Option<VoiceSource>,
     stt_models: super::models::Catalog,
     tts_models: super::models::Catalog,
     http_voices: super::models::Catalog,
@@ -122,7 +131,7 @@ impl Speech {
         self.turn.begin(chat, "text");
         self.turn.submit(chat, state, text)
     }
-    pub fn status_ui(&self, ui: &mut egui::Ui) {
+    pub fn status_ui(&self, ui: &mut egui::Ui, scanner: &super::local_services::LocalScanner) {
         use super::theme;
         // 1. STT effective endpoint & last result
         match self.settings.resolved_stt() {
@@ -132,10 +141,14 @@ impl Speech {
                     StageState::Active(f) if *f == fp => ("Распознавание…".to_owned(), theme::accent()),
                     StageState::Ok(f) if *f == fp => ("Последний запрос ОК".to_owned(), theme::accent()),
                     StageState::Err(f, e) if *f == fp => (format!("Ошибка: {e}"), egui::Color32::from_rgb(220, 90, 90)),
-                    _ => ("Настроено · не проверялось".to_owned(), theme::subtle()),
+                    _ => match scanner.is_port_online(resolved.url.as_str()) {
+                        Some(true) => ("Доступен".to_owned(), theme::accent()),
+                        Some(false) => ("Не запущен".to_owned(), egui::Color32::from_rgb(220, 90, 90)),
+                        None => ("Не проверялось".to_owned(), theme::subtle()),
+                    },
                 };
                 theme::value_row(ui, &format!("STT · {} ({})", resolved.engine_label, resolved.model), |ui| {
-                    ui.label(egui::RichText::new(label).strong().color(color));
+                    ui.label(egui::RichText::new(super::i18n::tr(&label)).strong().color(color));
                 });
                 theme::caption(ui, resolved.url.as_str());
             }
@@ -164,14 +177,18 @@ impl Speech {
                             StageState::Active(f) if *f == fp => ("Синтез речи…".to_owned(), theme::accent()),
                             StageState::Ok(f) if *f == fp => ("Последний синтез ОК".to_owned(), theme::accent()),
                             StageState::Err(f, e) if *f == fp => (format!("Ошибка синтеза: {e}"), egui::Color32::from_rgb(220, 90, 90)),
-                            _ => ("Настроено · не проверялось".to_owned(), theme::subtle()),
+                            _ => match scanner.is_port_online(resolved.url.as_str()) {
+                                Some(true) => ("Доступен".to_owned(), theme::accent()),
+                                Some(false) => ("Не запущен".to_owned(), egui::Color32::from_rgb(220, 90, 90)),
+                                None => ("Не проверялось".to_owned(), theme::subtle()),
+                            },
                         }
                     };
                     theme::value_row(
                         ui,
                         &format!("TTS · {} ({} / {})", resolved.engine_label, resolved.model, resolved.voice),
                         |ui| {
-                            ui.label(egui::RichText::new(label).strong().color(color));
+                            ui.label(egui::RichText::new(super::i18n::tr(&label)).strong().color(color));
                         },
                     );
                     theme::caption(ui, resolved.url.as_str());
@@ -205,48 +222,201 @@ impl Speech {
         });
     }
 
-    pub fn recognition_ui(&mut self, ui: &mut egui::Ui) {
+    pub fn recognition_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        scanner: &mut super::local_services::LocalScanner,
+    ) {
+        use super::local_services::{is_cloud_url, port_from_url, ServiceRole};
         use super::theme;
         let cfg = &mut self.settings;
-        theme::choices(ui, "Движок распознавания", &mut cfg.stt_engine, &[
-            (SttEngine::Gigaam, "GigaAM · v3_e2e_rnnt"),
-            (SttEngine::Http, "HTTP(S)"),
-        ]);
-        match cfg.stt_engine {
-            SttEngine::Gigaam => {
-                theme::caption(ui, "Локальный GigaAM · http://127.0.0.1:8765/v1/audio/transcriptions (16 кГц)");
+        let mut source = self.stt_source.unwrap_or_else(|| {
+            if cfg.stt_engine == SttEngine::Http && is_cloud_url(&cfg.stt_url) {
+                VoiceSource::Cloud
+            } else {
+                VoiceSource::Local
             }
-            SttEngine::Http => {
-                self.stt_models.speech(ui, "Модель распознавания", &cfg.stt_url, super::models::HttpList::Transcription, &mut cfg.stt_model);
-                theme::caption(ui, "Модель (вручную)");
-                theme::field(ui, &mut cfg.stt_model);
-                theme::caption(ui, "Адрес сервиса распознавания");
+        });
+        let source_items = [
+            (VoiceSource::Local, "Локально", true, ""),
+            (VoiceSource::Cloud, "Облако", true, ""),
+        ];
+        if theme::segmented_modes(ui, "stt_source_mode", &mut source, &source_items) {
+            self.stt_source = Some(source);
+            if source == VoiceSource::Cloud {
+                cfg.stt_engine = SttEngine::Http;
+                if !is_cloud_url(&cfg.stt_url) {
+                    cfg.stt_url.clear();
+                    cfg.stt_model.clear();
+                }
+            }
+        }
+        ui.add_space(6.);
+
+        match source {
+            VoiceSource::Local => {
+                let effective_url = cfg
+                    .resolved_stt()
+                    .map(|r| r.url.to_string())
+                    .unwrap_or_else(|_| cfg.stt_url.clone());
+                let extra_ports: Vec<u16> = port_from_url(&effective_url).into_iter().collect();
+                if let Some(svc) = scanner.picker_ui(ui, ServiceRole::Stt, &effective_url, &extra_ports) {
+                    cfg.stt_engine = SttEngine::Http;
+                    cfg.stt_url = svc.stt_url();
+                    cfg.stt_api_key.clear();
+                    if let Some(model) = svc.primary_model(ServiceRole::Stt) {
+                        cfg.stt_model = model.to_owned();
+                    }
+                }
+                if cfg.stt_engine != SttEngine::Http {
+                    if let Ok(resolved) = cfg.resolved_stt() {
+                        cfg.stt_url = resolved.url.to_string();
+                        cfg.stt_model = resolved.model;
+                    }
+                    cfg.stt_engine = SttEngine::Http;
+                }
+                theme::rule(ui);
+                theme::caption(ui, "URL");
                 theme::field(ui, &mut cfg.stt_url);
+                self.stt_models.speech(
+                    ui,
+                    "Модель",
+                    &cfg.stt_url,
+                    super::models::HttpList::Transcription,
+                    &mut cfg.stt_model,
+                    &cfg.stt_api_key,
+                );
                 theme::caption(ui, "Слова-подсказки");
                 theme::field(ui, &mut cfg.stt_prompt);
+                theme::note(ui, "Имена, термины или названия программ через запятую — помогают распознаванию не коверкать редкие слова.");
+            }
+            VoiceSource::Cloud => {
+                cfg.stt_engine = SttEngine::Http;
+                theme::caption(ui, "URL");
+                if theme::field(ui, &mut cfg.stt_url).changed() {
+                    cfg.stt_api_key.clear();
+                }
+                theme::caption(ui, "API-ключ");
+                theme::secret(ui, &mut cfg.stt_api_key);
+                self.stt_models.speech(
+                    ui,
+                    "Модель",
+                    &cfg.stt_url,
+                    super::models::HttpList::Transcription,
+                    &mut cfg.stt_model,
+                    &cfg.stt_api_key,
+                );
+                theme::caption(ui, "Слова-подсказки");
+                theme::field(ui, &mut cfg.stt_prompt);
+                theme::note(ui, "Имена, термины или названия программ через запятую — помогают распознаванию не коверкать редкие слова.");
             }
         }
     }
 
-    pub fn synthesis_ui(&mut self, ui: &mut egui::Ui) {
+    pub fn synthesis_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        scanner: &mut super::local_services::LocalScanner,
+    ) {
+        use super::local_services::{is_cloud_url, port_from_url, ServiceRole};
         use super::theme;
         let cfg = &mut self.settings;
-        theme::choices(ui, "Движок синтеза", &mut cfg.tts_engine, &[
-            (TtsEngine::Silero, "Silero · v5_ru"), (TtsEngine::Espeech, "ESpeech · Маша"), (TtsEngine::Http, "HTTP(S)"),
-        ]);
-        let (voice, choices): (&mut String, &[&str]) = match cfg.tts_engine {
-            TtsEngine::Silero => (&mut cfg.silero_voice, &["baya", "aidar", "kseniya", "xenia", "eugene"]),
-            TtsEngine::Espeech => (&mut cfg.espeech_voice, &["masha", "masha-laughing"]),
-            TtsEngine::Http => {
-                self.tts_models.speech(ui, "Модель синтеза", &cfg.tts_url, super::models::HttpList::Speech, &mut cfg.tts_model);
-                self.http_voices.speech(ui, "Голос", &cfg.tts_url, super::models::HttpList::Voices, &mut cfg.voice);
-                theme::caption(ui, "Адрес сервиса озвучки");
-                theme::field(ui, &mut cfg.tts_url);
-                return;
+        let mut source = self.tts_source.unwrap_or_else(|| {
+            if cfg.tts_engine == TtsEngine::Http && is_cloud_url(&cfg.tts_url) {
+                VoiceSource::Cloud
+            } else {
+                VoiceSource::Local
             }
-        };
-        let options: Vec<_> = choices.iter().map(|&name| (name.to_owned(), name)).collect();
-        theme::choices(ui, "Голос", voice, &options);
+        });
+        let source_items = [
+            (VoiceSource::Local, "Локально", true, ""),
+            (VoiceSource::Cloud, "Облако", true, ""),
+        ];
+        if theme::segmented_modes(ui, "tts_source_mode", &mut source, &source_items) {
+            self.tts_source = Some(source);
+            if source == VoiceSource::Cloud {
+                cfg.tts_engine = TtsEngine::Http;
+                if !is_cloud_url(&cfg.tts_url) {
+                    cfg.tts_url.clear();
+                    cfg.tts_model.clear();
+                    cfg.voice.clear();
+                }
+            }
+        }
+        ui.add_space(6.);
+
+        match source {
+            VoiceSource::Local => {
+                let effective_url = cfg
+                    .resolved_tts()
+                    .map(|r| r.url.to_string())
+                    .unwrap_or_else(|_| cfg.tts_url.clone());
+                let extra_ports: Vec<u16> = port_from_url(&effective_url).into_iter().collect();
+                if let Some(svc) = scanner.picker_ui(ui, ServiceRole::Tts, &effective_url, &extra_ports) {
+                    cfg.tts_engine = TtsEngine::Http;
+                    cfg.tts_url = svc.tts_url();
+                    cfg.tts_api_key.clear();
+                    if let Some(model) = svc.primary_model(ServiceRole::Tts) {
+                        cfg.tts_model = model.to_owned();
+                    }
+                    if let Some(voice) = svc.voices.first() {
+                        cfg.voice = voice.clone();
+                    }
+                }
+                if cfg.tts_engine != TtsEngine::Http {
+                    if let Ok(resolved) = cfg.resolved_tts() {
+                        cfg.tts_url = resolved.url.to_string();
+                        cfg.tts_model = resolved.model;
+                        cfg.voice = resolved.voice;
+                    }
+                    cfg.tts_engine = TtsEngine::Http;
+                }
+                theme::rule(ui);
+                theme::caption(ui, "URL");
+                theme::field(ui, &mut cfg.tts_url);
+                self.tts_models.speech(
+                    ui,
+                    "Модель",
+                    &cfg.tts_url,
+                    super::models::HttpList::Speech,
+                    &mut cfg.tts_model,
+                    &cfg.tts_api_key,
+                );
+                self.http_voices.speech(
+                    ui,
+                    "Голос",
+                    &cfg.tts_url,
+                    super::models::HttpList::Voices,
+                    &mut cfg.voice,
+                    &cfg.tts_api_key,
+                );
+            }
+            VoiceSource::Cloud => {
+                cfg.tts_engine = TtsEngine::Http;
+                theme::caption(ui, "URL");
+                if theme::field(ui, &mut cfg.tts_url).changed() {
+                    cfg.tts_api_key.clear();
+                }
+                theme::caption(ui, "API-ключ");
+                theme::secret(ui, &mut cfg.tts_api_key);
+                self.tts_models.speech(
+                    ui,
+                    "Модель",
+                    &cfg.tts_url,
+                    super::models::HttpList::Speech,
+                    &mut cfg.tts_model,
+                    &cfg.tts_api_key,
+                );
+                self.http_voices.speech(
+                    ui,
+                    "Голос",
+                    &cfg.tts_url,
+                    super::models::HttpList::Voices,
+                    &mut cfg.voice,
+                    &cfg.tts_api_key,
+                );
+            }
+        }
     }
 
     pub fn timings_ui(&self, ui: &mut egui::Ui) {

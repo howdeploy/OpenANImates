@@ -225,6 +225,63 @@ impl Bridge {
         })
     }
 
+    /// Visible rectangle of the monitor currently holding the window, mapped into local egui
+    /// coordinates and intersected with `screen`. Prevents menus/settings from opening off-monitor
+    /// when a full-output overlay window is dragged partially off-screen or across monitors.
+    pub fn visible_rect(&self, screen: Rect) -> Option<Rect> {
+        let state = self.0.lock().unwrap();
+        if !state.received.is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            || state.placement["available"] != true
+        {
+            return None;
+        }
+        let outputs = state.placement["outputs"].as_array()?;
+        let win = &state.placement["window"];
+        let wx = win["x"].as_f64()? as f32;
+        let wy = win["y"].as_f64()? as f32;
+        let ww = win["width"].as_f64()? as f32;
+        let wh = win["height"].as_f64()? as f32;
+        if ww <= 0. || wh <= 0. {
+            return None;
+        }
+        let cx = wx + ww * 0.5;
+        let cy = wy + wh * 0.5;
+        let mut best: Option<(f32, Rect)> = None;
+        let mut contains_center: Option<Rect> = None;
+        let sx = screen.width() / ww;
+        let sy = screen.height() / wh;
+        for out in outputs {
+            let (Some(ox), Some(oy), Some(ow), Some(oh)) = (
+                out["x"].as_f64().map(|v| v as f32),
+                out["y"].as_f64().map(|v| v as f32),
+                out["width"].as_f64().map(|v| v as f32),
+                out["height"].as_f64().map(|v| v as f32),
+            ) else {
+                continue;
+            };
+            if ow <= 0. || oh <= 0. {
+                continue;
+            }
+            let local_out = Rect::from_min_max(
+                Pos2::new(screen.left() + (ox - wx) * sx, screen.top() + (oy - wy) * sy),
+                Pos2::new(screen.left() + (ox + ow - wx) * sx, screen.top() + (oy + oh - wy) * sy),
+            );
+            let inter = local_out.intersect(screen);
+            if inter.width() < 120. || inter.height() < 120. {
+                continue;
+            }
+            if cx >= ox && cx <= ox + ow && cy >= oy && cy <= oy + oh {
+                contains_center = Some(inter);
+                break;
+            }
+            let area = inter.width() * inter.height();
+            if best.is_none_or(|(a, _)| area > a) {
+                best = Some((area, inter));
+            }
+        }
+        contains_center.or_else(|| best.map(|(_, r)| r))
+    }
+
     /// Logical size of the monitor output currently holding the window (or the first output).
     pub fn output_size(&self) -> Option<egui::Vec2> {
         let state = self.0.lock().unwrap();

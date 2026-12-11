@@ -2,10 +2,9 @@
 
 ## Speech Synthesis (TTS) & Recognition (STT)
 
-Configure providers in **Настройки → Голос и микрофон**:
-- **Silero · v5_ru** — local loopback service on port `8765` (`systemctl --user start animates-speech.service`).
-- **ESpeech · Маша** — local loopback service on port `8766` (`systemctl --user start animates-espeech.service`).
-- **Custom HTTP(S)** — OpenAI-compatible `/v1/audio/transcriptions` (STT) and `/v1/audio/speech` (TTS, `response_format: wav`).
+Configure providers in **Settings → Voice**:
+- **Local services on this machine** — click **Scan local** to auto-detect running OpenAI-compatible STT/TTS servers on Linux, Windows, or macOS (Whisper, Faster-Whisper, whisper.cpp, Speaches, Kokoro-FastAPI, OpenedAI-Speech, local speech bridges, etc.) and apply their endpoint, model, and voice in one click.
+- **Custom HTTP(S)** — any local, LAN (`192.168.x.x` / `10.x.x.x` / `.local`), or remote HTTPS OpenAI-compatible `/v1/audio/transcriptions` (STT) and `/v1/audio/speech` (TTS, `response_format: wav`).
 
 ### CLI Usage
 

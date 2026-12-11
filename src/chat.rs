@@ -43,6 +43,7 @@ pub struct Chat {
     pub dance_names: Vec<(String, usize)>,
     pub requested_dance: Option<usize>,
     pub endpoint: String,
+    pub api_key: String,
     pub executable: String,
     pub dsh: crate::dsh::Settings,
     pub memory: crate::memory::Settings,
@@ -85,6 +86,7 @@ impl Default for Chat {
             dance_names: vec![],
             requested_dance: None,
             endpoint: "http://127.0.0.1:8080/v1/chat/completions".into(),
+            api_key: String::new(),
             executable: String::new(),
             dsh: Default::default(),
             memory: Default::default(),
@@ -394,7 +396,7 @@ impl Chat {
             Transport::Memory(self.memory.clone(), self.channel, op, question.to_owned())
         } else {
             match adapter {
-                "http" => Transport::Http(endpoint(&self.endpoint)?),
+                "http" => Transport::Http(endpoint(&self.endpoint)?, self.api_key.clone()),
                 #[cfg(not(target_os = "android"))]
                 "stdio" if !self.executable.trim().is_empty() => {
                     Transport::Stdio(self.executable.clone())
@@ -625,7 +627,7 @@ enum Transport {
         crate::memory::Operation,
         String,
     ),
-    Http(reqwest::Url),
+    Http(reqwest::Url, String),
     #[cfg(not(target_os = "android"))]
     Stdio(String),
     #[cfg(not(target_os = "android"))]
@@ -645,15 +647,37 @@ pub(crate) fn endpoint(input: &str) -> Result<reqwest::Url, String> {
     {
         return Err("Укажите URL без реквизитов, параметров и фрагмента".into());
     }
-    if url.scheme() != "https" && !(url.scheme() == "http" && loopback(&url)) {
+    if url.scheme() != "https" && !(url.scheme() == "http" && local_network(&url)) {
         return Err("Удалённому провайдеру нужен HTTPS, локальному доступен HTTP".into());
     }
     Ok(url)
 }
 
-pub(crate) fn loopback(url: &reqwest::Url) -> bool {
-    matches!(url.host_str(), Some("localhost" | "[::1]"))
-        || url.host_str().and_then(|s| s.parse::<std::net::IpAddr>().ok()).is_some_and(|ip| ip.is_loopback())
+pub(crate) fn local_network(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.eq_ignore_ascii_case("localhost")
+        || bare.ends_with(".localhost")
+        || bare.ends_with(".local")
+    {
+        return true;
+    }
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => {
+            ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || (ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64)
+        }
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Err(_) => false,
+    }
 }
 
 impl Transport {
@@ -664,16 +688,21 @@ impl Transport {
             }
             #[cfg(not(target_os = "android"))]
             Self::Dsh(..) => unreachable!("DSH supervises its own cancellation and shutdown"),
-            Self::Http(url) => {
+            Self::Http(url, api_key) => {
                 let client = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .map_err(|_| "Не удалось создать HTTP-клиент")?;
                 let mut post = client.post(url).json(request);
-                if let Ok(key) = std::env::var("OPENANIMATES_API_KEY") {
-                    if !key.is_empty() {
-                        post = post.bearer_auth(key);
-                    }
+                let key = if !api_key.trim().is_empty() {
+                    Some(api_key.trim().to_owned())
+                } else {
+                    std::env::var("OPENANIMATES_API_KEY")
+                        .ok()
+                        .filter(|k| !k.is_empty())
+                };
+                if let Some(key) = key {
+                    post = post.bearer_auth(key);
                 }
                 let mut response = post
                     .send()
