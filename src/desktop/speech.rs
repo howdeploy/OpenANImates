@@ -53,8 +53,16 @@ enum VoiceSource {
     Cloud,
 }
 
+#[cfg(all(windows,feature="vr"))]
+#[path="../vr/speech_input.rs"]
+mod speech_input;
+#[cfg(all(windows,feature="vr"))]
+pub(super) use speech_input::Mic;
+
 #[derive(Default)]
 pub struct Speech {
+    #[cfg(all(windows,feature="vr"))]
+    vr:speech_input::VrInput,
     pub reference: Reference,
     pub hands_free: bool,
     listener: Option<Listener>,
@@ -466,6 +474,8 @@ impl Speech {
         self.status.clear();
         for band in self.meter.iter() { band.store(0,std::sync::atomic::Ordering::Relaxed); }
         self.ptt_source = ptt;
+        #[cfg(all(windows,feature="vr"))]
+        {self.vr.capture=ptt && self.vr.held;}
         self.input = Input::Waiting;
     }
     pub fn advance(
@@ -477,7 +487,10 @@ impl Speech {
         global_ptt: bool,
     ) -> Option<Result<String, String>> {
         let f9 = |i: &egui::InputState| i.key_down(egui::Key::F9);
-        let ptt = !self.hands_free && (global_ptt || ctx.input(f9));
+        let shortcut=ctx.input(f9);
+        #[cfg(all(windows,feature="vr"))]
+        let shortcut=(shortcut && !self.vr.game) || self.vr.held;
+        let ptt = !self.hands_free && (global_ptt || shortcut);
         if ptt && !self.ptt_down {
             self.start_capture(chat, true);
         }
@@ -537,11 +550,21 @@ impl Speech {
                     r.and_then(|wav| {
                         self.turn.metrics.capture_end_ms = Some(self.turn.ms());
                         eprintln!("[speech] captured wav: {} bytes", wav.len());
-                        if let Some(fp) = &stt_fp {
-                            self.stt_state = StageState::Active(fp.clone());
-                        }
-                        match self.settings.transcribe(wav) {
-                            Ok(job) => Ok(Input::Recognize(job)),
+                        #[cfg(all(windows,feature="vr"))]
+                        let recognition=match self.transcribe_vr(wav) {
+                            Ok(Some(job))=>Ok(job),
+                            Ok(None)=>return Ok(Input::Idle),
+                            Err(e)=>Err(e),
+                        };
+                        #[cfg(not(all(windows,feature="vr")))]
+                        let recognition=self.settings.transcribe(wav);
+                        match recognition {
+                            Ok(job) => {
+                                if let Some(fp) = &stt_fp {
+                                    self.stt_state = StageState::Active(fp.clone());
+                                }
+                                Ok(Input::Recognize(job))
+                            },
                             Err(e) => {
                                 if let Some(fp) = &stt_fp {
                                     self.stt_state = StageState::Err(fp.clone(), e.clone());
@@ -561,7 +584,9 @@ impl Speech {
                         self.turn.metrics.stt_ready_ms = Some(self.turn.ms());
                         eprintln!("[speech] stt ready ({} ms, {} chars)", self.turn.ms(), text.chars().count());
                         self.turn.submit(chat, state, &text)?;
-                        self.status = text;
+                        #[cfg(all(windows,feature="vr"))]
+                        self.vr.flash(Mic::Sent);
+                        self.status = if text.starts_with("oa-voice:") {"Голосовое сообщение".into()}else{text};
                         Ok(Input::Idle)
                     }
                     Err(e) => {
@@ -578,6 +603,8 @@ impl Speech {
             self.input = next.unwrap_or_else(|e| {
                 eprintln!("[speech] input error: {e}");
                 self.input_error = Some(e.clone());
+                #[cfg(all(windows,feature="vr"))]
+                self.vr.flash(Mic::Retry);
                 self.status = e;
                 Input::Idle
             });
@@ -618,6 +645,8 @@ impl Speech {
             }
         }
         if let Some(e) = self.turn.voice_error.take() {
+            #[cfg(all(windows,feature="vr"))]
+            self.vr.flash(Mic::Retry);
             eprintln!("[speech] voice error: {e}");
             if !matches!(self.playback_state, PlaybackState::Failed(_)) {
                 if let Some(fp) = &tts_fp {

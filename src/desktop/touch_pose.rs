@@ -180,6 +180,10 @@ impl Motion {
 }
 
 impl Response {
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn tilt(angles: Vec3) -> Self {
+        Self { angles, ..Self::default() }
+    }
     pub(super) fn apply(&self, rig: &Rig, local: &mut [Trs], world: &mut Vec<Mat4>) {
         let turning = self.angles.length_squared() >= 1e-10;
         if !turning && self.held_side == 0.

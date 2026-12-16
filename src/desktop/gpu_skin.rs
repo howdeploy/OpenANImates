@@ -34,6 +34,8 @@ pub(in crate::ui) struct Plan(Vec<Part>);
 pub(in crate::ui) struct Pose {
     pub draws: Vec<Draw>,
     pub palette: Vec<[f32; 4]>,
+    #[cfg(all(windows,feature="vr"))]
+    pub field:super::wrist_ik::Field,
     pub to_model: Mat4,
     pub bounds: Vec<(Vec3, Vec3)>,
 }
@@ -164,6 +166,6 @@ impl Plan {
             }
         }
         let to_model = Mat4::from_scale(Vec3::splat(rig.scale)) * Mat4::from_translation(-rig.center);
-        Some(Arc::new(Pose { draws, palette, to_model, bounds }))
+        Some(Arc::new(Pose { draws, palette, to_model, bounds, #[cfg(all(windows,feature="vr"))] field:model.vr_field }))
     }
 }

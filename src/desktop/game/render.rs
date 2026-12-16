@@ -59,7 +59,7 @@ impl Lighting {
     }
 }
 
-pub(super) fn avatar_transform(m: &Model, r: &walk::Resident, turn: f32) -> Mat4 {
+pub(super) fn avatar_transform(m: &Model, r: &walk::Resident, turn: f32, size: f32) -> Mat4 {
     let position = r.position;
     let turn = r.yaw+turn;
     let (origin, scale) = if let Some((hips, floor)) = m.ground.filter(|_| m.metre > 0.) {
@@ -75,6 +75,7 @@ pub(super) fn avatar_transform(m: &Model, r: &walk::Resident, turn: f32) -> Mat4
         let mid = (lo + hi) * 0.5;
         (vec3(mid.x, lo.y, mid.z), 1.65 / (hi.y-lo.y).max(0.01))
     };
+    let scale = scale * size;
     let facing = Mat4::from_rotation_y(turn)*Mat4::from_scale(Vec3::splat(scale));
     let (base,standing)=if let Some(s)=r.support() {
         let hips=m.ground.map_or(origin+Vec3::Y*(0.89/scale),|g|g.0);
@@ -165,13 +166,23 @@ impl Update {
 
 #[derive(Default)]
 struct Pipeline {
+    #[cfg(all(windows,feature="vr"))]
+    mirror: super::vr::Mirror,
     #[cfg(not(feature = "room-dev"))]
     initialized: bool,
     program: Option<glow::Program>,
+    #[cfg(all(windows,feature="vr"))]
+    locations: std::collections::HashMap<&'static str,Option<glow::UniformLocation>>,
     mesh: Option<Mesh>,
     atlases: [Option<glow::Texture>;4],
     shadows: shadows::Cache,
     monitors: [Option<(glow::Texture, std::sync::Weak<Vec<u8>>, [usize;2])>;4],
+}
+
+#[derive(Default)]
+struct StereoPass {
+    prepared: bool,
+    atlas: Option<surface_gl::RoomAtlas>,
 }
 
 struct Mesh {
@@ -179,6 +190,8 @@ struct Mesh {
     buffer: glow::Buffer,
     index: glow::Buffer,
     fallback: (glow::VertexArray, glow::Buffer),
+    #[cfg(windows)]
+    phone_start:i32,
     sections: Vec<interior::Section>,
     transparent: Vec<(i32,u16)>,
     opaque: i32,
@@ -205,7 +218,7 @@ struct Frame {
 impl Renderer {
     pub fn paint(&self, p: &egui::Painter, rect: egui::Rect, room: &Room, view_eye:Vec3, matrix: Mat4,
                  model: &Model, transform: Mat4, visible: bool, surface: Option<Surface<'_>>, portrait:bool,
-                 shutter:Option<Mat4>) {
+                 shutter:Option<Mat4>) -> bool {
         let state = self.0.clone();
         let light=Lighting::new(room,model,transform);
         let actor=surface.filter(|_|visible).map(|(renderer,assets,view,lighting,prepared)| {
@@ -224,8 +237,9 @@ impl Renderer {
             && !(room.tv.visible && room.tv.lampa()) && (room.interactions.settled() || room.sitting>0.
                 || room.motion.is_some() || room.hand.is_some() || room.carry.is_some()
                 || room.hammer.is_some() || room.task_lamp.reach>0. || room.busy_hand());
+        let player=player || (!portrait && room.vr_active());
         let [left,right]=room.displays.textures();
-        let portable=if player && room.pointer.phone() && room.phone.turn>=1. {
+        let portable=if player && ((room.pointer.phone() && room.phone.turn>=1.) || (room.vr_active() && room.phone.held)) {
             room.displays.os.picture(super::openani_os::Display::Phone)
         } else {None};
         let [door,bath,_,_]=room.home.pose();
@@ -238,10 +252,14 @@ impl Renderer {
         }
         let tv=if visible_wings & interior::LIVING!=0 { room.tv.picture() } else { None };
         let pose=interior::Pose::new(room,model,transform);
+        #[cfg(all(windows,feature="vr"))]
+        let pose={let mut pose=pose; if !portrait {room.vr.props(room,&mut pose);} pose};
         let mist=!portrait && (room.kit.smoking() || pose.smoking[3]>0.);
         let wet=visible_wings & interior::BATH!=0 && pose.water[0]>=0.001;
         if wet {visible_wings|=interior::SUDS;}
         if pose.water[1]>=0.001 && (wet || room.water.held.is_some()) {visible_wings|=interior::TOYS;}
+        #[cfg(all(windows,feature="vr"))]
+        if (0..2).any(|j|room.vr_duck_position(j).is_some() || room.vr_carries_duck(j)){visible_wings|=interior::TOYS;}
         let frame = Frame {
             pose, matrix, eye: view_eye,
             screens: [left,right,tv.map(screens::Snapshot::from),portable],visible_wings,tv_bgra:room.tv.lampa(),
@@ -249,6 +267,54 @@ impl Renderer {
                 room.phone.hand.sign(),room.phone.turn],
             system:[0,1].map(|i| room.displays.local(i)),
             light, avatar, carried:[room.drink.held,room.remote.held],
+        };
+        #[cfg(all(windows,feature="vr"))]
+        let frame={
+            let mut frame=frame;
+            if !portrait && room.vr_active() {
+                let mut pipe=state.lock().unwrap();
+                let mut mirror=std::mem::take(&mut pipe.mirror);
+                let mut stereo = StereoPass::default();
+                let mut preview=room.vr.take_preview();
+                room.vr.render(&mut mirror,|gl,vp,eye|unsafe{
+                    if let Some(program)=pipe.program {
+                        gl.use_program(Some(program));
+                        gl.uniform_1_f32(gl.get_uniform_location(program,"cardRadius").as_ref(),0.);
+                        gl.use_program(None);
+                    }
+                    if let Some(target)=preview.take(){
+                        target.paint(gl,|matrix,eye|{
+                            frame.matrix=matrix;
+                            frame.eye=eye;
+                            pipe.draw(gl,&frame,None,None);
+                        });
+                    }
+                    if frame.pose.edit_bounds!=[0.;4] {room.decor.restore_world(&mut frame.pose);}
+                    frame.matrix=vp;
+                    frame.eye=eye;
+                    if let Some((renderer,assets,geometry))=&actor {
+                        renderer.draw(gl,geometry,assets,rect,0.,Some(vp),Some(&mut |depth|pipe.draw(gl,&frame,depth,Some(&mut stereo))));
+                    } else {pipe.draw(gl,&frame,None,Some(&mut stereo));}
+                    pipe.draw_player(gl,player,wet,mist);
+                });
+                pipe.mirror=mirror;
+                if pipe.mirror.ready && !room.pointer.native() {
+                    drop(pipe);
+                    p.rect_filled(rect,0.,egui::Color32::BLACK);
+                    p.add(egui::PaintCallback {
+                        rect,
+                        callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info,painter| unsafe {
+                            let v=info.viewport_in_pixels();
+                            state.lock().unwrap().mirror.present(painter.gl(),
+                                [v.left_px,v.from_bottom_px,v.width_px,v.height_px]);
+                        })),
+                    });
+                    return true;
+                }
+                frame.eye=view_eye;
+                frame.matrix=matrix;
+            }
+            frame
         };
         p.add(egui::PaintCallback {
             rect,
@@ -272,15 +338,16 @@ impl Renderer {
                     gl.use_program(None);
                 }
                 if let Some((renderer,assets,geometry))=&actor {
-                    renderer.draw(gl,geometry,assets,rect,0.,Some(&mut |depth| pipe.draw(gl,&frame,depth)));
+                    renderer.draw(gl,geometry,assets,rect,0.,None,Some(&mut |depth| pipe.draw(gl,&frame,depth,None)));
                 } else {
-                    pipe.draw(gl,&frame,None);
+                    pipe.draw(gl,&frame,None,None);
                 }
                 // Preserve one camera depth attachment through the entire room.
                 // UI callbacks and the portrait avatar must not intervene here.
                 if !portrait && (player || wet || mist) {pipe.draw_player(gl,player,wet,mist);}
             })),
         });
+        false
     }
 
     #[cfg(feature = "room-dev")]
@@ -339,6 +406,8 @@ impl Mesh {
         gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER,bytes(&scene.indices),glow::STATIC_DRAW);
         gl.bind_vertex_array(None);
         Ok(Self { vao,buffer,index,fallback,sections:scene.sections,transparent:scene.transparent,
+                  #[cfg(windows)]
+                  phone_start:scene.phone_start,
                   opaque:scene.opaque,body_start:scene.body_start,
                   water_start:scene.water_start,mist_start:scene.mist_start,total:scene.indices.len() as i32 })
     }
@@ -465,7 +534,11 @@ impl Pipeline {
         })();
         if result.is_ok() {
             if next.program.is_some() || next.mesh.is_some() { self.shadows.invalidate(); }
-            if next.program.is_some() { std::mem::swap(&mut self.program,&mut next.program); }
+            if next.program.is_some() {
+                #[cfg(all(windows,feature="vr"))]
+                self.locations.clear();
+                std::mem::swap(&mut self.program,&mut next.program);
+            }
             for (current,replacement) in self.atlases.iter_mut().zip(&mut next.atlases) {
                 if replacement.is_some() { std::mem::swap(current,replacement); }
             }
@@ -476,6 +549,8 @@ impl Pipeline {
     }
 
     unsafe fn destroy(self, gl: &glow::Context) {
+        #[cfg(all(windows,feature="vr"))]
+        { let mut mirror=self.mirror; mirror.destroy(gl); }
         self.shadows.destroy(gl);
         if let Some(program) = self.program { gl.delete_program(program); }
         for atlas in self.atlases.into_iter().flatten() { gl.delete_texture(atlas); }
@@ -522,62 +597,81 @@ impl Pipeline {
     }
 
     unsafe fn draw(&mut self, gl: &glow::Context, frame: &Frame,
-                   actor: Option<(glow::Texture,Mat4)>) -> Option<surface_gl::RoomAtlas> {
-        self.upload(gl,frame);
+                   actor: Option<(glow::Texture,Mat4)>,
+                   stereo: Option<&mut StereoPass>) -> Option<surface_gl::RoomAtlas> {
+        // This cache lives only inside one stereo callback. Even a disabled atlas
+        // is a valid result. Camera and actor bindings are always per eye.
+        let shared = stereo.as_deref().filter(|s|s.prepared);
+        if shared.is_none() { self.upload(gl,frame); }
         let (program,mesh)=(self.program?,self.mesh.as_ref()?);
         let [Some(atlas),Some(finishes),Some(editions),Some(kitchen)]=self.atlases else { return None };
         let screens = self.monitors.each_ref().map(|s| s.as_ref().map(|t| t.0));
         gl.use_program(Some(program));
+        #[cfg(not(all(windows,feature="vr")))]
         let uniform = |key| gl.get_uniform_location(program,key);
-        for (name,m) in [("vp",frame.matrix),("cup",frame.pose.cup),("hand",frame.pose.hand),
-                        ("support",frame.pose.support),("body",frame.pose.body),("pot",frame.pose.service.0),
-                        ("bathToys[0]",frame.pose.ducks[0]),("bathToys[1]",frame.pose.ducks[1]),
-                        ("remoteModel",frame.pose.remote),("chessBoard",frame.pose.chess.base),("chessLid",frame.pose.chess.lid),
-                        ("phoneModel",frame.pose.phone),
-                        ("lampArm",frame.light.lamp_arm),("deskLamp",frame.light.desk_lamp),
-                        ("ashtray",frame.pose.accessories[0]),("lighter",frame.pose.accessories[1]),
-                        ("packBox",frame.pose.accessories[2]),("cigarette",frame.pose.cigarette),
-                        ("games[0]",frame.pose.games[0]),("games[1]",frame.pose.games[1]),("games[2]",frame.pose.games[2]),
-                        ("books[0]",frame.pose.books[0]),("books[1]",frame.pose.books[1])] {
-            gl.uniform_matrix_4_f32_slice(uniform(name).as_ref(),false,&m.to_cols_array());
-        }
-        gl.uniform_1_f32(uniform("roomTime").as_ref(),frame.pose.clock);
-        gl.uniform_1_i32(uniform("tubFilling").as_ref(),i32::from(frame.pose.filling));
-        gl.uniform_1_f32(uniform("hallCurtain").as_ref(),frame.light.hall_curtain);
-        gl.uniform_1_f32(uniform("roomSash").as_ref(),frame.light.sash);
+        #[cfg(all(windows,feature="vr"))]
+        let mut uniform = |key: &'static str| *self.locations.entry(key)
+            .or_insert_with(||gl.get_uniform_location(program,key));
+        gl.uniform_matrix_4_f32_slice(uniform("vp").as_ref(),false,&frame.matrix.to_cols_array());
         let chess=&frame.pose.chess;
-        if chess.pieces.batches.iter().any(|b| b.1>0) {
-            gl.uniform_4_f32_slice(uniform("men[0]").as_ref(),&chess.pieces.data);
-        }
-        gl.uniform_1_i32_slice(uniform("chessTargets[0]").as_ref(),&chess.targets);
-        gl.uniform_4_f32_slice(uniform("chessMarks").as_ref(),&chess.marks);
-        gl.uniform_4_f32_slice(uniform("papers[0]").as_ref(),frame.pose.papers.as_flattened());
-        gl.uniform_4_f32_slice(uniform("floors[0]").as_ref(),frame.pose.floors.as_flattened());
-        gl.uniform_1_i32(uniform("bedStyle").as_ref(),frame.pose.bed_style as i32);
-        gl.uniform_4_f32_slice(uniform("landing[0]").as_ref(),frame.pose.landing.as_flattened());
-        gl.uniform_4_f32_slice(uniform("splashes[0]").as_ref(),frame.pose.ripples.as_flattened());
-        gl.uniform_4_f32_slice(uniform("guestRows[0]").as_ref(),frame.pose.guest_drape.as_flattened());
-        gl.uniform_4_f32_slice(uniform("smokeTrail[0]").as_ref(),frame.pose.mist.as_flattened());
-        gl.uniform_4_f32_slice(uniform("editBounds").as_ref(),&frame.pose.edit_bounds);
-        gl.uniform_1_i32(uniform("chessCheck").as_ref(),chess.check);
-        gl.uniform_2_f32(uniform("carried").as_ref(),frame.carried[0] as u8 as f32,frame.carried[1] as u8 as f32);
-        gl.uniform_1_f32(uniform("packFold").as_ref(),frame.pose.pack_fold);
-        gl.uniform_2_f32(uniform("overhead").as_ref(),frame.light.ceiling,frame.pose.rocker);
-        gl.uniform_2_f32_slice(uniform("soleLengths").as_ref(),&frame.light.sole_lengths);
-        gl.uniform_2_f32_slice(uniform("windowSlope").as_ref(),&frame.light.slope);
-        for (name,v) in [("lights",frame.light.sources),("joints",frame.pose.joints),("contact",frame.pose.contact),
-                         ("freeContact",frame.pose.free_contact),
-                         ("drawers",frame.pose.drawers),("seated",frame.pose.seated),
-                         ("lounge",frame.pose.lounge),("opponent",frame.pose.opponent),("home",frame.pose.home),
-                         ("throwMotion",frame.pose.throw_motion),
-                         ("dining",frame.pose.dining),
-                         ("water",frame.pose.water),
-                         ("liquid",frame.pose.liquid),("serving",frame.pose.service.1),
-                         ("smoking",frame.pose.smoking),("props",frame.pose.props),
-                         ("computer",frame.pose.computer),("roomStrip",frame.light.strip),("zones",frame.light.zones),
-                         ("buttons",frame.pose.buttons),
-                         ("footA",frame.light.feet[0]),("footB",frame.light.feet[1]),("resident",frame.light.resident)] {
-            gl.uniform_4_f32_slice(uniform(name).as_ref(),&v);
+        if shared.is_none() {
+            for (name,m) in [("cup",frame.pose.cup),("hand",frame.pose.hand),
+                            ("support",frame.pose.support),("body",frame.pose.body),("pot",frame.pose.service.0),
+                            ("bathToys[0]",frame.pose.ducks[0]),("bathToys[1]",frame.pose.ducks[1]),
+                            ("remoteModel",frame.pose.remote),("chessBoard",frame.pose.chess.base),("chessLid",frame.pose.chess.lid),
+                            ("phoneModel",frame.pose.phone),
+                            ("lampArm",frame.light.lamp_arm),("deskLamp",frame.light.desk_lamp),
+                            ("ashtray",frame.pose.accessories[0]),("lighter",frame.pose.accessories[1]),
+                            ("packBox",frame.pose.accessories[2]),("cigarette",frame.pose.cigarette),
+                            ("games[0]",frame.pose.games[0]),("games[1]",frame.pose.games[1]),("games[2]",frame.pose.games[2]),
+                            ("books[0]",frame.pose.books[0]),("books[1]",frame.pose.books[1])] {
+                gl.uniform_matrix_4_f32_slice(uniform(name).as_ref(),false,&m.to_cols_array());
+            }
+            #[cfg(all(windows,feature="vr"))]
+            {
+                let poses=frame.pose.kitchen.map(|m| {
+                    let rotation=if m==Mat4::IDENTITY {glam::Quat::IDENTITY} else {glam::Quat::from_mat4(&m).normalize()};
+                    [rotation.to_array(),m.w_axis.to_array()]
+                });
+                gl.uniform_4_f32_slice(uniform("loosePose[0]").as_ref(),poses.as_flattened().as_flattened());
+            }
+            gl.uniform_1_f32(uniform("roomTime").as_ref(),frame.pose.clock);
+            gl.uniform_1_i32(uniform("tubFilling").as_ref(),i32::from(frame.pose.filling));
+            gl.uniform_1_f32(uniform("hallCurtain").as_ref(),frame.light.hall_curtain);
+            gl.uniform_1_f32(uniform("roomSash").as_ref(),frame.light.sash);
+            if chess.pieces.batches.iter().any(|b| b.1>0) {
+                gl.uniform_4_f32_slice(uniform("men[0]").as_ref(),&chess.pieces.data);
+            }
+            gl.uniform_1_i32_slice(uniform("chessTargets[0]").as_ref(),&chess.targets);
+            gl.uniform_4_f32_slice(uniform("chessMarks").as_ref(),&chess.marks);
+            gl.uniform_4_f32_slice(uniform("papers[0]").as_ref(),frame.pose.papers.as_flattened());
+            gl.uniform_4_f32_slice(uniform("floors[0]").as_ref(),frame.pose.floors.as_flattened());
+            gl.uniform_1_i32(uniform("bedStyle").as_ref(),frame.pose.bed_style as i32);
+            gl.uniform_4_f32_slice(uniform("landing[0]").as_ref(),frame.pose.landing.as_flattened());
+            gl.uniform_4_f32_slice(uniform("splashes[0]").as_ref(),frame.pose.ripples.as_flattened());
+            gl.uniform_4_f32_slice(uniform("guestRows[0]").as_ref(),frame.pose.guest_drape.as_flattened());
+            gl.uniform_4_f32_slice(uniform("smokeTrail[0]").as_ref(),frame.pose.mist.as_flattened());
+            gl.uniform_4_f32_slice(uniform("editBounds").as_ref(),&frame.pose.edit_bounds);
+            gl.uniform_1_i32(uniform("chessCheck").as_ref(),chess.check);
+            gl.uniform_2_f32(uniform("carried").as_ref(),frame.carried[0] as u8 as f32,frame.carried[1] as u8 as f32);
+            gl.uniform_1_f32(uniform("packFold").as_ref(),frame.pose.pack_fold);
+            gl.uniform_2_f32(uniform("overhead").as_ref(),frame.light.ceiling,frame.pose.rocker);
+            gl.uniform_2_f32_slice(uniform("soleLengths").as_ref(),&frame.light.sole_lengths);
+            gl.uniform_2_f32_slice(uniform("windowSlope").as_ref(),&frame.light.slope);
+            for (name,v) in [("lights",frame.light.sources),("joints",frame.pose.joints),("contact",frame.pose.contact),
+                             ("freeContact",frame.pose.free_contact),
+                             ("drawers",frame.pose.drawers),("seated",frame.pose.seated),
+                             ("lounge",frame.pose.lounge),("opponent",frame.pose.opponent),("home",frame.pose.home),
+                             ("throwMotion",frame.pose.throw_motion),
+                             ("dining",frame.pose.dining),
+                             ("water",frame.pose.water),
+                             ("liquid",frame.pose.liquid),("serving",frame.pose.service.1),
+                             ("smoking",frame.pose.smoking),("props",frame.pose.props),
+                             ("computer",frame.pose.computer),("roomStrip",frame.light.strip),("zones",frame.light.zones),
+                             ("buttons",frame.pose.buttons),
+                             ("footA",frame.light.feet[0]),("footB",frame.light.feet[1]),("resident",frame.light.resident)] {
+                gl.uniform_4_f32_slice(uniform(name).as_ref(),&v);
+            }
         }
         gl.uniform_3_f32_slice(uniform("eye").as_ref(),&frame.eye.to_array());
         gl.uniform_2_f32(uniform("activeScreen").as_ref(),screens[0].is_some() as u8 as f32,
@@ -594,7 +688,11 @@ impl Pipeline {
         gl.disable(glow::CULL_FACE);
         gl.disable(glow::BLEND);
         gl.bind_vertex_array(Some(mesh.vao));
-        let depth=self.shadows.prepare(gl,program,mesh,frame);
+        let depth=if let Some(cache)=shared { cache.atlas } else {
+            let atlas=self.shadows.prepare(gl,program,mesh,frame);
+            if let Some(cache)=stereo { *cache=StereoPass { prepared:true, atlas }; }
+            atlas
+        };
         gl.uniform_1_i32(uniform("actorPresent").as_ref(),i32::from(actor.is_some()));
         if let Some((_,view))=actor {
             gl.uniform_matrix_4_f32_slice(uniform("actorView").as_ref(),false,&view.to_cols_array());
@@ -613,6 +711,17 @@ impl Pipeline {
         }
         gl.clear(glow::DEPTH_BUFFER_BIT);
         mesh.draw_opaque(gl,frame.matrix,Some(frame.visible_wings),program,chess,frame.pose.variants);
+        #[cfg(windows)]
+        if let Some(phone)=frame.pose.companion_phone {
+            // Reuse only the phone index range. Never bind a personal screen to the prop.
+            let model=uniform("phoneModel");
+            let state=uniform("phoneState");
+            gl.uniform_matrix_4_f32_slice(model.as_ref(),false,&phone.to_cols_array());
+            gl.uniform_4_f32(state.as_ref(),1.,1.,0.,-1.);
+            gl.draw_elements(glow::TRIANGLES,mesh.opaque-mesh.phone_start,glow::UNSIGNED_INT,mesh.phone_start*4);
+            gl.uniform_matrix_4_f32_slice(model.as_ref(),false,&frame.pose.phone.to_cols_array());
+            gl.uniform_4_f32(state.as_ref(),frame.phone[0],frame.phone[1],frame.phone[2],screens[3].is_some() as u8 as f32);
+        }
         if !frame.avatar.is_empty() {
             gl.bind_vertex_array(Some(mesh.fallback.0));
             gl.bind_buffer(glow::ARRAY_BUFFER,Some(mesh.fallback.1));

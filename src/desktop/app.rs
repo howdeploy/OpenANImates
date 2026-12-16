@@ -8,6 +8,9 @@ pub use live::probe_openani;
 #[cfg(feature = "desktop")]
 #[path = "audio.rs"]
 mod audio;
+#[cfg(all(windows,feature="vr"))]
+#[path = "../vr/audio_route.rs"]
+mod vr_audio;
 #[path = "hammer.rs"]
 mod hammer;
 #[cfg(feature = "desktop")]
@@ -307,6 +310,8 @@ impl Resource {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum SettingsPage {
+    #[cfg(all(windows,feature="vr"))]
+    Vr,
     Scene, Engine, Avatar, ModelFiles, PackageFiles, Dialog, Harness, Voice, Dances,
 }
 
@@ -422,6 +427,8 @@ impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
             Self::Scene => "Окно и сцена",
+            #[cfg(all(windows,feature="vr"))]
+            Self::Vr => "VR",
             Self::Engine => "Опции движка",
             Self::Avatar => "Персонаж",
             Self::ModelFiles => "Выбор 3D-модели",
@@ -477,6 +484,16 @@ impl SettingsSearchEntry {
 }
 
 const SETTINGS_SEARCH: &[SettingsSearchEntry] = &[
+    #[cfg(all(windows,feature="vr"))]
+    SettingsSearchEntry {
+        title: "VR",
+        section: "VR",
+        keywords: "vr openxr quest audio sound звук шлем height turn vignette comfort рост высота поворот виньетка комфорт вр",
+        page: SettingsPage::Vr,
+        scene: None,
+        engine: None,
+        harness: None,
+    },
     SettingsSearchEntry {
         title: "Оформление",
         section: "Окно и сцена",
@@ -1262,6 +1279,8 @@ impl App {
             .filter(|p| !p.is_empty())
             .map(std::path::PathBuf::from);
         let mut p = crate::profile::Profile::layers(portable.as_deref(), path.as_deref(), avatar)?;
+        #[cfg(all(windows,feature="vr"))]
+        if std::env::var("OPENANIMATES_VR").as_deref()==Ok("1") {p.window_mode=WindowMode::Game;}
         p.apply(&mut self.state, &mut self.chat);
         self.state.hide_censor_bars = p.hide_censor_bars;
         if self.state.model.is_empty() { self.models.open(&self.chat, &self.state); }
@@ -1484,6 +1503,10 @@ impl App {
             let path=self.saved.selected_asset(&next).map(Path::to_owned);
             self.load_asset_if(ctx,path.as_deref(),false,live)?;
             self.state=next;
+            #[cfg(all(windows,feature="vr"))]
+            if self.window_mode==WindowMode::Game && matches!(op,crate::dsh::avatar::OwnerAction::Avatar(crate::Action::React(crate::Reaction::Irritated))){
+                self.game.vr_agent_anger();
+            }
             #[cfg(all(feature = "desktop", not(target_os = "android")))]
             if let Some(gesture) = requested_gesture {
                 self.live_pending_gesture = Some(gesture);
@@ -3203,6 +3226,8 @@ impl App {
         let active_tab = self.settings_page.tab();
         let tabs = [
             (Scene, Icon::Window, "Окно и сцена"),
+            #[cfg(all(windows,feature="vr"))]
+            (Vr, Icon::Sliders, "VR"),
             (Engine, Icon::Sliders, "Опции движка"),
             (Avatar, Icon::User, "Персонаж"),
             (Dialog, Icon::Comment, "Диалог"),
@@ -3364,6 +3389,8 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             match this.settings_page {
+                                #[cfg(all(windows,feature="vr"))]
+                                Vr => this.game.vr_options(ui),
                                 Scene => {
                                     match this.scene_tab {
                                         SceneSubtab::General => {
@@ -5288,6 +5315,8 @@ impl App {
         // only when the panel really sits inside a small window. In a fullscreen transparent
         // overlay the OS window *is* the screen, so the egui area moves instead (see `movable`
         // above) and this path stays off.
+        #[cfg(all(windows,feature="vr"))]
+        let move_os_window=move_os_window && !self.game.vr_settings_visible();
         if move_os_window {
             let header = Rect::from_min_size(
                 shown.response.rect.min,
@@ -5468,6 +5497,8 @@ impl App {
             let harness_fp = self.harness_fingerprint();
             match result {
                 Ok(text) => {
+                    #[cfg(all(windows,feature="vr"))]
+                    if self.window_mode==WindowMode::Game {self.game.vr_agent_reply(&text);}
                     eprintln!("[chat] reply received ({} chars)", text.chars().count());
                     self.harness_reply_status = Some((harness_fp, Ok(())));
                     self.chat_status.clear();
@@ -5605,6 +5636,8 @@ impl eframe::App for App {
         if cfg!(target_os = "android") { [0.035, 0.045, 0.055, 1.] } else { [0.; 4] }
     }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(all(feature="desktop",not(target_os="android")))]
+        { self.chat.room_observation=if self.window_mode==WindowMode::Game {self.game.room_observation()} else {None}; }
         if self.theme_preset == crate::profile::ThemePreset::System {
             let sys = ctx.system_theme();
             if sys != self.last_system_theme {
@@ -5645,6 +5678,8 @@ impl eframe::App for App {
         let hz = if minimized { 20 }
             else if focused || pressed || self.contact.is_some() || self.playback.is_some() { 60 }
             else { background_hz };
+        #[cfg(all(windows,feature="vr"))]
+        let hz=if self.game.vr_active() {120} else {hz};
         self.frame.begin_tick(Instant::now(), hz);
         #[cfg(all(feature="desktop",not(target_os="android")))]
         self.tick_live(ctx);
@@ -5830,6 +5865,8 @@ impl eframe::App for App {
                     let fallback;
                     let mut surface = None;
                     let dt = (ms as f32 * 0.001).min(0.06);
+                    #[cfg(all(windows,feature="vr"))]
+                    self.vr_begin_frame(ctx, _frame.gl(), dt, blocked);
                     self.room_touch_input(ctx,screen_rect,blocked || bridge_menu.is_some(),ms);
                     let clip = (self.state.activity() == Activity::Dance && !rising && self.playback.is_none())
                         .then_some((self.selected_clip,
@@ -5846,16 +5883,24 @@ impl eframe::App for App {
                         self.state.turn_to(crate::Pose::Front);
                     }
                     let free = ready && !blocked && self.state.turn_fraction()<0.001
-                        && self.state.back_recoil()<=0. && ctx.input(|i| i.focused);
+                        && self.state.back_recoil()<=0. && (ctx.input(|i| i.focused) || self.game.vr_active());
+                    #[cfg(windows)]
+                    let apartment_free=self.game.leisure_planner_free(free,dt);
+                    #[cfg(not(windows))]
+                    let apartment_free = free;
                     let can_lift = ready && matches!(&self.mesh, Some(Resource::Animated(r)) if r.can_carry());
                     let can_reach = can_lift && matches!(&self.mesh, Some(Resource::Animated(r)) if r.can_reach_prop());
                     #[cfg(not(target_os="android"))]
-                    self.game.plan_apartment(dt,free,can_lift,self.behavior.apartment_autonomy,
+                    self.game.plan_apartment(dt,apartment_free,can_lift,self.behavior.apartment_autonomy,
                         &self.state.harness,&self.state.model,&self.chat);
                     if let Some(Resource::Animated(r))=&self.mesh {
                         self.game.size_resident(r.room_dimensions());
                     }
                     let room_pose = self.game.advance_resident(dt,free,ready,can_lift,can_reach,self.state.turn_yaw());
+                    #[cfg(windows)]
+                    let room_pose=self.game.leisure_pose(room_pose,apartment_free,dt);
+                    #[cfg(all(windows,feature="vr"))]
+                    self.game.vr_simulated();
                     self.sync_bath_look(ctx);
                     #[cfg(target_os = "linux")]
                     let (outputs,window) = self.shoji.as_ref().filter(|_| self.game.needs_layout())
@@ -5881,6 +5926,8 @@ impl eframe::App for App {
                             } else {r};
                             r.speech = self.speech.pose(Instant::now());
                             r.room_pose = Some(room_pose);
+                            #[cfg(all(windows,feature="vr"))]
+                            self.game.vr_secondary_contacts(r,self.frame.secondary_contacts());
                             let contact=self.game.scene_contact();
                             r.interaction=self.game.interaction_pose(r,contact,dt,
                                 sample.is_none() && clip.is_none() && self.avatar_change.is_none() && !self.state.hammer
@@ -5892,10 +5939,14 @@ impl eframe::App for App {
                             camera = advance_view(&mut self.game);
                             let view = self.game.avatar_view(screen_rect, self.state.turn_yaw());
                             self.frame.room_budget(ready && !camera.animate && !self.nylon.active(), self.state.now());
-                            self.frame.gpu_allowed = camera.distant && self.avatar_change.is_none() && self.gpu.is_some();
+                            self.frame.gpu_allowed = camera.allow_skinning && self.avatar_change.is_none() && self.gpu.is_some();
                             let prepared=if let Some(outfit)=outfit {
                                 let saved=std::mem::replace(&mut self.state.outfit,outfit);
-                                let frame=self.frame.prepare(r,&self.state,clip,reach,sample.as_ref(),view,None).0;
+                                #[cfg(all(windows,feature="vr"))]
+                                let nylon=room_pose.vr_contact_enabled.then_some(&mut self.nylon);
+                                #[cfg(not(all(windows,feature="vr")))]
+                                let nylon=None;
+                                let frame=self.frame.prepare_nylon(r,&self.state,clip,reach,sample.as_ref(),view,None,nylon).0;
                                 self.state.outfit=saved;
                                 frame
                             } else {
@@ -5914,11 +5965,15 @@ impl eframe::App for App {
                             &fallback
                         }
                     };
+                    #[cfg(all(windows,feature="vr"))]
+                    self.game.vr_posed(model.gpu_skin.is_some());
                     self.game.follow_fabric(self.nylon.grip());
                     if let Some(at) = self.game.show(ui, camera, model, surface, self.state.turn_yaw(),
                         dt, self.avatar_change.as_mut()) {
                         self.open_menu(at);
                     }
+                    #[cfg(all(windows,feature="vr"))]
+                    self.game.apply_vr_gesture(&mut self.state);
                     self.handle_grab_events();
                     self.state.nylon_torn = self.nylon.damaged();
                     if self.nylon.ruptured {
@@ -6842,7 +6897,15 @@ impl eframe::App for App {
         #[cfg(feature = "desktop")]
         if in_room && self.menu.is_some() { self.game.paint_pointer(ctx); }
         self.settings_ui(ctx);
+        #[cfg(all(windows,feature="vr"))]
+        {
+            let game=self.window_mode==WindowMode::Game;
+            let signal=self.game.vr_talk().filter(|_|game && !self.settings);
+            self.speech.vr_input(game,signal,&mut self.chat);
+        }
         self.chat_ui(ctx, global_ptt, release_tap);
+        #[cfg(all(windows,feature="vr"))]
+        self.game.vr_mic(self.speech.vr_mic());
         #[cfg(all(feature = "desktop", target_os = "linux"))]
         self.state.inspect_screen(self.chat.inspecting_screen());
         #[cfg(all(feature = "desktop", any(target_os = "windows", target_os = "linux")))]
@@ -7088,7 +7151,7 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
             if let Err(e) = app.restore(&cc.egui_ctx, path) {
                 app.notice = e;
             }
-            if app.mesh.is_none() {
+            if app.mesh.is_none() && !(cfg!(all(windows,feature="vr")) && std::env::var("OPENANIMATES_VR").as_deref()==Ok("1")) {
                 app.settings = true;
                 app.settings_page = SettingsPage::Avatar;
             }

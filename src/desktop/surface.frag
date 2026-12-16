@@ -44,6 +44,8 @@ uniform sampler2D detailMap, cameraDepth;
 uniform vec3 shadowDirection, rimDepth, clipScale;
 uniform vec2 shadowHSV;
 uniform float metre, blush;
+uniform mat4 cheekFrame;
+uniform float cheekTint;
 uniform vec2 nylonOrigin, nylonScale;
 uniform vec3 frameCorner; // (rectWidth, rectHeight, cornerRadius) in logical points; z <= 0 disables clipping
 float frameMask(){
@@ -328,6 +330,13 @@ void main(){
     if(lighting.w>0.5)lit=albedo;
     if(surface.w>0.5)lit=mix(min(outlineColor,vec3(1.)),baseAlbedo*min(outlineColor,vec3(1.)),clamp(outlineMix,0.,1.)); // the outline is a line of the surface colour or darker, never a glow
     lit=max(lit*styleParams.x,vec3(0.));
+    if(cheekTint>0. && surface.w<0.5){
+        // Eye separation sets the scale independently of texture layouts.
+        vec3 p=(cheekFrame*vec4(cameraPosition,1.)).xyz;
+        vec2 q=(vec2(abs(p.x),p.y)-vec2(0.57,-0.39))/vec2(0.46,0.245);
+        float mask=exp(-1.65*dot(q,q))*smoothstep(-0.45,0.02,p.z);
+        lit=mix(lit,lit*vec3(1.,0.38,0.44)+vec3(0.14,0.008,0.012),mask*cheekTint);
+    }
     if(blush>0. && surface.w<0.5){
         // Unity samples these two textures bottom-up, imported glTF UVs are top-down.
         vec2 faceUV=vec2(uv.x,1.-uv.y);

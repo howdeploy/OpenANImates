@@ -121,6 +121,13 @@ impl Remote {
         if !self.on && self.light.max_element()<0.001 { self.light=Vec3::ZERO; }
     }
 
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn touch_button(&mut self,p:Vec3)->bool {
+        let Some(key)=Button::at(vec2(p.x,p.z)) else{return false;};
+        self.press(key);
+        true
+    }
+
     fn press(&mut self,key:Button) {
         match key {
             Button::Power=>self.on=!self.on,

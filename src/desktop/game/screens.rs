@@ -61,7 +61,7 @@ pub(super) struct Displays {
     request: Option<usize>,
     message: Option<(String,Instant)>,
     #[cfg(target_os="windows")]
-    exclusion: Option<platform::Exclusion>,
+    exclusion: Option<Arc<platform::Exclusion>>,
 }
 
 struct Feed {
@@ -95,7 +95,7 @@ impl Displays {
         self.feeds=[None,None];
         self.message=None;
         #[cfg(target_os="windows")]
-        { self.exclusion=None; }
+        if self.exclusion.as_ref().is_some_and(|g|Arc::strong_count(g)==1){ self.exclusion=None; }
     }
 
     pub fn tick_fans(&mut self, dt:f32) {
@@ -191,9 +191,14 @@ impl Displays {
             else {self.feeds[i].as_ref()?.latest.clone().map(Snapshot::from)})
     }
 
+    #[cfg(windows)]
+    pub(super) fn exclude_game(&mut self,frame:&eframe::Frame)->Result<Arc<platform::Exclusion>,String>{
+        if self.exclusion.is_none(){self.exclusion=Some(Arc::new(platform::Exclusion::set(frame)?));}
+        Ok(self.exclusion.as_ref().unwrap().clone())
+    }
     fn start(&mut self, index: usize, _frame: &eframe::Frame) -> Result<(),String> {
         #[cfg(target_os="windows")]
-        if self.exclusion.is_none() { self.exclusion = Some(platform::Exclusion::set(_frame)?); }
+        self.exclude_game(_frame)?;
         let (tx,rx) = mpsc::sync_channel(1);
         let area = Area::default();
         let source = platform::Source::open(index,tx,area.clone())?;
@@ -248,7 +253,7 @@ impl Displays {
         }
         self.os.update(rate);
         #[cfg(target_os="windows")]
-        if self.feeds.iter().all(Option::is_none) { self.exclusion = None; }
+        if self.feeds.iter().all(Option::is_none) && self.exclusion.as_ref().is_some_and(|g|Arc::strong_count(g)==1) { self.exclusion = None; }
         let overlay = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle,egui::Id::new("local display")));
         if self.feeds.iter().any(Option::is_some) {
             // A short status stripe is also the feedback signature in a portal image.

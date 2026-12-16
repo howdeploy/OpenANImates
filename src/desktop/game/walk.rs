@@ -5,7 +5,7 @@ use std::f32::consts::PI;
 
 // Clear floor positions, in metres. Only search on departure, never per frame.
 const GATE: Vec3 = vec3(super::BED.x+1.16,0.,super::BED.z-1.64);
-const FOOT: Vec3 = vec3(super::COMPANION_HIPS.x,0.,super::BED.z-1.616);
+pub(super) const FOOT: Vec3 = vec3(super::COMPANION_HIPS.x,0.,super::BED.z-1.616);
 const LOAD_TIME:f32=0.31;
 const SPOTS: [Vec3;11] = [
     vec3(1.142,0.,-1.34), vec3(0.61,0.,-0.18), vec3(1.36,0.,1.24),
@@ -65,6 +65,38 @@ pub(super) fn rug(p: Vec3) -> f32 {
 }
 
 impl Resident {
+    fn step_to(&mut self,next:Vec3,step:f32,dt:f32,audio:Option<&super::audio::Audio>){
+        let from=self.position;
+        self.position=next;
+        if step>0. {
+            let local=Quat::from_rotation_y(-self.yaw)*(next-from).normalize_or_zero();
+            self.travel=self.travel.lerp(local,1.-(-dt*17.).exp()).try_normalize().unwrap_or(Vec3::Z);
+        }
+        let phase=self.phase+step/self.stride;
+        if (self.phase*2.).floor() != (phase*2.).floor() {
+            let side = if phase.fract()<0.5 { 1. } else { -1. };
+            let facing=Quat::from_rotation_y(self.yaw);
+            // Store the strike in room space. Each rig adds its own stance width.
+            let over=(phase*2.).fract()*0.5;
+            let at=next+facing*self.travel*(self.stride*(RoomMotion::HEEL-over));
+            self.plant=Some((at,self.yaw));
+            let sole=at+facing*vec3(side*0.09,0.015,0.);
+            if let Some(a) = audio { a.play(if rug(sole)>0.5 { "RugStep" } else { "Footstep" },sole); }
+        }
+        self.phase=phase.fract();
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn guided_step(&mut self,next:Vec3,dt:f32,audio:Option<&super::audio::Audio>)->RoomMotion{
+        let step=self.position.distance(next);
+        self.stop_walking();
+        self.settled=0.;
+        let target=(step/dt.max(0.001)).min(1.);
+        self.weight+=(target-self.weight)*(1.-(-dt*12.).exp());
+        self.step_to(next,step,dt,audio);
+        self.pose()
+    }
+
     // Cancel the route, but let the gait and idle weights run down in the
     // normal animation step. This also applies to a touch mid-stride.
     pub fn stop_walking(&mut self) {
@@ -108,6 +140,9 @@ impl Resident {
     }
 
     pub fn walking(&self) -> bool { self.goal.is_some() || self.retry.is_some() }
+    #[cfg(windows)]
+    pub(super) fn vr_visit_target(&self,eye:Vec3)->bool { self.focus==Some(eye) }
+
     pub fn focused(&self) -> bool { self.focus.is_some() }
 
     // Sample by arc length. Small pieces of a bend must not cost a frame each.
@@ -195,7 +230,7 @@ impl Resident {
             let (height,extent)=match slot.kind {
                 Action::AtFeet|Action::Lie=>(0.748,vec3(0.32,0.22,0.87)),
                 Action::InviteBath=>(0.579,vec3(0.29,0.422,0.716)),
-                Action::OnShoulder=>(0.849,vec3(0.34,0.546,0.34)),
+                Action::Beside|Action::OnShoulder=>(0.849,vec3(0.34,0.546,0.34)),
                 _=>(y,half),
             };
             let t=smooth(slot.progress);
@@ -431,6 +466,15 @@ impl Room {
         }
         let free = free && !self.decor.visible && self.wheel!=Some(Object::Resident);
         self.chess.suspended=!(free && can_lift);
+        #[cfg(all(windows,feature="vr"))]
+        if let Some(pose)=self.vr_balance_step(dt,free){
+            self.follow_gaze(dt,pose);
+            return pose;
+        }
+        #[cfg(all(windows,feature="vr"))]
+        let free=free && !self.vr_pauses_autonomy() && !self.vr_visit_holds() && !self.vr_thanking();
+        #[cfg(windows)]
+        let free=free && !self.room_wall_holds() && !self.room_texting();
         let mut pose = if self.interactions.settled() {self.resident.pose()} else {self.step_resident(dt,free)};
         self.advance_scene(if free {dt} else {0.},ready);
         self.serve(if free {dt} else {0.},&mut pose);
@@ -639,23 +683,7 @@ impl Room {
                 }
             }
             if clear {
-                r.position=next;
-                if step>0. {
-                    let local=Quat::from_rotation_y(-r.yaw)*(next-from).normalize_or_zero();
-                    r.travel=r.travel.lerp(local,1.-(-dt*17.).exp()).try_normalize().unwrap_or(Vec3::Z);
-                }
-                let phase=r.phase+step/r.stride;
-                if (r.phase*2.).floor() != (phase*2.).floor() {
-                    let side = if phase.fract()<0.5 { 1. } else { -1. };
-                    let facing=Quat::from_rotation_y(r.yaw);
-                    // Store the strike in room space. Each rig adds its own stance width.
-                    let over=(phase*2.).fract()*0.5;
-                    let at=next+facing*r.travel*(r.stride*(RoomMotion::HEEL-over));
-                    r.plant=Some((at,r.yaw));
-                    let sole=at+facing*vec3(side*0.09,0.015,0.);
-                    if let Some(a) = &self.audio { a.play(if rug(sole)>0.5 { "RugStep" } else { "Footstep" },sole); }
-                }
-                r.phase=phase.fract();
+                r.step_to(next,step,dt,self.audio.as_ref());
             }
             if !clear {
                 // Keep the requested stop when a player cuts across a route.
@@ -684,6 +712,8 @@ impl Room {
     fn follow_gaze(&mut self,dt:f32,pose:RoomMotion) {
         let r=&self.resident;
         let head=r.dimensions[1]+r.dimensions[0]+(r.bag_height()-r.dimensions[0])*r.bag_drop();
+        #[cfg(all(windows,feature="vr"))]
+        let head=head-0.634*0.68*r.dimensions[0]*self.vr_visit_weight();
         let to_local=|point:Vec3|Quat::from_rotation_y(-r.yaw)*(point-r.centre());
         let mut aim=if r.goal.is_some() {
                 let (point,remaining,_)=r.ahead(0.96);
@@ -700,7 +730,7 @@ impl Room {
             else if self.drink.service.is_some() {to_local(self.cup())}
             else if let Some((at,_,_))=self.chess.hand_target() {to_local(at)}
             else if self.interactions.running() {to_local(self.eye)}
-            else {to_local(r.focus.unwrap_or(self.eye))};
+            else {to_local(r.focus.or_else(||self.senses.gaze()).unwrap_or(self.eye))};
         // A floor marker indicates direction, not a request to stare at the shoes.
         let distance=aim.x.hypot(aim.z).max(0.25);
         if aim.y<0.08 && (r.goal.is_some() || r.focus.is_some()) {aim.y=head-0.11*distance;}

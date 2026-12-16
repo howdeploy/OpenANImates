@@ -16,6 +16,24 @@ pub(super) struct Face {
 
 #[derive(Default)]
 pub struct Model {
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_bones: super::rig::wrist_ik::Frames,
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_grip_points:[Option<Vec3>;3],
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_palms:[Option<Vec3>;2],
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_tail:Vec<[Vec3;2]>,
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_skin: Vec<Vec3>,
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_eyes:Option<[Vec3;2]>,
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_eye_targets:Option<[Vec3;2]>,
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_soft_centers:[Option<Vec3>;4],
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) vr_field:super::rig::wrist_ik::Field,
     pub(super) gpu_skin: Option<std::sync::Arc<super::rig::gpu_skin::Pose>>,
     pub(super) blush: f32,
     /// The dye on her hair as a multiplier of its own colour; none for the colour it was drawn in.

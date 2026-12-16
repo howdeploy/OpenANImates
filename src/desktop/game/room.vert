@@ -22,11 +22,12 @@ uniform float hallCurtain;
 uniform vec4 water; // level, duck visibility, player soaking, companion bathing
 uniform bool tubFilling;
 uniform mat4 bathToys[2];
-uniform vec4 splashes[2];
+uniform vec4 splashes[6];
 uniform bool southStage;
 uniform float roomTime, packFold;
 uniform mat4 remoteModel;
 uniform mat4 phoneModel;
+uniform vec4 loosePose[242]; // quaternion + translation per rigid prop
 uniform vec4 phoneState;
 uniform mat4 lampArm, deskLamp;
 uniform vec4 computer, buttons;
@@ -202,7 +203,7 @@ vec3 tubWave(vec2 p,bool pouring){
         float fade=.0054/(1.+12.*r*r);
         wave+=fade*vec3(sin(phase),68.*cos(phase)*v/max(r,.003));
     }
-    for(int i=0;i<2;++i){
+    for(int i=0;i<6;++i){
         vec4 hit=splashes[i];
         if(hit.w<=0.) continue;
         vec2 v=p-hit.xy;
@@ -237,7 +238,13 @@ void main(){
     N=normal;
     uv=uv0;
     tint=pigment;
-    if(part==1 || part==2){
+    if(part>=95 && part<216){
+        assembly=part<99?87:(part<106?86:int(fract(bindingIds.y)*256.+0.5));
+        int slot=2*(part-95);
+        vec4 q=loosePose[slot];
+        p=point+2.*cross(q.xyz,cross(q.xyz,point)+q.w*point)+loosePose[slot+1].xyz;
+        N=normal+2.*cross(q.xyz,cross(q.xyz,normal)+q.w*normal);
+    }else if(part==1 || part==2){
         p.z+=joints.x;
         if(part==2) p.y-=joints.w;
     }else if(part==3){
@@ -605,6 +612,14 @@ void main(){
             vec2 d=(p.xz-centre)*width/vec2(.340,.854);
             if(part==79){
                 d+=.007*level*vec2(sin(t*.69+13.*d.y),cos(t*.81-11.*d.x));
+                // Part the foam near recent wakes, then let the patches close.
+                for(int i=0;i<6;++i){
+                    vec4 hit=splashes[i];
+                    if(hit.w<=0. || hit.z>.85) continue;
+                    vec2 offset=centre+d-hit.xy;
+                    float pull=hit.w*(1.-smoothstep(.0,.85,hit.z))*exp(-42.*dot(offset,offset));
+                    d+=.45*pull*offset*(1.-smoothstep(.68,.99,length(d/width)));
+                }
             }
             p.xz=centre+d;
             vec3 wave=tubWave(p.xz,pouring);

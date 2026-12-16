@@ -81,6 +81,16 @@ impl Decor {
         if self.visible {&self.draft} else {&self.saved}
     }
 
+    #[cfg(all(windows,feature="vr"))]
+    pub fn restore_world(&self,pose:&mut super::interior::Pose) {
+        let saved=Self{saved:self.saved,..Default::default()};
+        pose.edit_bounds=[0.;4];
+        pose.papers=saved.papers();
+        pose.floors=saved.floors();
+        pose.variants=super::furniture::choices(&self.saved);
+        pose.bed_style=self.saved.bedroom_furniture[0];
+    }
+
     pub fn papers(&self)->[[f32;4];4] {
         let d=self.current();
         std::array::from_fn(|i| {

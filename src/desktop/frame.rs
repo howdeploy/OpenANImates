@@ -166,6 +166,10 @@ impl FrameCache {
             self.prev = None;
         }
     }
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn secondary_contacts(&mut self)->&mut super::skirt::hand_field::Field {
+        &mut self.skirt.hand_field
+    }
     pub fn reset_physics(&mut self) {
         self.skirt.reset();
         self.stir.reset();
@@ -264,6 +268,8 @@ impl FrameCache {
         cursor: Option<Pos2>,
         nylon: Option<&mut super::nylon::Simulator>,
     ) -> (&Prepared, Option<Option<Target>>, [Duration; 4]) {
+        #[cfg(all(windows,feature="vr"))]
+        if !rig.room_pose.is_some_and(|p|p.vr_contact_enabled) {self.skirt.hand_field.clear();}
         let start = Instant::now();
         #[cfg(feature="desktop")]
         let staged=rig.interaction.is_some();

@@ -384,6 +384,8 @@ impl Room {
     }
 
     pub(in crate::ui) fn scene_contact(&self)->Option<(Target,Vec3)> {
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() {return self.vr.contact;}
         let h=self.hand.as_ref().filter(|h|h.held && h.reached)?;
         Some((h.target,h.fabric.unwrap_or(h.hit+h.delta)))
     }

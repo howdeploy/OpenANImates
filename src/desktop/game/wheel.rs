@@ -57,7 +57,7 @@ impl Action {
             Scene(cmd) => return room.interactions.menu_glyph(cmd),
             Sit if obj == Object::Sofa => Icon::Sofa,
             Sit if matches!(obj,Object::Toilet|Object::DiningChair(_)) => Icon::Sitting,
-            Sit => Icon::Armchair,
+            Sit | Beside => Icon::Armchair,
             Rest | SitRim => Icon::Sitting,
             Stand => Icon::GetUp,
             Lie if obj == Object::Sofa => Icon::SharedSofa,
@@ -163,7 +163,7 @@ fn caption(p: &egui::Painter, at: Pos2, align: egui::Align, text: &str, size: f3
     p.galley_with_override_text_color(pos, label, ink);
 }
 
-fn sector(p: &egui::Painter, origin: Pos2, angle: f32, span: f32,
+pub(super) fn sector(p: &egui::Painter, origin: Pos2, angle: f32, span: f32,
           radius: [f32;2], colors:[Color;2]) {
     let mut mesh = egui::Mesh::default();
     let steps = (span*28.).ceil() as u32;
@@ -230,6 +230,8 @@ pub(super) struct Selection {
 }
 
 impl Selection {
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn clear_vr_hover(&mut self,now:f64){self.select(None,now);}
     fn select(&mut self, next: Option<usize>, now: f64) {
         if next==self.index { return; }
         self.changed = now;
@@ -294,12 +296,42 @@ impl Selection {
 }
 
 impl Room {
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_wheel(&mut self,stick:Vec2,now:f64,confirm:bool,cancel:bool) {
+        let Some(obj)=self.wheel else{return;};
+        let actions=self.actions(obj);
+        let count=actions.len();
+        if count>0 && stick.length()>0.45 {
+            let a=stick.x.atan2(stick.y);
+            let step=pitch(count);
+            let index=(a/step+count as f32*0.5).floor() as isize;
+            self.selection.select((0..count as isize).contains(&index).then_some(index as usize),now);
+        }
+        if cancel || count==0 {
+            self.wheel=None;
+        }else if confirm {
+            if let Some(&choice)=self.selection.index.and_then(|i|actions.get(i)) {
+                self.wheel=None;
+                self.sound("WheelChoose",self.eye);
+                self.choose(choice);
+                self.selection=Selection{opened:now,changed:now,..Default::default()};
+            }
+        }
+        if self.wheel.is_none(){self.interactions.reset_menu();}
+    }
+
     pub(super) fn open_wheel(&mut self, now: f64) {
         self.interactions.reset_menu();
         let Some(obj) = self.target() else { return };
         let actions = self.actions(obj);
         let count = actions.len();
         if count == 0 { return; }
+        if self.vr_active() {
+            self.wheel=Some(obj);
+            self.selection=Selection{opened:now,changed:now,index:(count==1).then_some(0),..Default::default()};
+            self.sound("WheelOpen",self.eye);
+            return;
+        }
         if obj==Object::Bath && !self.interactions.reserved() {
             let quick=self.water.held.map(Action::TossDuck).or_else(||self.aimed_duck().map(Action::TakeDuck));
             if let Some(choice)=actions.iter().find(|c|Some(c.action)==quick) {
@@ -503,13 +535,12 @@ impl Room {
         let open = if motion && style.open_ms>0 {
             theme::ease((now-self.selection.opened) as f32*1000./f32::from(style.open_ms))
         } else { 1. };
-        let fit = (rect.height()/464.).min(rect.width()/696.);
-        let scale = ((rect.height()/540.).min(rect.width()/720.).clamp(0.52,1.18)*style.scale)
-            .min(fit).max(0.1)*(0.94+0.06*open);
+        let vr=self.vr_active();
+        // Keep the interactive ring aligned from the first stereo frame.
+        let super::radial::Ring{inner,outer,scale}=
+            super::radial::Ring::actions(rect.size(),style.scale,if vr {1.} else {open});
         let c = rect.center();
-        let inner = 98.*scale;
-        let outer = 166.*scale;
-        let event = ui.input(|input| self.selection.input(input,&actions,outer));
+        let event = if vr {None} else {ui.input(|input| self.selection.input(input,&actions,outer))};
         if let Some(result) = event {
             self.wheel = None;
             if let Some(action) = result {
@@ -531,7 +562,7 @@ impl Room {
         let span = step - gutter(step);
         let mid = (outer + inner) * 0.5;
         let label_radius = outer + 32. * scale;
-        p.rect_filled(rect, 0., faded(Color::from_black_alpha(88)));
+        if !vr {p.rect_filled(rect, 0., faded(Color::from_black_alpha(88)));}
         sector(p, c, 0., TAU, [outer, outer + 132. * scale],
             [faded(Color::from_black_alpha(160)), Color::TRANSPARENT]);
         p.circle_filled(c, outer + 4. * scale, faded(Color::from_rgba_unmultiplied(10, 13, 19, 248)));
@@ -569,6 +600,8 @@ impl Room {
                 faded(if hot { accent } else { WHITE }), true);
         }
 
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr.hand_menu_open(){return;}
         let center = |y: f32, text: &str, size: f32, width: f32, ink: Color| {
             caption(p, c + vec2(0., y * scale), egui::Align::Center, text,
                 size * scale, width * scale, faded(ink), false);
@@ -577,12 +610,14 @@ impl Room {
         if let Some(i) = selected {
             center(-45., &title, 14., 138., DIM);
             center(0., actions[i].label(self), 21., 168., WHITE);
-            center(45., if russian() { "ЛКМ  /  Enter" } else { "Click  /  Enter" }, 14., 142., DIM);
+            center(45., if vr {"RT"} else if russian() { "ЛКМ  /  Enter" } else { "Click  /  Enter" }, 14., 142., DIM);
         } else {
             center(-16., &title, 21., 160., WHITE);
             center(26., if russian() { "Выбери действие" } else { "Choose action" }, 15., 154., DIM);
         }
-        if count <= 8 {
+        if vr {
+            center(132., "B", 14., 48., DIM);
+        } else if count <= 8 {
             center(132., if russian() { "Esc  Отмена" } else { "Esc  Cancel" }, 13., 112., DIM);
         } else {
             center(132., "Esc", 14., 48., DIM);

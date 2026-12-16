@@ -235,6 +235,13 @@ pub struct Track<T> {
     #[serde(default)]
     pub step: bool,
 }
+impl Track<[f32;4]> {
+    fn rotation(&self,time:f32)->Quat {
+        Quat::from_array(self.sample(time,|a,b,w|
+            Quat::from_array(a).normalize().slerp(Quat::from_array(b).normalize(),w).to_array()
+        )).normalize()
+    }
+}
 impl<T: Copy> Track<T> {
     fn check(&self, duration: f32, valid: impl Fn(T) -> bool) -> Result<(), String> {
         if self.times.is_empty()
@@ -426,10 +433,16 @@ impl Motion {
         }
         Ok(())
     }
+    #[cfg(all(windows,feature="desktop"))]
+    pub(super) fn hip_offset(&self,time:f32)->Vec3{
+        self.hips.as_ref().map_or(Vec3::ZERO,|t|Vec3::from(t.sample(time,|a,b,w|Vec3::from(a).lerp(b.into(),w).to_array())))
+    }
+    #[cfg(all(windows,feature="desktop"))]
+    pub(super) fn bone_rotations(&self,time:f32)->impl Iterator<Item=(&str,Quat)> {
+        self.rotations.iter().map(move |(name,track)|(name.as_str(),track.rotation(time)))
+    }
     pub fn sample(&self, time: f32) -> Sample {
-        let rotation=|t:&Track<[f32;4]>|Quat::from_array(t.sample(time,|a,b,w|
-            Quat::from_array(a).normalize().slerp(Quat::from_array(b).normalize(),w).to_array()
-        )).normalize();
+        let rotation=|t:&Track<[f32;4]>|t.rotation(time);
         let position=|t:&Track<[f32;3]>|Vec3::from(t.sample(time,|a,b,w|
             Vec3::from(a).lerp(b.into(),w).to_array()));
         let root_turn=if self.root_motion==RootMotion::Locked {Quat::IDENTITY}

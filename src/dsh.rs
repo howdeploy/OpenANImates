@@ -154,7 +154,10 @@ impl Settings {
     pub fn selection(&self) -> Result<Launch, String> {
         let exe =
             std::env::current_exe().map_err(|_| "Не удалось определить папку OpenANImates")?;
-        self.resolve_at(exe.parent().ok_or("Нет папки программы")?)
+        let launch = self.resolve_at(exe.parent().ok_or("Нет папки программы")?)?;
+        #[cfg(windows)]
+        let launch = windows::resolve(launch)?;
+        Ok(launch)
     }
     fn resolve_at(&self, dir: &Path) -> Result<Launch, String> {
         if !self.stock() {
@@ -222,6 +225,34 @@ pub struct Launch {
     pub program: PathBuf,
     pub entrypoint: Option<PathBuf>,
 }
+#[cfg(windows)]
+mod windows;
+
+#[cfg(not(target_os = "android"))]
+impl Launch {
+    fn command(&self) -> tokio::process::Command {
+        let mut cmd = sdk_command(&self.program, self.entrypoint.as_deref());
+        if let Some(script) = &self.entrypoint {
+            cmd.arg(script);
+        }
+        cmd
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn sdk_command(program: &Path, _entry: Option<&Path>) -> tokio::process::Command {
+    #[allow(unused_mut)]
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+        if program.ends_with("DeepSeek Harness.exe") && _entry.is_some_and(|p| p.ends_with("app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js")) {
+            cmd.env("ELECTRON_RUN_AS_NODE", "1").arg("--expose-internals");
+        }
+    }
+    cmd
+}
+
 pub fn session_root(profile: &Path) -> PathBuf {
     let mut sidecar = profile.as_os_str().to_owned();
     sidecar.push(".dsh");

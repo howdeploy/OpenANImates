@@ -69,7 +69,7 @@ pub(super) struct Phone {
     pub focus:f32,
     pub turn:f32,
     armed:bool,
-    spot:usize,
+    pub(super) spot:usize,
 }
 
 impl Phone {

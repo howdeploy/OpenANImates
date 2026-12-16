@@ -15,7 +15,7 @@ const STARTUP:Duration=Duration::from_secs(60);
 #[derive(Default)]
 pub(super) struct Pointer {
     hover:Option<(u32,u32)>,
-    down:bool,
+    pub(super) down:bool,
     pulse:Option<(Pos2,f64)>,
     back:Option<Instant>,
 }
@@ -56,12 +56,16 @@ fn at_pixel(screen:Rect,matrix:Mat4,point:Pos2)->Option<(u32,u32)> {
     let inv=matrix.inverse();
     let start=inv.project_point3(ndc-Vec3::Z);
     let dir=inv.project_point3(ndc)-start;
-    if dir.x<0.00001 { return None; }
+    screen_pixel(start,dir).map(|(_,pixel)|pixel)
+}
+
+pub(super) fn screen_pixel(start:Vec3,dir:Vec3)->Option<(Vec3,(u32,u32))> {
+    if dir.x<0.00001 || start.x>=3.729 { return None; }
     let hit=start+dir*((3.729-start.x)/dir.x);
     let u=(hit.z-6.33)/2.24;
     let v=(2.145-hit.y)/1.26;
     if !(0.0..1.).contains(&u) || !(0.0..1.).contains(&v) { return None; }
-    Some(((u*WIDTH as f32) as u32,(v*HEIGHT as f32) as u32))
+    Some((hit,((u*WIDTH as f32) as u32,(v*HEIGHT as f32) as u32)))
 }
 
 impl super::Tv {
@@ -75,7 +79,7 @@ impl super::Tv {
         self.key("Backspace");
     }
 
-    fn mouse(&self,kind:&str,scroll:Vec2) {
+    pub(super) fn mouse(&self,kind:&str,scroll:Vec2) {
         // Release outside the page on cancellation. Releasing at the last
         // in-bounds point would activate a button after dragging away.
         let (x,y)=self.pointer.hover.map_or((-1,-1),|(x,y)|(x as i32,y as i32));
@@ -83,7 +87,7 @@ impl super::Tv {
             "dx":-scroll.x.clamp(-480.,480.),"dy":-scroll.y.clamp(-480.,480.),"down":self.pointer.down})));
     }
 
-    fn hover(&mut self,at:Option<(u32,u32)>) {
+    pub(super) fn hover(&mut self,at:Option<(u32,u32)>) {
         if self.pointer.hover!=at {
             self.pointer.hover=at;
             self.mouse("mouseMoved",Vec2::ZERO);
@@ -271,7 +275,22 @@ pub(super) fn play(mut gain:u8,rx:Receiver<Command>,state:&Shared)->Result<(),St
     let start=Instant::now();
     std::thread::scope(|scope| {
         let reader=scope.spawn(move ||frames(output,state));
+        #[cfg(all(windows,feature="vr"))]
+        let mut generation=0;
+        let mut applied=None;
         let result=loop {
+            let pan=state.lock().unwrap().pan;
+            if applied!=pan {
+                let msg=json!({"op":"pan","value":pan});
+                if writeln!(input,"{msg}").is_err(){break Err(None);}
+                applied=pan;
+            }
+            #[cfg(all(windows,feature="vr"))]
+            if generation!=crate::ui::vr_audio::generation(){
+                generation=crate::ui::vr_audio::generation();
+                let msg=json!({"op":"sink","name":crate::ui::vr_audio::name()});
+                if writeln!(input,"{msg}").is_err(){break Err(None);}
+            }
             if reader.is_finished() || child.try_wait().ok().flatten().is_some() { break Err(None); }
             if start.elapsed()>Duration::from_secs(15) {
                 let s=state.lock().unwrap();

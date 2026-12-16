@@ -8,7 +8,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{GetWindowDisplayAffinity,SetWindowDisplayAffinity,WDA_EXCLUDEFROMCAPTURE},
 };
 
-pub(super) struct Exclusion { handle: isize, old: u32 }
+pub(in crate::ui::game) struct Exclusion { handle: isize, old: u32 }
 impl Exclusion {
     pub fn set(frame: &eframe::Frame) -> Result<Self,String> {
         let RawWindowHandle::Win32(window) = frame.window_handle().map_err(|e| e.to_string())?.as_raw()

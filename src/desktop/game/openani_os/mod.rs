@@ -38,6 +38,10 @@ fn other()->Rect {box_at(917.,679.,176.,38.)}
 fn exit()->Rect {box_at(1100.,679.,172.,38.)}
 
 impl Desktop {
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_terminal_error(&self)->Option<&str>{self.error.as_deref()}
+    #[cfg(all(test,windows,feature="vr"))]
+    pub(super) fn test_phone_screen(&mut self){self.owner=Some(Display::Phone);}
     pub fn on(&self,i:Display)->bool { self.owner==Some(i) }
 
     pub fn picture(&self,i:Display)->Option<Snapshot> {

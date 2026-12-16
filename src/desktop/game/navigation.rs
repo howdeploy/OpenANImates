@@ -75,6 +75,14 @@ impl Floor {
 
     pub fn player_radius(&mut self,metres:f32) {self.people[0].1=metres.clamp(0.30,0.60);}
 
+    #[cfg(windows)]
+    pub fn clear_guided(&self,from:Vec3,to:Vec3,slide:[f32;2])->bool{
+        self.clear(from,to) && slide.into_iter().enumerate().all(|(i,s)|{
+            let (_,c,h)=super::home::door(i,s);
+            outside_box(from.xz()-c.xz(),to.xz()-c.xz(),h.xz()+Vec2::splat(0.30))
+        })
+    }
+
     pub fn clear(&self, from: Vec3, to: Vec3) -> bool {
         let (from,to)=(from.xz(),to.xz());
         if !super::home::inside(to.x,to.y) { return false; }

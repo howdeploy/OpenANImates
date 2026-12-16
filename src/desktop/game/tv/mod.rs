@@ -1,4 +1,8 @@
-//! TV sources draw directly on the screen. No desktop capture, OS input or DSH media access.
+//! TV sources draw directly on the screen. Only direct VR pointing can send mouse events to a live source.
+#[cfg(windows)]
+mod cast;
+#[cfg(all(windows,feature="vr"))]
+mod screen_input;
 mod mpv;
 mod lampa;
 mod lampac;
@@ -24,7 +28,11 @@ enum Command { Pause(bool), Seek(i32), Volume(u8), Remote(serde_json::Value) }
 
 #[derive(Default)]
 struct State {
+    #[cfg(all(windows,feature="vr"))]
+    capture_size: Option<(usize,usize)>,
     picture:Option<Picture>,
+    // Latest pose only. Never queue head samples behind decoder or network work.
+    pan:Option<i8>,
     cursor:egui::CursorIcon,
     hidden:bool,
     loaded:bool,
@@ -38,15 +46,22 @@ struct State {
 type Shared=Arc<Mutex<State>>;
 
 struct Session {
+    #[cfg(all(windows,feature="vr"))]
+    cast_mouse:Option<cast::Mouse>,
+    #[cfg(all(windows,feature="vr"))]
+    application_audio:Option<crate::ui::vr_audio::ApplicationAudio>,
     tx:Sender<Command>,
     state:Shared,
     gain:u8,
     lampa:bool,
     painting:bool,
+    live:bool,
 }
 
 pub(super) struct Tv {
     pub visible:bool,
+    #[cfg(windows)]
+    cast:cast::Picker,
     picker:Option<Receiver<Option<PathBuf>>>,
     session:Option<Session>,
     url:String,
@@ -58,9 +73,30 @@ pub(super) struct Tv {
 
 impl Default for Tv {
     fn default()->Self {
-        Self{visible:false,picker:None,session:None,url:String::new(),title:String::new(),
+        Self{visible:false,
+             #[cfg(windows)] cast:Default::default(),picker:None,session:None,url:String::new(),title:String::new(),
              volume:58,status:None,pointer:Default::default()}
     }
+}
+
+// A broad stereo source keeps the opposite ear audible even at a 90° turn.
+// Distance and door occlusion are shared with the desktop mix.
+fn spatial(delta: Vec3, forward: Vec3, right: Option<Vec3>) -> (Option<i8>, f32) {
+    let Some(right) = right else { return (None, 1.); };
+    let dir = delta.normalize_or_zero();
+    let pan = (dir.dot(right).clamp(-1.,1.) * 78.).round() as i8;
+    (Some(pan), 1. + 0.26 * dir.dot(forward).clamp(-1.,0.))
+}
+
+#[test]
+fn tv_tracks_head_turns_and_returns_to_desktop_stereo() {
+    let space = |d| spatial(d, Vec3::NEG_Z, Some(Vec3::X));
+    assert_eq!(space(Vec3::NEG_Z), (Some(0),1.));
+    assert_eq!(space(Vec3::X), (Some(78),1.));
+    assert_eq!(space(Vec3::NEG_X), (Some(-78),1.));
+    assert!(space(Vec3::Z).1<1.);
+    assert_eq!(space(Vec3::ZERO), (Some(0),1.));
+    assert_eq!(spatial(Vec3::Z,Vec3::NEG_Z,None), (None,1.));
 }
 
 fn stamp(time:f64)->String {
@@ -84,6 +120,7 @@ impl Tv {
         self.pointer=Default::default();
         self.session=None;
         self.picker=None;
+        #[cfg(windows)] {self.cast=Default::default();}
         self.visible=false;
         self.url.clear();
         self.title.clear();
@@ -111,7 +148,9 @@ impl Tv {
         }) {
             Ok(_)=>{
                 self.pointer=Default::default();
-                self.session=Some(Session{tx,state,gain,lampa,painting:true});
+                self.session=Some(Session{tx,state,gain,lampa,painting:true,live:false,
+                    #[cfg(all(windows,feature="vr"))] cast_mouse:None,
+                    #[cfg(all(windows,feature="vr"))] application_audio:None});
                 self.title=title;
                 self.status=None;
             }
@@ -144,7 +183,7 @@ impl Tv {
         self.url.clear();
     }
 
-    pub fn tick(&mut self,eye:Vec3,forward:Vec3,door_open:bool,bath_open:bool)->Option<String> {
+    pub fn tick(&mut self,eye:Vec3,forward:Vec3,door_open:bool,bath_open:bool,right:Option<Vec3>)->Option<String> {
         if let Some(picker)=&self.picker {
             match picker.try_recv() {
                 Ok(Some(file))=>{ self.picker=None; self.local(file); }
@@ -167,12 +206,14 @@ impl Tv {
         }
         let distance=delta.length();
         let barrier=if eye.z<3. && !door_open {0.15} else if eye.x>4. {0.55} else {1.};
-        let gain=(self.volume as f32*barrier*(3.25/distance.max(3.25))).round() as u8;
-        if session.gain!=gain {
+        let (pan,rear)=spatial(delta,forward,right);
+        let gain=(self.volume as f32*barrier*rear*(3.25/distance.max(3.25))).round() as u8;
+        if !session.live && session.gain!=gain {
             let _=session.tx.send(Command::Volume(gain));
             session.gain=gain;
         }
         let mut state=session.state.lock().ok()?;
+        if !session.live {state.pan=pan;}
         if !state.ended { return None; }
         let error=state.message.take();
         drop(state);
@@ -217,10 +258,18 @@ impl Tv {
                 let bg=if primary && enabled { if hover {white} else {accent} }
                     else if hover {Ink::from_rgb(67,78,94)} else {Ink::from_rgb(46,54,67)};
                 p.rect_filled(b,9.,bg);
-                p.text(b.center(),Align2::CENTER_CENTER,label,font(14.),if !enabled {Ink::GRAY} else if primary {dark} else {white});
+                p.with_clip_rect(b.shrink(2.)).text(b.center(),Align2::CENTER_CENTER,label,font(14.),if !enabled {Ink::GRAY} else if primary {dark} else {white});
                 enabled && resp.clicked()
             };
             p.rect_filled(Rect::from_min_size(origin,size),18.,Ink::from_rgba_unmultiplied(25,30,39,247));
+            #[cfg(windows)]
+            {
+                if self.cast.draw(ui,button,r){return;}
+                if button(ui,8,r(192.,13.,185.,31.),tr("Экран или окно","Screen or window"),false,self.picker.is_none()){
+                    self.cast.refresh();
+                    return;
+                }
+            }
             p.text(at(22.,17.),Align2::LEFT_TOP,tr("Телевизор","Television"),font(22.),white);
             if button(ui,7,r(389.,13.,123.,31.),"Lampa",true,self.picker.is_none()) {
                 self.begin(None,"Lampa".into());
@@ -244,6 +293,25 @@ impl Tv {
             let enter=field.lost_focus() && ui.input(|i|i.key_pressed(Key::Enter));
             if button(ui,2,r(538.,80.,114.,38.),tr("Открыть","Play URL"),true,!self.url.trim().is_empty()) || enter {
                 self.stream();
+            }
+            if self.session.as_ref().is_some_and(|s|s.live){
+                let label=tr("Трансляция с ПК · только изображение","Live from PC · video only");
+                #[cfg(all(windows,feature="vr"))]
+                let label=if self.session.as_ref().is_some_and(|s|s.application_audio.is_some()) && crate::ui::vr_audio::headset().is_some() {
+                    tr("Звук приложения · все вкладки","App audio · all tabs")
+                } else {label};
+                p.text(at(22.,165.),Align2::LEFT_CENTER,label,font(15.),accent);
+                #[cfg(all(windows,feature="vr"))]
+                if crate::ui::vr_audio::headset().is_some() {
+                    let tip=if self.session.as_ref().is_some_and(|s|s.application_audio.is_some()){
+                        tr("Триггер — клик. Меню — на рамке ТВ.","Trigger to click. Aim at bezel for menu.")
+                    }else{tr("Для звука в шлеме выберите окно","Select a window for headset audio")};
+                    p.text(at(22.,192.),Align2::LEFT_CENTER,tip,font(14.),pale);
+                }
+                if button(ui,9,r(432.,152.,220.,48.),tr("Остановить показ","Stop sharing"),true,true){
+                    self.session=None;self.title.clear();self.status=None;
+                }
+                return;
             }
             let track=r(22.,146.,469.,4.);
             p.rect_filled(track,2.,Ink::from_rgb(67,78,94));

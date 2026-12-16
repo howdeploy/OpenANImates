@@ -233,8 +233,57 @@ impl RelaxPose {
     }
 }
 
+#[cfg(all(windows,feature="vr"))]
+#[path="../vr/wrist_ik.rs"]
+pub(super) mod wrist_ik;
+#[cfg(all(windows,feature="vr"))]
+#[path="rig/stroke_pose.rs"]
+mod stroke_pose;
+#[cfg(all(windows,feature="vr"))]
+pub(in crate::ui) use stroke_pose::StrokePose;
+#[cfg(all(windows,feature="desktop"))]
+#[path="rig/mixer.rs"]
+mod mixer;
+#[cfg(all(windows,feature="desktop"))]
+#[path="rig/gesture_pose.rs"]
+mod gesture_pose;
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct RoomMotion {
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_wrists:[Option<Vec3>;2],
+    #[cfg(all(windows,feature="desktop"))]
+    pub room_meditation:Option<(&'static super::dance::Motion,f32,f32)>,
+    #[cfg(all(windows,feature="desktop"))]
+    pub room_look:Option<(&'static super::dance::Motion,f32,f32)>,
+    #[cfg(all(windows,feature="desktop"))]
+    pub room_standing:Option<(&'static super::dance::Motion,f32,f32)>,
+    #[cfg(all(windows,feature="desktop"))]
+    pub room_rest_clip:Option<(&'static super::dance::Motion,f32,f32)>,
+    #[cfg(all(windows,feature="desktop"))]
+    pub room_beside_gaze:Option<(Vec3,f32)>,
+    #[cfg(all(windows,feature="desktop"))]
+    pub room_lounge:Option<(&'static super::dance::Motion,f32,Vec3,f32)>,
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_thanks_blush:f32,
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_pout:f32,
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_stroke:StrokePose,
+    #[cfg(all(windows,feature="desktop"))]
+    pub room_gesture:Option<(&'static super::dance::Motion,f32,f32)>,
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_eye_closure:[f32;2],
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_visit:f32,
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_arm_tension:[Vec3;2],
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_pulls:[Option<wrist_ik::Pull>;2],
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_contact_enabled:bool,
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_soft:[Vec3;4],
     pub relax: Option<RelaxPose>,
     pub perch: Option<BeanbagPose>,
     pub chess_reach: Option<(Vec3,f32,f32)>,
@@ -300,6 +349,8 @@ pub(super) const BONE_ALIASES:&[(&str,&[&str])]=&[
 ];
 
 pub struct Rig {
+    #[cfg(all(windows,feature="vr"))]
+    vr_tail:Vec<(usize,usize)>,
     pub(super) fragments:Option<Arc<super::surface_gl::Assets>>,
     pub(super) gpu_skin: Option<gpu_skin::Plan>,
     hit_groups: Vec<std::sync::OnceLock<Box<[Option<Target>]>>>,
@@ -3357,6 +3408,8 @@ impl Rig {
             }
         }
         let mut rig = Self {
+            #[cfg(all(windows,feature="vr"))]
+            vr_tail:wrist_ik::tail_links(&node_names,&parents),
             fragments:fragment_assets,
             gpu_skin: None,
             hit_groups: (0..parts.iter().map(|p| p.vertex_group + 1).max().unwrap_or(0))
@@ -6330,6 +6383,10 @@ impl Rig {
                     hands::world_delta(self, &mut local, &world, n, Quat::from_axis_angle(front, tilt));
                 }
             }
+            #[cfg(all(windows,feature="vr"))]
+            let layered_stroke=self.room_pose.is_some_and(|p|p.vr_contact_enabled && p.vr_stroke.warmth>0.);
+            #[cfg(not(all(windows,feature="vr")))]
+            let layered_stroke=false;
             if let Some(response) = &touch {
                 for (key, v) in [("blink", response.blink), ("browInnerUp", response.brow)] {
                     if v > 0.001 {
@@ -6337,8 +6394,8 @@ impl Rig {
                         *channel = (*channel).max(v);
                     }
                 }
-                response.apply(self, &mut local, &mut world);
-            } else if state.affection > 0. {
+                if !layered_stroke { response.apply(self, &mut local, &mut world); }
+            } else if state.affection > 0. && !layered_stroke {
                 for (name, share) in [("spine", 0.28), ("chest", 0.26), ("neck", 0.26), ("head", 0.20)] {
                     if let Some(&bone) = self.bones.get(name) {
                         let amount = state.affection * share * std::f32::consts::PI / 180.;
@@ -6373,6 +6430,13 @@ impl Rig {
                     self.include_skirt_motion(&mut bands, &world, state, simulation);
                 }
                 self.clear_arms(&mut local, &mut world, &bands);
+            }
+            #[cfg(all(windows,feature="desktop"))]
+            if let Some(pose)=room_motion.filter(|_|reach.is_none()
+                && self.interaction.is_none() && !live.is_some_and(|p|p.hem_contact)) {
+                self.room_standing_layers(&mut local,&mut world,pose);
+                #[cfg(feature="vr")]
+                if pose.vr_contact_enabled {self.vr_idle_arms(&mut local,&mut world,pose);}
             }
             // Preserve only the five pre-IK transforms used for aiming and balance.
             let head = self.bones.get("head").map(|&i| self.scaled(world[i].w_axis.truncate()));
@@ -6655,6 +6719,23 @@ impl Rig {
                 for (key,value) in [("lookLeft",frame.look.x),("lookRight",-frame.look.x),
                         ("lookUp",frame.look.y),("lookDown",-frame.look.y)] {
                     vrm_channels.insert(key.to_owned(),value.max(0.));
+                }
+            }
+        }
+        #[cfg(all(windows,feature="vr"))]
+        if let Some(pose)=self.room_pose.filter(|p|p.vr_contact_enabled && p.vr_pout>0.) {
+            self.vr_pout(&mut vrm_channels,pose.vr_pout,speech_mouth_open);
+        }
+        #[cfg(all(windows,feature="vr"))]
+        if let Some(pose)=self.room_pose.filter(|p|p.vr_contact_enabled) {
+            if pose.vr_thanks_blush>0. {
+                let v=vrm_channels.entry("blush".to_owned()).or_default();
+                *v=v.max(pose.vr_thanks_blush);
+            }
+            for (key,value) in ["blinkLeft","blinkRight"].into_iter().zip(pose.vr_eye_closure){
+                if value>0. {
+                    let channel=vrm_channels.entry(key.to_owned()).or_default();
+                    *channel=channel.max(value);
                 }
             }
         }
@@ -6963,6 +7044,31 @@ impl Rig {
             } else if let Some((point,weight,press))=pose.fixture {
                 self.reach_fixture(&mut local,&mut world,point,weight,press);
             }
+            #[cfg(all(windows,feature="desktop"))]
+            if self.interaction.is_none() && reach.is_none() && pose.chess_reach.is_none()
+                && pose.serving.is_none() && pose.fixture.is_none() && pose.carry.is_none() {
+                self.room_activity_layers(&mut local,&mut world,pose);
+                #[cfg(feature="vr")]
+                if pose.vr_contact_enabled && pose.vr_stroke.warmth>0. {
+                    self.stroke_pose(&mut local,&mut world,pose);
+                }
+            }
+            #[cfg(all(windows,feature="vr"))]
+            {
+                if pose.vr_contact_enabled && pose.vr_visit>0. && self.interaction.is_none() {
+                    self.vr_thinking_pose(&mut local,&mut world,pose.vr_visit);
+                }
+                if pose.vr_contact_enabled && pose.vr_arm_tension.iter().any(|d| d.length_squared()>1e-7) {
+                    self.vr_arm_response(&mut local,&mut world,pose.vr_arm_tension);
+                }
+                if pose.vr_pulls.iter().any(Option::is_some) {
+                    self.vr_pull_body(&mut local,&mut world,pose.vr_pulls);
+                }
+                if pose.vr_wrists.iter().any(Option::is_some) {
+                    self.vr_wrists(&mut local,&mut world,pose.vr_wrists);
+                    self.vr_free_arm(&mut local,&mut world,pose);
+                }
+            }
         }
         if let Some((camera,weight))=self.selfie.filter(|_| self.room_pose.is_none()
             && motion.is_none() && clip.is_none() && !intro_spin && task_frame.is_none()
@@ -7024,6 +7130,20 @@ impl Rig {
         }
         let mut model = Model::default();
         model.feet = self.foot_segments(&world);
+        #[cfg(all(windows,feature="vr"))]
+        if self.room_pose.is_some_and(|p|p.vr_contact_enabled){
+            model.vr_bones=self.vr_frames(&world);
+            model.vr_palms=self.vr_palms(&world);
+            model.vr_grip_points=["rightIndexProximal","rightLittleProximal","rightThumbDistal"]
+                .map(|n|self.bones.get(n).map(|&i|self.scaled(world[i].w_axis.truncate())));
+            model.vr_tail=self.vr_tail.iter().map(|&(a,b)|[a,b].map(|i|self.scaled(world[i].w_axis.truncate()))).collect();
+            let eye=|name:&str|self.bones.get(name).map(|&i|self.scaled(world[i].w_axis.truncate()));
+            model.vr_eye_targets=eye("leftEye").zip(eye("rightEye")).map(|(l,r)|[l,r]);
+            if (state.affection>0. || self.room_pose.is_some_and(|p|p.vr_thanks_blush>0.)) && !self.vrm_face.iter().any(|(name,..)|name=="blush") {
+                model.vr_eyes=model.vr_eye_targets;
+            }
+            self.vr_soft_pose(&mut world,self.room_pose.unwrap().vr_soft,&mut model);
+        }
         if self.room_pose.is_some() {
             let point=|name:&str|self.bones.get(name).map(|&i|self.scaled(world[i].w_axis.truncate()));
             model.blanket_joints=[("leftUpperArm","rightUpperArm"),("leftLowerArm","rightLowerArm"),
@@ -7045,6 +7165,10 @@ impl Rig {
             0.
         };
         model.blush = (0.68 * state.affection).max(embarrassed_blush);
+        #[cfg(all(windows,feature="vr"))]
+        if let Some(pose)=self.room_pose.filter(|p|p.vr_contact_enabled) {
+            model.blush=model.blush.max(pose.vr_thanks_blush);
+        }
         let dye_rgb = |c: crate::HairColor| match c {
             crate::HairColor::Default => None,
             crate::HairColor::Blond => Some([1.19, 0.935, 0.56]),
@@ -7098,6 +7222,10 @@ impl Rig {
                     .collect()
             })
             .collect();
+        #[cfg(all(windows,feature="vr"))]
+        if self.room_pose.is_some_and(|p|p.vr_contact_enabled) {
+            model.vr_skin=self.vr_skin_samples(&palettes,&weights,state,&model.vr_field);
+        }
         model.spray_base = self
             .hands
             .iter()
@@ -7292,8 +7420,16 @@ impl Rig {
             )
         };
         // The frame cache also tracks where a group's points were written to model.unique.
+        #[cfg(all(windows,feature="vr"))]
+        let field=model.vr_field;
         let pose_group = |part: &Primitive| {
             let (points, targets) = self.posed_part(part, &weights, &palettes, &world);
+            #[cfg(all(windows,feature="vr"))]
+            let points=if part.skin.is_some() && field.centers.iter().any(|c|c[3]>0.){
+                let mut points=points;
+                for p in &mut points { *p=self.scaled(field.apply(self.unscaled(*p))); }
+                points
+            } else {points};
             (points, targets, None)
         };
         let mut skirt_points = std::collections::HashMap::new();
@@ -8174,6 +8310,30 @@ mod tests {
     use super::*;
     use crate::Zone;
     use serde_json::{json, Value};
+    #[cfg(all(windows,feature="desktop"))]
+    #[test]
+    fn desktop_room_clips_move_the_arm_without_xr_contacts() {
+        static CLIP: std::sync::OnceLock<super::super::dance::Motion> = std::sync::OnceLock::new();
+        let clip = CLIP.get_or_init(|| serde_json::from_value(json!({
+            "version":1,"duration":1.0,
+            "rotations":{"leftUpperArm":{"times":[0.,1.],"values":[
+                Quat::from_rotation_z(-0.9).to_array(),Quat::from_rotation_z(0.9).to_array()
+            ]}}
+        })).unwrap());
+        let mut rig=articulated();
+        let state=Companion::default();
+        for standing in [false,true] {
+            let [from,to]=[0.,1.].map(|time| {
+                let layer=Some((clip,time,1.));
+                let mut pose=RoomMotion {idle:1.,..Default::default()};
+                if standing {pose.room_standing=layer;} else {pose.room_gesture=layer;}
+                rig.room_pose=Some(pose);
+                rig.frame(None,&state,None).blanket_joints[1].unwrap()[0]
+            });
+            assert!(from.distance(to)>0.05, "arm did not follow clip (standing={standing})");
+        }
+    }
+
     fn articulated() -> Rig {
         let (mut doc, data) = authored_wardrobe();
         let mut nodes = doc["nodes"].as_array().unwrap().clone();
@@ -10053,13 +10213,13 @@ mod tests {
                 let m = rig.evaluate_inner(None, &state, None, None, Some(&mut last_metrics), false, Some(&mut nylon), Some(&mut sim), Some(&mut grab));
                 assert!(m.faces.iter().flat_map(|f| f.vertices).all(|v| v.is_finite()), "{path}: non-finite vertex in idle");
             }
-            let rest_right_hand = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab).anchor(Target::RightHand).unwrap();
-            let head_pos = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab).anchor(Target::Head).unwrap();
+            let rest_right_hand = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false).anchor(Target::RightHand).unwrap();
+            let head_pos = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false).anchor(Target::Head).unwrap();
 
             // 2. Hair Spray test (t = 0.65s): verify right hand lifts AND spray can is rendered with drops
             grab.painting(Some(0.65));
             state.advance(16);
-            let spray_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab);
+            let spray_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false);
             let spray_hand = spray_model.anchor(Target::RightHand).unwrap();
             let can = spray_model.can.as_ref().expect("spray can missing");
             println!(
@@ -10075,7 +10235,7 @@ mod tests {
             // 3. Finger Snap test (t = 0.75s): verify right hand lifts
             grab.snapping(Some((0.75, 2.23)));
             state.advance(16);
-            let snap_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab);
+            let snap_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false);
             let snap_hand = snap_model.anchor(Target::RightHand).unwrap();
             println!("  SNAP:  hand_dy={:+.3}", snap_hand.y - rest_right_hand.y);
             assert!(snap_hand.y - rest_right_hand.y > 0.15, "{path}: snap hand did not lift!");
@@ -10085,7 +10245,7 @@ mod tests {
             let mut lift_state = Companion::default();
             lift_state.runtime_hem = rig.has_skirt();
             let before_hem: Vec<(Target, Vec3)> = rig
-                .frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab)
+                .frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab, false)
                 .anchors
                 .into_iter()
                 .filter(|(t, _)| matches!(t, Target::Hem(_)))
@@ -10094,7 +10254,7 @@ mod tests {
             let mut after_model = Model::default();
             for _ in 0..75 {
                 lift_state.advance(16);
-                after_model = rig.frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab);
+                after_model = rig.frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab, false);
             }
             let max_hem_dy = before_hem
                 .iter()
@@ -10183,7 +10343,7 @@ mod tests {
             let mut foot_sim = super::super::skirt::Simulation::default();
             let mut foot_grab = grab::Grab::default();
             foot_grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: 0 });
-            let f0 = rig.frame_interactive(None, &foot_state, None, None, &mut nylon, &mut foot_sim, &mut foot_grab);
+            let f0 = rig.frame_interactive(None, &foot_state, None, None, &mut nylon, &mut foot_sim, &mut foot_grab, false);
             let lfoot0 = f0.anchor(Target::LeftFoot).unwrap();
             let lfoot_goal = lfoot0 + Vec3::new(0.05, 0.50, 0.35);
             foot_state.press(Target::LeftFoot).unwrap();
@@ -10193,7 +10353,7 @@ mod tests {
                 let frac = (step as f32 / 25.).min(1.);
                 let pt = lfoot0.lerp(lfoot_goal, frac);
                 foot_grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: foot_state.now() });
-                let mf = rig.frame_interactive(None, &foot_state, Some((Target::LeftFoot, pt)), None, &mut nylon, &mut foot_sim, &mut foot_grab);
+                let mf = rig.frame_interactive(None, &foot_state, Some((Target::LeftFoot, pt)), None, &mut nylon, &mut foot_sim, &mut foot_grab, false);
                 lfoot_end = mf.anchor(Target::LeftFoot).unwrap();
             }
             println!("  FOOT LIFT: dy={:+.3} dz={:+.3}", lfoot_end.y - lfoot0.y, lfoot_end.z - lfoot0.z);

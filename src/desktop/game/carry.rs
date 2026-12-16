@@ -244,11 +244,17 @@ impl Room {
     }
 
     pub(super) fn avatar_transform(&self, m:&Model, turn:f32)->Mat4 {
-        let floor=render::avatar_transform(m,&self.resident,turn);
+        #[cfg(all(windows,feature="vr"))]
+        let size=self.vr_companion_scale();
+        #[cfg(not(all(windows,feature="vr")))]
+        let size=1.;
+        let floor=render::avatar_transform(m,&self.resident,turn,size);
+        #[cfg(windows)]
+        let floor=self.room_wall_support(m,floor);
         let (Some(c),Some((hips,_)))=(self.carry,m.ground) else { return floor; };
         let t=c.lift();
         if t==0. { return floor; }
-        let scale=m.metre.max(0.001).recip();
+        let scale=size*m.metre.max(0.001).recip();
         let mut offset=c.offset();
         // Keep the head in the upper left of the first-person view across
         // different torso lengths, without scaling or pinning the head.
