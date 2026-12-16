@@ -1,0 +1,4 @@
+interface:
+  display_name: "Room Companion"
+  short_description: "Review avatar motion, gaze and AI event boundaries"
+  default_prompt: "Use $room-companion to check physical reactions and AI context across PC and VR."

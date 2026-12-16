@@ -1,0 +1,4 @@
+interface:
+  display_name: "Room Physics"
+  short_description: "Review physical props, release motion and room collisions"
+  default_prompt: "Use $room-physics to check the room's physical interactions and desktop isolation."

@@ -1,6 +1,6 @@
 # Игровая комната с горячим обновлением
 
-[Пользовательские постановки, Blender и Unity](interactions.ru.md) · [English](room-dev.md)
+[Пользовательские постановки, Blender и Unity](interactions.ru.md) · [Quest и OpenXR](quest-room.ru.md) · [English](room-dev.md)
 
 Для повседневных правок запускай из корня OpenANImates уже собранный файл `./target/room-dev/openanimates-desktop`. В Windows у него расширение `.exe`. При первом запуске выбери «Игровой режим», если открылся другой режим.
 
