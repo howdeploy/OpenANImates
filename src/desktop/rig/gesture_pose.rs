@@ -1,6 +1,24 @@
 //! Mixamo overlays before contact IK. Navigation retains ownership of the root.
 use super::{hands, mixer::Mask, Mat4, Rig, RoomMotion, Trs};
 use crate::ui::dance::Motion;
+impl RoomMotion {
+    // A mouse stroke is additive, including the pointer's release interpolation.
+    // Limb targets and authored interactions continue to own their normal IK.
+    pub(super) fn desktop_supported_touch(self, target: Option<crate::Target>) -> bool {
+        #[cfg(feature = "vr")]
+        if self.vr_contact_enabled {
+            return false;
+        }
+        matches!(target, None | Some(crate::Target::Head))
+            && (self.room_lounge.is_some()
+                || self.relax.is_some_and(|s| !s.bath && (s.bed || self.room_rest_clip.is_some()))
+                || self.room_meditation.is_some())
+            && self.chess_reach.is_none()
+            && self.serving.is_none()
+            && self.fixture.is_none()
+            && self.carry.is_none()
+    }
+}
 impl Rig {
     // The animation planner owns clip selection in both modes. Keep locomotion
     // and seated clips separate so the latter can use the authored leg pose.

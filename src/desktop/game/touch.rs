@@ -375,6 +375,11 @@ fn crown(model: &Model, view: View) -> Option<(Pos2,f32)> {
 }
 
 impl Room {
+    #[cfg(windows)]
+    pub(super) fn mouse_head_contact(&self) -> bool {
+        !self.vr_active() && self.hand.as_ref().is_some_and(|h| h.held && h.target == Target::Head)
+    }
+
     pub(in crate::ui) fn holding(&self) -> bool {
         self.hand.as_ref().is_some_and(|h| h.held)
     }

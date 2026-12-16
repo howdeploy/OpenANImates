@@ -6303,6 +6303,12 @@ impl Rig {
         {
             grab.as_deref_mut().map(|g| g.response(state, self.room_pose.is_some()))
         } else { None };
+        #[cfg(all(windows,feature="desktop"))]
+        let desktop_supported = self.interaction.is_none() && !state.hammer
+            && state.contact.as_ref().is_none_or(|c| c.target==Target::Head) && self.room_pose
+            .is_some_and(|p| p.desktop_supported_touch(reach.map(|(target,_)| target)));
+        #[cfg(not(all(windows,feature="desktop")))]
+        let desktop_supported = false;
         let mut speech_mouth_open = 0f32;
         if motion.is_none() {
             if clip.is_none() && !live_mouth && self.speech != super::SpeechPose::default() {
@@ -6394,7 +6400,7 @@ impl Rig {
                         *channel = (*channel).max(v);
                     }
                 }
-                if !layered_stroke { response.apply(self, &mut local, &mut world); }
+                if !layered_stroke && !desktop_supported { response.apply(self, &mut local, &mut world); }
             } else if state.affection > 0. && !layered_stroke {
                 for (name, share) in [("spine", 0.28), ("chest", 0.26), ("neck", 0.26), ("head", 0.20)] {
                     if let Some(&bone) = self.bones.get(name) {
@@ -7045,9 +7051,12 @@ impl Rig {
                 self.reach_fixture(&mut local,&mut world,point,weight,press);
             }
             #[cfg(all(windows,feature="desktop"))]
-            if self.interaction.is_none() && reach.is_none() && pose.chess_reach.is_none()
+            if self.interaction.is_none() && (reach.is_none() || desktop_supported) && pose.chess_reach.is_none()
                 && pose.serving.is_none() && pose.fixture.is_none() && pose.carry.is_none() {
                 self.room_activity_layers(&mut local,&mut world,pose);
+                if let Some(response) = touch.as_ref().filter(|_| desktop_supported) {
+                    response.apply_supported(self, &mut local, &mut world);
+                }
                 #[cfg(feature="vr")]
                 if pose.vr_contact_enabled && pose.vr_stroke.warmth>0. {
                     self.stroke_pose(&mut local,&mut world,pose);

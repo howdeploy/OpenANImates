@@ -127,6 +127,67 @@ fn lounge_releases_gaze_across_door_and_rises() {
     assert!(!r.resident.resting && !r.leisure.lounge.active && r.resident.bed == 0.);
 }
 
+#[test]
+#[ignore = "Set OPENANIMATES_TEST_AVATAR to a humanoid VRM"]
+fn desktop_stroke_keeps_bed_pose() {
+    use crate::ui::rig::{Rig, RoomMotion};
+    use crate::Target;
+    clips::preload();
+    let path = std::env::var_os("OPENANIMATES_TEST_AVATAR").unwrap();
+    let mut rig = Rig::open_for_window(std::path::Path::new(&path), true).unwrap();
+    let mut r = Room::default();
+    r.resident.position = FOOT;
+    r.resident.yaw = std::f32::consts::PI;
+    r.resident.resting = true;
+    r.resident.bed = 1.;
+    r.leisure.lounge.active = true;
+    let relax = r.resident.support();
+    let pose = RoomMotion {
+        relax,
+        bed: 1.,
+        room_lounge: r.lounge_pose(relax),
+        ..Default::default()
+    };
+    assert!(pose.room_lounge.is_some());
+    rig.room_pose = Some(pose);
+    let mut state = crate::Companion::default();
+    let mut nylon = crate::ui::nylon::Simulator::default();
+    let mut skirt = crate::ui::skirt::Simulation::default();
+    let mut grab = crate::ui::rig::grab::Grab::default();
+    let mut frame = |state: &crate::Companion, reach| {
+        rig.frame_interactive(
+            None, state, reach, None, &mut nylon, &mut skirt, &mut grab, false,
+        )
+    };
+    let before = frame(&state, None);
+    let head = before.anchor(Target::Head).unwrap();
+    state.press(Target::Head).unwrap();
+    let mut responded = false;
+    for i in 0..45 {
+        state.advance(32);
+        if i < 22 {
+            state.stroke_head(0.7, 0.65);
+        }
+        if i == 22 {
+            state.stop_head_stroke();
+            state.release().unwrap();
+        }
+        let m = frame(&state, (i < 31).then_some((Target::Head, head)));
+        for joint in [Target::Backside, Target::LeftFoot, Target::RightFoot] {
+            let drift = m
+                .anchor(joint)
+                .unwrap()
+                .distance(before.anchor(joint).unwrap())
+                / m.metre;
+            assert!(drift < 0.005, "{joint:?} drift {drift} at frame {i}");
+        }
+        let delta = m.anchor(Target::Head).unwrap().distance(head) / m.metre;
+        assert!(delta < 0.08, "head jumped {delta} at frame {i}");
+        responded |= delta > 0.0001;
+    }
+    assert!(responded);
+}
+
 #[cfg(feature = "vr")]
 #[test]
 #[ignore = "Set OPENANIMATES_TEST_AVATAR to a humanoid VRM"]

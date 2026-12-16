@@ -70,3 +70,5 @@ Compose imported local rotations in src/desktop/rig/mixer.rs after the current s
 ## Sustained head strokes
 
 Read docs/affection-response.ru.md when changing stroke duration or reach. Check existing touch_pose::Response and hands::hold_kettle before adding a solver. Count confirmed detector activity once per simulation tick across both hands. Never derive travel from the arm IK output. Apply bounded head rotation once after support clips and before physical wrist goals. Verify release, tracking loss, occupied limbs, bath, meditation and pillow support.
+
+For mouse strokes in a supported room pose, keep the support clip through both Head reach and its release interpolation. Apply the angular touch response once after the mixer. Check desktop_stroke_keeps_bed_pose with a clean profile and imported clips. Do not treat limb IK, scripts or an active XR session as mouse input. Verify the twelve built-in roles without LOCALAPPDATA before relying on a local animation library.

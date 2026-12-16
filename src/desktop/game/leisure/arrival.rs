@@ -63,9 +63,10 @@ impl Room {
             && !self.interactions.reserved();
         let walking = self.resident.walking();
         #[cfg(feature = "vr")]
-        let petting = self.vr_active() && self.vr_preserve_meditation();
+        let petting =
+            self.mouse_head_contact() || (self.vr_active() && self.vr_preserve_meditation());
         #[cfg(not(feature = "vr"))]
-        let petting = false;
+        let petting = self.mouse_head_contact();
         let state = &mut self.leisure.arrival;
         let mut roll = [0u8];
         let choose = state.choose(
