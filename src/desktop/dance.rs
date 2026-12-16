@@ -327,6 +327,11 @@ pub struct Sample {
 }
 impl Motion {
     #[cfg(feature="desktop")]
+    pub(super) fn room_rotations(duration:f32, rotations:BTreeMap<String, Track<[f32;4]>>) -> Self {
+        Self { version:1, duration, rotations, ..Self::default() }
+    }
+
+    #[cfg(feature="desktop")]
     pub(super) fn from_bundle(data:Vec<u8>,mapping:&UnityMap)->Result<Self,String> {
         unity::from_bytes(data,mapping)
     }

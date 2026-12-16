@@ -130,7 +130,6 @@ fn desktop_idle_budget_survives_short_routine_interruptions() {
 }
 
 #[test]
-#[ignore = "Requires imported idle, sitting and lounge clips in LOCALAPPDATA"]
 fn local_desktop_leisure_without_openxr() {
     let mut room = Room::default();
     let dt = 1. / 60.;
