@@ -175,11 +175,19 @@ fn command(
     dir: &Path,
     memory: Option<&Bridge>,
 ) -> Result<(Command, PathBuf), String> {
+    command_with_lookup(cfg, model, launch, dir, memory, registered_credentials)
+}
+
+fn command_with_lookup(
+    cfg: &Settings,
+    model: &str,
+    launch: &super::Launch,
+    dir: &Path,
+    memory: Option<&Bridge>,
+    lookup: impl FnOnce(&Settings) -> Option<PathBuf>,
+) -> Result<(Command, PathBuf), String> {
     cfg.validate(model)?;
-    let mut cmd = Command::new(&launch.program);
-    if let Some(script) = &launch.entrypoint {
-        cmd.arg(script);
-    }
+    let mut cmd = launch.command();
     cmd.args(&cfg.args);
     cmd.env_remove("OPENANIMATES_MEMORY_BRIDGE")
         .env_remove("OPENANIMATES_AVATAR_BRIDGE")
@@ -194,6 +202,8 @@ fn command(
     }
     let cwd = if cfg.stock() {
         let dir = fs::canonicalize(dir).map_err(io_err)?;
+        #[cfg(windows)]
+        let dir = super::windows::sdk_dir(dir);
         let home = dir.join("home");
         let work = dir.join("workspace");
         private_directory(&home)?;
@@ -213,7 +223,7 @@ fn command(
         }
         cmd.env("DSH_HOME", home).current_dir(&work);
         if cfg.route == super::Route::Registered {
-            if let Some(path) = registered_credentials(cfg) {
+            if let Some(path) = lookup(cfg) {
                 let overlay = json!([{"insert":[{"id":"credentials","name":"@deepseek-ai/dsh-credentials-local","config":{"path":path,"watch":false}}]}]);
                 let overlay_path = dir.join("credentials-route.json");
                 atomic(&overlay_path, &serde_json::to_vec(&overlay).map_err(|e| e.to_string())?)?;
@@ -993,6 +1003,10 @@ impl Drop for Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Policy tests use a deterministic launcher independent of installed PATH shims.
+    fn test_launch(cfg: &Settings) -> super::super::Launch {
+        cfg.resolve_at(std::path::Path::new(".")).unwrap()
+    }
     #[cfg(unix)]
     #[test]
     fn migrate_permissions_within_owned_tree_only() {
@@ -1027,7 +1041,7 @@ mod tests {
             ..Settings::default()
         };
         cfg.set_plugin_override("tool-fs", Some(false));
-        let _ = command(&cfg, "test", &cfg.selection().unwrap(), &scope, None).unwrap();
+        let _ = command(&cfg, "test", &test_launch(&cfg), &scope, None).unwrap();
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode(&user), 0o755);
         for p in [&root, &bot, &scope, &home, &work] {
@@ -1040,12 +1054,16 @@ mod tests {
     #[test]
     fn stock_command_owns_home_patch_and_working_directory() {
         let dir = tempfile::tempdir().unwrap();
+        // Exercise the no-account case even on machines already signed in to DSH.
+        let build = |cfg: &Settings| {
+            command_with_lookup(cfg, "test", &test_launch(&cfg), dir.path(), None, |_| None).unwrap()
+        };
         let mut cfg = Settings {
             runtime: super::super::Runtime::Path,
             ..Settings::default()
         };
         // Default stock config has no plugin overrides -> inherits DSH defaults (no companion patch).
-        let (cmd, cwd) = command(&cfg, "test", &cfg.selection().unwrap(), dir.path(), None).unwrap();
+        let (cmd, cwd) = build(&cfg);
         let cmd = cmd.as_std();
         assert_eq!(cmd.get_program(), "dsh");
         let args = cmd.get_args().collect::<Vec<_>>();
@@ -1058,7 +1076,7 @@ mod tests {
         // Mixed explicit overrides emit only those plugin IDs with exact disabled booleans.
         cfg.set_plugin_override("tool-fs", Some(true));
         cfg.set_plugin_override("terminal-bash", Some(false));
-        let (cmd, _) = command(&cfg, "test", &cfg.selection().unwrap(), dir.path(), None).unwrap();
+        let (cmd, _) = build(&cfg);
         let args = cmd.as_std().get_args().collect::<Vec<_>>();
         assert_eq!(&args[..3], &["--profile", "sdk-minimal", "--patch"]);
         let patch = Path::new(args[3]);
@@ -1071,7 +1089,7 @@ mod tests {
 
         let mut custom = cfg;
         custom.args = vec!["unmodified argument".into()];
-        let (cmd, _) = command(&custom, "test", &custom.selection().unwrap(), dir.path(), None).unwrap();
+        let (cmd, _) = build(&custom);
         assert_eq!(
             cmd.as_std().get_args().collect::<Vec<_>>(),
             ["unmodified argument"]
@@ -1090,7 +1108,7 @@ mod tests {
         cfg.set_plugin_override("terminal-bash", Some(false));
         for route in [Route::Compatible,Route::Gpt] {
             cfg.route=route;
-            let (cmd, _) = command(&cfg, "my model", &cfg.selection().unwrap(),dir.path(),None).unwrap();
+            let (cmd, _) = command(&cfg, "my model", &test_launch(&cfg),dir.path(),None).unwrap();
             let cmd=cmd.as_std();
             let args=cmd.get_args().collect::<Vec<_>>();
             assert_eq!(args.len(),6);
@@ -1141,7 +1159,7 @@ mod tests {
             for channel in ["desktop", "cli","telegram-17"] {
                 let session=dir.path().join(agent.to_owned()+".dsh").join(channel);
                 prepare_directory(&session).unwrap();
-                let (cmd,_)=command(&cfg,"test-model",&cfg.selection().unwrap(),&session,None).unwrap();
+                let (cmd,_)=command(&cfg,"test-model",&test_launch(&cfg),&session,None).unwrap();
                 let patch=cmd.as_std().get_args().last().unwrap();
                 let v:Value=serde_json::from_slice(&fs::read(patch).unwrap()).unwrap();
                 let row=&v[0]["insert"][0];
@@ -1167,7 +1185,7 @@ mod tests {
             account_dir: Some(account),
             ..Settings::default()
         };
-        let (cmd, _) = command(&cfg, "deepseek-flash", &cfg.selection().unwrap(), &session, None).unwrap();
+        let (cmd, _) = command(&cfg, "deepseek-flash", &test_launch(&cfg), &session, None).unwrap();
         let args = cmd.as_std().get_args().collect::<Vec<_>>();
         assert_eq!(args.len(), 4);
         assert_eq!(args[2], "--patch");

@@ -16,6 +16,16 @@ jobs:
       - run: rustup toolchain install 1.95.0 --profile minimal
       - run: cargo +1.95.0 build --locked --features desktop
       - run: cargo +1.95.0 test --locked --features desktop
+  room-vr:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - run: rustup override set 1.95.0
+      - run: ./tools/check-room-boundaries.ps1
+      - run: cargo test --locked -p room-physics
+      - run: cargo test --locked --features room-dev,vr --lib
+      - run: cargo check --locked --features room-dev,vr --bin openanimates-desktop
   android-core:
     runs-on: ubuntu-latest
     steps:

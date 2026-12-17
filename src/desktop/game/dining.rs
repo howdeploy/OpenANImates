@@ -90,8 +90,8 @@ impl Room {
         let (t,end,action,[yaw,pitch])=(m.time,m.duration,m.action,m.angles);
         let dir=back(i);
         let at=DINING_CHAIRS[i];
-        let hips=|slide:f32|vec3(at.x,0.,at.z)+dir*(0.024+TRAVEL*slide);
-        let eye=|p:Vec3|p+Vec3::Y*(HIP_HEIGHT+0.622)-dir*0.034;
+        let hips=|slide|super::seating::dining_hips(i,slide);
+        let eye=|p|super::seating::dining_eye(i,p);
         if matches!(action,ScootIn|ScootOut) {
             let out=action==ScootOut;
             let roll=ease(t,0.1,end-0.09);

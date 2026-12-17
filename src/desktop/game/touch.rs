@@ -375,6 +375,11 @@ fn crown(model: &Model, view: View) -> Option<(Pos2,f32)> {
 }
 
 impl Room {
+    #[cfg(windows)]
+    pub(super) fn mouse_head_contact(&self) -> bool {
+        !self.vr_active() && self.hand.as_ref().is_some_and(|h| h.held && h.target == Target::Head)
+    }
+
     pub(in crate::ui) fn holding(&self) -> bool {
         self.hand.as_ref().is_some_and(|h| h.held)
     }
@@ -384,6 +389,8 @@ impl Room {
     }
 
     pub(in crate::ui) fn scene_contact(&self)->Option<(Target,Vec3)> {
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() {return self.vr.contact;}
         let h=self.hand.as_ref().filter(|h|h.held && h.reached)?;
         Some((h.target,h.fabric.unwrap_or(h.hit+h.delta)))
     }
@@ -681,7 +688,11 @@ impl App {
             if cancel || released { self.end_room_touch(); }
         }
         if !allowed { self.game.hand=None; }
-        if allowed && pressed && !self.game.holding() && self.contact.is_none() {
+        #[cfg(any(windows,target_os="linux"))]
+        let tv_press = pressed && self.game.desktop_screen().is_some();
+        #[cfg(not(any(windows,target_os="linux")))]
+        let tv_press = false;
+        if allowed && pressed && !tv_press && !self.game.holding() && self.contact.is_none() {
             self.begin_room_touch(view,ctx.pixels_per_point());
         }
         self.game.hammer=if allowed && self.state.hammer && !bath && !self.game.holding() {

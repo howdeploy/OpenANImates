@@ -7,6 +7,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
+pub(super) fn output_device() -> Option<cpal::Device> {
+    #[cfg(all(windows,feature="vr"))]
+    { super::vr_audio::device() }
+    #[cfg(not(all(windows,feature="vr")))]
+    { cpal::default_host().default_output_device() }
+}
+
 pub struct DeviceJob<T> {
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Result<T, String>>,
@@ -235,16 +242,23 @@ fn play_source(
         if stop.load(Ordering::Acquire) {
             return Ok(());
         }
-        let dev = cpal::default_host()
-            .default_output_device()
-            .ok_or("Устройство вывода недоступно")?;
-        let cfg = dev.default_output_config().map_err(|e| e.to_string())?;
-        match cfg.sample_format() {
-            SampleFormat::F32 => play_t::<f32>(&dev, cfg.config(), wav, stop, start, reference),
-            SampleFormat::I16 => play_t::<i16>(&dev, cfg.config(), wav, stop, start, reference),
-            SampleFormat::U16 => play_t::<u16>(&dev, cfg.config(), wav, stop, start, reference),
-            SampleFormat::I32 => play_t::<i32>(&dev, cfg.config(), wav, stop, start, reference),
-            _ => Err("Формат устройства вывода не поддерживается".into()),
+        let wav=Arc::new(wav);
+        let cursor=Arc::new(std::sync::atomic::AtomicU64::new(0));
+        loop {
+            #[cfg(all(windows,feature="vr"))]
+            let generation=super::vr_audio::generation();
+            let dev=output_device().ok_or("Устройство вывода недоступно")?;
+            let cfg=dev.default_output_config().map_err(|e|e.to_string())?;
+            let play=match cfg.sample_format(){
+                SampleFormat::F32=>play_t::<f32>,
+                SampleFormat::I16=>play_t::<i16>,
+                SampleFormat::U16=>play_t::<u16>,
+                SampleFormat::I32=>play_t::<i32>,
+                _=>return Err("Формат устройства вывода не поддерживается".into()),
+            };
+            let finished=play(&dev,cfg.config(),wav.clone(),stop.clone(),start.clone(),reference.clone(),cursor.clone(),
+                #[cfg(all(windows,feature="vr"))] generation)?;
+            if finished {return Ok(());}
         }
     })
 }
@@ -252,11 +266,13 @@ fn play_source(
 fn play_t<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     cfg: cpal::StreamConfig,
-    wav: Wav,
+    wav: Arc<Wav>,
     stop: Arc<AtomicBool>,
     start: Option<Start>,
     reference: super::listening::Reference,
-) -> Result<(), String>
+    cursor: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(all(windows,feature="vr"))] generation:u64,
+) -> Result<bool, String>
 where
     f32: FromSample<T>,
 {
@@ -266,7 +282,9 @@ where
         return Err("Некорректная конфигурация вывода".into());
     }
     let step = wav.rate as f64 / cfg.sample_rate.0 as f64;
-    let mut pos = 0f64;
+    let mut pos = f64::from_bits(cursor.load(Ordering::Acquire));
+    #[cfg(all(windows,feature="vr"))]
+    let mirror=super::vr_audio::Mirror::new(device,cfg.sample_rate.0);
     let (tx, rx) = mpsc::channel();
     let err = tx.clone();
     let mut reported = false;
@@ -292,6 +310,11 @@ where
                     flag.load(Ordering::Acquire),
                 );
                 let ts = info.timestamp();
+                #[cfg(all(windows,feature="vr"))]
+                {
+                    cursor.store(pos.to_bits(),Ordering::Release);
+                    if let Some(m)=&mirror {m.send(out,channels);}
+                }
                 reference.render(&mut tap, out, channels, ts.callback, ts.playback);
                 if pos >= frames as f64 && !reported {
                     reported = true;
@@ -311,6 +334,8 @@ where
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     while !stop.load(Ordering::Acquire) {
+        #[cfg(all(windows,feature="vr"))]
+        if super::vr_audio::generation()!=generation {return Ok(false);}
         if let Ok(event) = rx.recv_timeout(Duration::from_millis(15)) {
             let until = std::time::Instant::now() + event?;
             while std::time::Instant::now() < until && !stop.load(Ordering::Acquire) {
@@ -319,7 +344,7 @@ where
             break;
         }
     }
-    Ok(())
+    Ok(true)
 }
 fn fill_buffer<T: SizedSample + FromSample<f32>>(
     wav: &Wav,

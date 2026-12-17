@@ -120,7 +120,7 @@ impl Catalog {
                               .catch(() => process.exitCode = 1);
                     "#;
                     // pi-ai exposes its catalogue through an import-only package export.
-                    let out = tokio::process::Command::new(node).args(["--conditions=import", "-e", READ]).arg(entry).arg(provider.unwrap_or_default())
+                    let out = crate::dsh::sdk_command(&node,Some(&entry)).args(["--conditions=import", "-e", READ]).arg(entry).arg(provider.unwrap_or_default())
                         .kill_on_drop(true).output().await.map_err(|_| "Не удалось открыть каталог установленного DSH")?;
                     if !out.status.success() { return Err("Каталог моделей этого комплекта DSH недоступен".into()) }
                     serde_json::from_slice(&out.stdout).map_err(|_| "Некорректный каталог моделей DSH")?

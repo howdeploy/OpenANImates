@@ -18,7 +18,7 @@ pub(super) struct Home {
     pub open:[bool;2],
     pub lights:[bool;4],
     pub curtain:f32,
-    slide:[f32;2],
+    pub(super) slide:[f32;2],
     blanket:f32,
     drape:Vec3,
     drape_velocity:Vec3,
@@ -155,13 +155,14 @@ impl Home {
     }
 
     pub fn tick_doors(&mut self,dt:f32) {
-        for (t,open) in self.slide.iter_mut().zip(self.open) {
-            *t=(*t+if open { dt/0.85 } else { -dt/0.85 }).clamp(0.,1.);
-        }
+        for i in 0..self.slide.len() {self.tick_door(i,dt);}
+    }
+
+    pub fn tick_door(&mut self,i:usize,dt:f32) {
+        self.slide[i]=(self.slide[i]+if self.open[i] { dt/0.85 } else { -dt/0.85 }).clamp(0.,1.);
     }
 
     pub fn tick(&mut self,dt:f32,yaw:f32,pitch:f32) {
-        self.tick_doors(dt);
         let target=if self.swap { 0. } else { self.level as f32 };
         self.blanket+=(target-self.blanket).clamp(-dt*3.4,dt*2.35);
         if self.swap && self.blanket<=0. {
@@ -214,13 +215,17 @@ impl Room {
         p
     }
 
-    pub(super) fn set_door(&mut self,i:usize,open:bool) {
-        if self.home.open[i]==open { return; }
+    pub(super) fn doorway_occupied(&self,i:usize)->bool {
         let across=|point:Vec3,r:f32| {
             let p=point-jamb(i);
             p.dot(normal(i)).abs()<r+0.048 && p.dot(along(i)).abs()<0.54+r
         };
-        if !open && (across(self.eye,0.21) || across(self.resident.centre(),0.32)) {
+        across(self.eye,0.21) || across(self.resident.centre(),0.32)
+    }
+
+    pub(super) fn set_door(&mut self,i:usize,open:bool) {
+        if self.home.open[i]==open { return; }
+        if !open && self.doorway_occupied(i) {
             self.notice(if russian() {"Освободи дверной проём"} else {"Clear the doorway first"}.into());
             return;
         }

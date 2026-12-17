@@ -1,4 +1,14 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(room_embedded_gestures)");
+    println!("cargo:rerun-if-env-changed=OPENANIMATES_EMBED_GESTURES");
+    if std::env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
+        if let Some(dir) = std::env::var_os("OPENANIMATES_EMBED_GESTURES").filter(|d| !d.is_empty()) {
+            let dir = std::path::PathBuf::from(dir);
+            assert!(dir.is_absolute() && dir.is_dir(), "Expected an absolute gesture directory");
+            println!("cargo:rustc-cfg=room_embedded_gestures");
+            println!("cargo:rustc-env=ROOM_GESTURE_DIR={}", dir.display());
+        }
+    }
     println!("cargo:rerun-if-changed=src/desktop/game/capture_macos.m");
     if std::env::var_os("CARGO_FEATURE_DESKTOP").is_some()
         && std::env::var_os("CARGO_FEATURE_ROOM_DEV").is_none() {

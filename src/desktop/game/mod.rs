@@ -2,6 +2,7 @@ pub(super) mod audio;
 mod lounge;
 mod dining;
 mod furniture;
+mod seating;
 mod home;
 mod rest;
 mod bath;
@@ -11,12 +12,19 @@ mod tv;
 mod chess;
 mod drink;
 mod placement;
+mod portable;
 mod kit;
 mod lighting;
 mod music;
 mod render;
 mod interior;
 mod wheel;
+#[cfg(windows)]
+mod desktop_buttons;
+mod radial;
+#[cfg(all(windows,feature="vr"))]
+#[path="../../vr/mod.rs"]
+mod vr;
 mod screens;
 mod openani_os;
 mod phone;
@@ -27,6 +35,9 @@ mod touch;
 mod control;
 mod actions;
 mod apartment;
+#[cfg(windows)]
+mod leisure;
+mod companion;
 mod settings;
 #[cfg(feature = "room-dev")]
 mod reload;
@@ -80,7 +91,7 @@ enum Action {
     #[serde(skip)] BlanketLap, #[serde(skip)] BlanketShoulders, #[serde(skip)] BlanketTent,
     #[serde(skip)] Uncover, #[serde(skip)] SwapThrow,
     #[serde(skip)] CoverGuest, #[serde(skip)] UncoverGuest,
-    #[serde(skip)] OnShoulder, #[serde(skip)] AtFeet,
+    #[serde(skip)] Beside, #[serde(skip)] OnShoulder, #[serde(skip)] AtFeet,
     #[serde(skip)] SitRim, #[serde(skip)] Soak, #[serde(skip)] InviteBath,
     #[serde(skip)] FaceBath, #[serde(skip)] FrontBath,
     #[serde(skip)] ShowDucks, #[serde(skip)] HideDucks,
@@ -157,6 +168,7 @@ impl Action {
             SwapThrow => ("Другой плед","Switch blanket"),
             CoverGuest => ("Укрыть компаньона","Cover companion"),
             UncoverGuest => ("Раскрыть компаньона","Uncover companion"),
+            Beside => ("Сесть рядом","Sit beside me"),
             OnShoulder => ("Голова на плече","Head on shoulder"),
             AtFeet => ("Лечь в ногах","Lie at my feet"),
             SitRim => ("Сесть на край","Sit on rim"),
@@ -181,7 +193,7 @@ pub(super) struct RoomView {
     matrix: Mat4,
     visible: bool,
     pub(super) animate: bool,
-    pub(super) distant: bool,
+    pub(super) allow_skinning: bool,
     active: bool,
     tv_input: bool,
     overlay: bool,
@@ -196,6 +208,7 @@ pub(super) struct Room {
     steps: std::collections::VecDeque<actions::Step>,
     resident: walk::Resident,
     apartment: apartment::Life,
+    senses: companion::Senses,
     home: home::Home,
     water: bath::Water,
     decor: decor::Decor,
@@ -221,6 +234,8 @@ pub(super) struct Room {
     on_bed: bool,
     wheel: Option<Object>,
     captured: bool,
+    #[cfg(windows)]
+    native_buttons: Option<[bool;2]>,
     pulled: bool,
     chair: f32,
     dining: [f32;2],
@@ -253,6 +268,10 @@ pub(super) struct Room {
     audio: Option<audio::Audio>,
     foley: touch::Foley,
     renderer: render::Renderer,
+    #[cfg(all(windows,feature="vr"))]
+    vr: vr::Vr,
+    #[cfg(windows)]
+    leisure: leisure::Leisure,
     #[cfg(feature = "room-dev")]
     reload: reload::Watcher,
     menu_cursor: Option<egui::Pos2>,
@@ -268,6 +287,7 @@ impl Default for Room {
             resident: Default::default(),
             interactions: Default::default(),
             apartment: Default::default(),
+            senses: Default::default(),
             home: Default::default(), decor: Default::default(), tv: Default::default(),
             water:Default::default(),
             carry: None, can_lift: false, can_serve:false,
@@ -275,6 +295,7 @@ impl Default for Room {
             hammer: None,
             eye: vec3(0.12, 1.58, 1.24), yaw: 0., pitch: -0.21,
             seat: None, standing: Vec3::ZERO, wheel: None, captured: false,
+            #[cfg(windows)] native_buttons: None,
             footfall: 0.61, step_side: 1., airtime: 0., jump_book:None,
             hips: Vec3::ZERO, sitting: 0., recline: 0., invite: false, on_bed: false, drawers: [0.;3],
             pulled: false, chair: 0., dining:[0.;2], closed: false, curtain: 0.,
@@ -292,11 +313,22 @@ impl Default for Room {
             reload: Default::default(),
             displays: Default::default(), audio: None, foley:Default::default(),
             renderer: Default::default(), menu_cursor: None, previous_pointer: None,
+            #[cfg(all(windows,feature="vr"))]
+            vr: Default::default(),
+            #[cfg(windows)]
+            leisure: Default::default(),
         }
     }
 }
 
 impl Room {
+    pub(super) fn vr_active(&self)->bool {
+        #[cfg(all(windows,feature="vr"))]
+        {self.vr.active()}
+        #[cfg(not(all(windows,feature="vr")))]
+        {false}
+    }
+
     fn jump_height(&self) -> f32 {
         (self.airtime*(2.85-4.905*self.airtime)).max(0.)
     }
@@ -328,7 +360,7 @@ impl Room {
     fn bed_eye(&self) -> Vec3 {
         let tilt = smooth(((self.recline-0.44)/0.56).clamp(0.,1.))*1.48
             -0.115*lean_pulse((self.recline/0.58).min(1.));
-        let (height,offset)=if self.on_sofa() {(0.583,vec3(0.,0.622,-0.022))}
+        let (height,offset)=if self.on_sofa() {(seating::SOFA_HIP,seating::SOFA_EYE)}
             else {(0.72,vec3(0.,0.624,-0.092))};
         self.body_pose().transform_point3(Vec3::Y*height+Quat::from_rotation_x(tilt)*offset)
     }
@@ -383,12 +415,23 @@ impl Room {
     }
 
     fn aim(&self, include_resident: bool) -> (Option<Object>,f32) {
-        let ray = self.rotation() * -Vec3::Z;
-        let mut nearest = self.settings.reach_m;
+        let (origin,ray)=(self.eye,self.rotation() * -Vec3::Z);
+        #[cfg(all(windows,feature="vr"))]
+        let (origin,ray)=self.vr.ray().unwrap_or((origin,ray));
+        self.aim_from(include_resident,origin,ray)
+    }
+
+    fn aim_from(&self,include_resident:bool,origin:Vec3,ray:Vec3)->(Option<Object>,f32) {
+        self.aim_with_limit(include_resident,origin,ray,self.settings.reach_m)
+    }
+
+    fn aim_with_limit(&self,include_resident:bool,origin:Vec3,ray:Vec3,mut nearest:f32)->(Option<Object>,f32) {
         let mut hit = None;
         let mut probe = |obj,center:Vec3,half:Vec3| {
-            let a = (center - half - self.eye) / ray;
-            let b = (center + half - self.eye) / ray;
+            #[cfg(all(windows,feature="vr"))]
+            if self.vr_displaced(obj){return;}
+            let a = (center - half - origin) / ray;
+            let b = (center + half - origin) / ray;
             let t = a.min(b).max_element().max(0.);
             if t < nearest && t <= a.max(b).min_element() {
                 nearest = t;
@@ -458,6 +501,8 @@ impl Room {
             let (at,half)=self.phone.hit_box();
             probe(Object::Phone,at,half);
         }
+        #[cfg(all(windows,feature="vr"))]
+        if let Some(result)=self.vr_physics_aim(origin,ray,nearest){return result;}
         (hit,nearest)
     }
 
@@ -465,7 +510,13 @@ impl Room {
         use Object::*;
         if self.interactions.reserved() || self.carry.is_some() { return Some(Resident); }
         if let control::Mode::Browse(i,_) = self.pointer { return Some(Monitor(i)); }
+        #[cfg(any(windows,target_os="linux"))]
+        if self.desktop_screen().is_some() { return Some(Television); }
         let (aimed,distance)=self.aim(true);
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() {
+            if let Some(obj)=self.vr_direct_target(){return Some(obj);}
+        }
         if self.airtime>0. {
             if self.eye.y<=1.735 || self.busy_hand() { return None; }
             if matches!(aimed,Some(Book(_))) { return aimed; }
@@ -569,6 +620,10 @@ impl Room {
         if !self.carry_fits(p,self.yaw) { return false; }
         home::inside(p.x,p.z) && self.volumes().all(|(obj,c,h)| {
             if obj==Object::Resident && self.carry.is_some() { return true; }
+            #[cfg(all(windows,feature="vr"))]
+            if obj==Object::Resident && self.vr_active() {
+                if let Some(clear)=self.body_space.vr_step(self.eye,p) {return clear;}
+            }
             if matches!(obj, Object::Lamp | Object::Speaker | Object::CeilingSwitch | Object::Light(_) | Object::Mug | Object::Monitor(_)) { return true; }
             // Keep the near plane on the room side of the pleats even while the panels move.
             if obj == Object::Curtain { return p.x > -2.56 || (p.z-WINDOW.z).abs() > 1.24; }
@@ -587,6 +642,10 @@ impl Room {
     fn available(&self, obj: Object) -> Vec<Action> {
         use Action::*;
         if self.apartment.reserved(obj) { return Vec::new(); }
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() {
+            if let Some(actions)=self.vr_portable_actions(obj){return actions;}
+        }
         match obj {
             Object::Resident if self.carry.is_some() => vec![if self.aiming_at_bed() { PutToBed } else { PutDown }],
             Object::Resident if self.lift_ready() => vec![Cradle,Shoulder],
@@ -632,8 +691,8 @@ impl Room {
             Object::Bed if self.seat==Some(obj) => vec![Lie,LieAlone,Stand],
             Object::Drawer(i) => vec![if self.drawers[i]>0. { Close } else { Open }],
             Object::Mug => self.cup_actions(),
-            Object::Remote if !self.busy_hand() => vec![TakeRemote],
-            Object::Phone if !self.phone.held && (!self.busy_hand() || self.drink.held) => vec![TakePhone],
+            Object::Remote | Object::Phone if !self.busy_hand() || (obj==Object::Phone && self.drink.held) =>
+                self.portable_pickup(obj).map(|(a,_)|a).into_iter().collect(),
             Object::Desk | Object::CoffeeTable | Object::DiningTable | Object::Kitchen |
                 Object::BedCabinet | Object::MediaUnit => self.placements(obj).collect(),
             Object::Beanbag(i) if self.seat.is_none() && self.resident.bag!=Some(i) => vec![Sit],
@@ -716,7 +775,7 @@ impl Room {
             if let Err(message)=self.request_drink(action==PourTea) { self.notice(message.into()); }
             return;
         }
-        if obj==Object::Sofa && matches!(action,Lie|OnShoulder|AtFeet) {
+        if obj==Object::Sofa && matches!(action,Lie|Beside|OnShoulder|AtFeet) {
             if let Some(reason)=self.sofa_blocker() {
                 self.notice(reason.into());
                 return;
@@ -725,7 +784,7 @@ impl Room {
                 self.act(obj,actions::Step::plain(Sit),gesture);
             }
         }
-        if matches!(action,OnShoulder|AtFeet|InviteBath) {
+        if matches!(action,Beside|OnShoulder|AtFeet|InviteBath) {
             self.invite_rest(action);
             return;
         }
@@ -780,6 +839,16 @@ impl Room {
             self.act(obj,actions::Step::plain(first),gesture);
             return;
         }
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() && self.vr_station(obj,action) {
+            self.continue_action(obj,gesture);
+            return;
+        }
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() && self.vr_prop_action(obj,action) {
+            self.continue_action(obj,gesture);
+            return;
+        }
         if let Object::Monitor(i) = obj {
             if !self.displays.powered() { return; }
             let source = vec3(if i==0 { -0.42 } else { 0.42 },1.0,-2.59);
@@ -831,7 +900,7 @@ impl Room {
             TakePhone | SetPhone => 0.94,
             PlaceGame | StoreGame => 1.92,
             Unfold | Fold => 1.62,
-            Scene(_) | PlayChess | NewChess | WatchTv | Decorate | Inspect | OnShoulder | AtFeet | InviteBath => return,
+            Scene(_) | PlayChess | NewChess | WatchTv | Decorate | Inspect | Beside | OnShoulder | AtFeet | InviteBath => return,
             FaceBath | FrontBath | CoverGuest | UncoverGuest => return,
             TakeDuck(_) => 0.79,
             TossDuck(_) => 0.57,
@@ -1009,11 +1078,7 @@ impl Room {
                     if at_end { self.pulled = true; }
                 }
                 let bag=matches!(obj,Object::Beanbag(_));
-                let seat = if chair { self.hips+vec3(0.,1.22,-0.095) }
-                    else if bag { self.hips+Quat::from_rotation_y(self.seat_yaw())*vec3(0.,1.025,0.041) }
-                    else if obj==Object::Sofa { self.hips+vec3(0.022,1.205,0.) }
-                    else if obj==Object::Toilet { self.hips+vec3(0.,1.161,0.047) }
-                    else { self.bed_eye() };
+                let seat = self.seated_eye(obj);
                 let goal = if up { path } else { seat };
                 let u = t/end;
                 let stride = if up { progress(0.29,end) } else { progress(0.,end*0.68) };
@@ -1079,7 +1144,7 @@ impl Room {
                 if riding {
                     self.hips = self.chair_hips();
                     let lean = lean_pulse(t/end);
-                    self.eye = self.hips+vec3(0.,1.22-0.044*lean,-0.095-0.065*lean);
+                    self.eye = self.hips+(seating::OFFICE_EYE-vec3(0.,0.044,0.065)*lean);
                     self.pitch = pitch-0.052*lean;
                 }
                 if at_end { self.pulled = out; }
@@ -1155,9 +1220,12 @@ impl Room {
     }
 
     pub(super) fn leave(&mut self, ctx: &egui::Context) {
+        #[cfg(all(windows,feature="vr"))]
+        {self.vr=Default::default();}
         self.stop_scene();
         self.chess.exit();
         self.apartment.suspend();
+        self.senses=Default::default();
         self.exit_monitor(ctx);
         self.phone.focus=0.;
         self.phone.turn=0.;
@@ -1187,7 +1255,11 @@ impl Room {
         if let Some(h)=&self.hand { self.sound("NylonTear",h.point); }
     }
 
-    pub(super) fn destroy(&self, gl: &eframe::glow::Context) { self.renderer.destroy(gl); }
+    pub(super) fn destroy(&mut self, gl: &eframe::glow::Context) {
+        #[cfg(all(windows,feature="vr"))]
+        self.vr.stop();
+        self.renderer.destroy(gl);
+    }
 
     pub(super) fn notice(&mut self, message: String) { self.displays.notice(message); }
 
@@ -1240,7 +1312,7 @@ impl Room {
     pub(super) fn paint_portrait(&self,p:&egui::Painter,rect:egui::Rect,
         (eye,matrix):(Vec3,Mat4),model:&Model) {
         // The portrait pass owns the avatar, including its hit mask and facial reactions.
-        let transform=render::avatar_transform(model,&self.resident,0.);
+        let transform=render::avatar_transform(model,&self.resident,0.,1.);
         self.renderer.paint(p,rect,self,eye,matrix,model,transform,false,None,true,None);
     }
 
@@ -1296,13 +1368,21 @@ impl Room {
         self.audio.get_or_insert_with(|| audio::Audio::start(reference.clone()));
         self.clock=(self.clock+dt)%6283.185;
         self.displays.tick_fans(dt);
-        let focused = ctx.input(|i| i.focused);
+        let focused = self.vr_active() || ctx.input(|i| i.focused);
         let panel=self.panel_open();
         let head_yaw=self.yaw-self.seat_yaw();
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() {self.vr_tick_doors(dt);} else {self.home.tick_doors(dt);}
+        #[cfg(not(all(windows,feature="vr")))]
+        self.home.tick_doors(dt);
         self.home.tick(dt,head_yaw,self.pitch);
         self.water_tick(dt);
         let [door,bath,_,_]=self.home.pose();
-        if let Some(error)=self.tv.tick(self.eye,self.rotation()*Vec3::NEG_Z,door>0.,bath>0.) { self.notice(error); }
+        #[cfg(any(windows,target_os="linux"))]
+        self.tv.cast_request(frame,&mut self.displays);
+        if let Some(error)=self.tv.tick(self.eye,self.rotation()*Vec3::NEG_Z,door>0.,bath>0.,self.vr_active().then(|| self.rotation()*Vec3::X)) { self.notice(error); }
+        #[cfg(all(windows,feature="vr"))]
+        self.vr.sync_cast_mirror(ctx,self.tv.sharing());
         let choosing=self.displays.choosing();
         if choosing {
             ctx.set_cursor_icon(egui::CursorIcon::Default);
@@ -1338,9 +1418,13 @@ impl Room {
             }
             self.reload_room(frame, force);
         }
+        #[cfg(any(windows,target_os="linux"))]
+        let tv_aim = focused && !blocked && !menu_open && (self.tv.watching || self.desktop_screen().is_some());
+        #[cfg(not(any(windows,target_os="linux")))]
+        let tv_aim = false;
         let cancel = !blocked && ctx.input_mut(|i| (!system || !i.modifiers.shift)
             && i.consume_key(egui::Modifiers::NONE, Key::Escape)
-            || (!native && !system && (bridge.is_some() || i.pointer.button_pressed(egui::PointerButton::Secondary))));
+            || (!tv_aim && !native && !system && (bridge.is_some() || i.pointer.button_pressed(egui::PointerButton::Secondary))));
         let return_click = native && ctx.input(|i| i.pointer.primary_clicked()
             && i.pointer.interact_pos().is_some_and(|p| Self::return_button(rect).contains(p)));
         let menu = focused && !blocked && cancel && self.wheel.is_none() && !monitoring;
@@ -1399,11 +1483,11 @@ impl Room {
                     self.open_phone();
                     return;
                 }
-                if self.remote.held {
+                if self.remote.held && (!tv_aim || inspect) {
                     self.remote_input(i,rect,inspect);
                     if inspect { return; }
                 }
-                if self.water.held.is_some() && i.pointer.primary_pressed() {self.squeeze_duck();}
+                if !tv_aim && self.water.held.is_some() && i.pointer.primary_pressed() {self.squeeze_duck();}
                 let sensitivity = self.settings.mouse_sensitivity;
                 // A proposal can be dismissed by walking away. Only an
                 // accepted scene owns the player's stance.
@@ -1469,6 +1553,9 @@ impl Room {
                 if pressed(i,Key::E) { self.open_wheel(i.time); }
             });
         }
+        // Project after applying the current frame's camera motion.
+        #[cfg(any(windows,target_os="linux"))]
+        self.desktop_tv_input(ctx, focused && !blocked && !menu_open && !cancel);
         self.task_lamp.reach=(self.task_lamp.reach+if self.task_lamp.dragging { dt*6. } else { -dt*8. }).clamp(0.,1.);
         if self.airtime>0. {
             let previous = self.jump_height();
@@ -1483,7 +1570,7 @@ impl Room {
                 self.sound(if walk::rug(floor)>0.5 { "RugLand" } else { "Land" },floor);
             }
         }
-        self.capture(ctx, focused && !self.panel_open() && !self.chess.viewing() && (!blocked || menu_open)
+        self.capture(ctx, !self.vr_active() && focused && !self.panel_open() && !self.chess.viewing() && (!blocked || menu_open)
             && !self.displays.choosing() && !self.pointer.native() && !self.pointer.phone());
         // Make room for the cup without leaving the launcher or the active app.
         let sipping=self.motion.as_ref().is_some_and(|m|m.action==Action::Drink);
@@ -1497,15 +1584,19 @@ impl Room {
         let fov = if self.pointer.panel().is_some() {
             2.*((0.89/aspect).max(0.34)/(self.eye.z+2.596)).atan()
         } else { self.phone.fov(self.settings.fov_degrees.to_radians(),aspect) };
-        let editing=self.decor.visible;
+        let editing=self.decor.visible && !self.vr_active();
         let (view_eye,matrix)=if editing { self.decor.camera(rect) }
             else if let control::Mode::System(i,_)=self.pointer {openani_os::camera(i,aspect)}
             else if self.tv.visible && self.tv.lampa() { tv::camera(aspect) }
             else { self.chess.camera(self.eye,self.rotation(),fov,aspect) };
-        if table_view && focused && !overlay { self.chess.input(ctx,rect,matrix); }
+        if table_view && focused && !overlay && !self.vr_active() { self.chess.input(ctx,rect,matrix); }
         let screens_visible=editing || self.home.sightline(view_eye,vec3(0.,1.23,-2.59),vec3(0.82,0.23,0.04));
         // The native CanvasTTY permission dialog temporarily owns keyboard focus.
         let cursor=if focused && (!self.pointer.phone() || self.phone.focus>=1.) {self.pointer.app()} else {None};
+        #[cfg(all(windows,feature="vr"))]
+        let cursor=if self.vr_active() && self.phone.held && self.displays.os.on(openani_os::Display::Phone) {
+            Some(openani_os::Display::Phone)
+        }else{cursor};
         self.displays.update(ctx,rect,matrix,(focused && screens_visible) || self.pointer.native(),cursor);
         if self.pointer.panel().is_some_and(|i| if self.system_cursor() {
             !self.displays.local(i) || self.seat!=Some(Object::Chair)
@@ -1515,7 +1606,7 @@ impl Room {
         }
         let (_,centre,half)=self.resident.volume(self.interactions.frame.as_deref());
         let agent=matrix*centre.extend(1.);
-        let visible=!editing && (self.carry.is_some() || (agent.w > -0.75 && agent.x.abs()<agent.w+1.85
+        let visible=(!editing || self.vr_active()) && (self.vr_active() || self.carry.is_some() || (agent.w > -0.75 && agent.x.abs()<agent.w+1.85
             && agent.y.abs()<agent.w+2.55 && self.home.sightline(view_eye,centre,half)));
         // Hands, held props and staged actions can still depend on off-camera anchors.
         let animate = visible || self.hand.is_some() || self.carry.is_some() || self.drink.service.is_some()
@@ -1523,9 +1614,15 @@ impl Room {
         // Picking uses the previous pose. Include the reach of an outstretched
         // arm and a sprint step before switching to the exact CPU surface.
         let distance = ((self.eye - centre).abs() - half).max(Vec3::ZERO);
-        let distant = distance.length_squared() > (self.settings.reach_m + 1.05).powi(2)
-            && self.hand.is_none() && self.carry.is_none() && self.hammer.is_none();
-        RoomView { rect, view_eye, matrix, visible, animate, distant, active, tv_input, overlay, panel, menu }
+        let distant = distance.length_squared() > (self.settings.reach_m + 1.05).powi(2);
+        // VR uses Rig::vr_skin_samples even at arm's length. Keep exact picking
+        // for desktop input and any interaction carried across the mode switch.
+        #[cfg(all(windows,feature="vr"))]
+        let allow_skinning = distant || self.vr_near_skinning();
+        #[cfg(not(all(windows,feature="vr")))]
+        let allow_skinning = distant;
+        let allow_skinning = allow_skinning && self.hand.is_none() && self.carry.is_none() && self.hammer.is_none();
+        RoomView { rect, view_eye, matrix, visible, animate, allow_skinning, active, tv_input, overlay, panel, menu }
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, view: RoomView, model: &Model,
@@ -1560,7 +1657,16 @@ impl Room {
         ui.painter().rect_filled(rect,0.,backdrop);
         let shutter=change.and_then(|c|c.room_shutter(ctx,model,transform,view_eye,self.resident.centre()))
             .filter(|_|visible);
-        self.renderer.paint(ui.painter(),rect,self,view_eye,matrix,model,transform,visible,surface,false,shutter);
+        self.observe_room(model,transform,dt);
+        #[cfg(all(windows,feature="vr"))]
+        self.vr_contacted();
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active(){
+            self.vr_overlay(model,transform,ctx.input(|i|i.time));
+        }
+        let mirrored=self.renderer.paint(ui.painter(),rect,self,view_eye,matrix,model,transform,visible,surface,false,shutter);
+        // The XR frame already includes its own overlays and projected censor.
+        if mirrored { return None; }
         if visible { render::censor(ui.painter(),rect,model,matrix*transform); }
         if active && !editing { self.placement_hud(ui.painter(),rect,matrix); }
         if editing {

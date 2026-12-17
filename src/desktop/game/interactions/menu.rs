@@ -143,6 +143,10 @@ impl Room {
             }
             true
         } else if c.menu==Page::SofaInvite && obj==Object::Sofa {
+            #[cfg(windows)]
+            if self.room_beside_available(){
+                return (true,vec![Action::Beside,Action::OnShoulder,Action::AtFeet,Action::Scene(Back)]);
+            }
             return (true,vec![Action::OnShoulder,Action::AtFeet,Action::Scene(Back)]);
         } else if let Page::Confirm(i)=c.menu {
             if c.library.entries.get(i).is_some_and(|s|self.at_scene(obj,i) && s.shared)

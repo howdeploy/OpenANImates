@@ -97,6 +97,11 @@ impl Room {
                 }
             } else if free && id=="bed" && r.resting { actions.push(Rise); }
             if id=="chess" && self.chess.agent_turn() { actions.push(Play); }
+            #[cfg(all(windows,feature="vr"))]
+            let point=if let Some(obj)=object.filter(|&o|self.vr_displaced(o)){
+                actions.retain(|a|matches!(a,Look));
+                self.vr_loose_location(obj,point)
+            }else{point};
             nodes.push(Node { id,object,point,state,actions });
         };
         add("room",None,Vec3::ZERO,Value::Null,&[]);
@@ -175,6 +180,28 @@ impl Room {
             if available.iter().any(|v| v=="coffee") { offer.push(ServeCoffee); }
         }
         add("mug",Some(Object::Mug),self.cup(),mug,&offer);
+        #[cfg(windows)]
+        if free {
+            if standing && self.room_can_lounge(){
+                nodes.push(Node{id:"bed_lounge",object:Some(Object::Bed),point:BED,
+                    state:json!({"pose":"rest on side, facing into the bedroom"}),actions:vec![Rest]});
+            }
+            if let Some(texting)=self.room_text_target(standing) {
+                nodes.push(Node{id:"phone_chat",object:None,point:r.position,state:json!({"texting":texting,"pose":"pretend to text on own phone"}),
+                    actions:vec![if texting {Rise}else{Rest}]});
+            }
+            if let Some((point,leaning))=self.room_wall_target(standing) {
+                nodes.push(Node{id:"living_wall",object:None,point,state:json!({"leaning":leaning,"pose":"lean against wall"}),
+                    actions:vec![if leaning {Rise}else{Rest}]});
+            }
+            for (id,object,point) in self.room_rest_places(){
+                let sitting=r.rest.is_some_and(|s|s.solo.is_some_and(|(o,_)|o==object));
+                if sitting || (standing && self.room_can_sit(object)) {
+                    nodes.push(Node{id,object:Some(object),point,state:json!({"seated":sitting,"pose":"sit on edge"}),
+                        actions:vec![if sitting {Rise}else{Rest}]});
+                }
+            }
+        }
         nodes
     }
 
@@ -191,7 +218,7 @@ impl Room {
             else if r.rest.is_some_and(|s|s.bath() && s.progress>0.) { "bathing" }
             else if r.bed>0. || r.rest.is_some_and(|s|s.progress>0.) { "resting" }
             else if self.holding() { "contact" } else { "idle" };
-        json!({"room":"studio","coordinates":"xyz metres, y up",
+        json!({"room":"studio","recent_interaction":self.room_observation(),"coordinates":"xyz metres, y up",
             "hour":self.settings.hour.unwrap_or_else(render::hour).floor() as u8,
             "mode":if self.apartment.autonomous { "autonomous" } else { "scripted" },
             "agent":{"xyz":position(r.centre()),"zone":super::home::zone(r.centre()),"activity":activity,"last_request":self.apartment.last,
@@ -222,6 +249,24 @@ impl Room {
                 return Err("Invalid scene command".into()),
             Wait=>self.resident.watch(None,7.),
             Look=>self.resident.watch(Some(node.point),4.5),
+            #[cfg(windows)]
+            Rest if node.id=="bed_lounge"=>{self.room_start_lounge()?;pending=true;}
+            #[cfg(windows)]
+            Rest|Rise if node.id=="phone_chat"=>{
+                self.room_set_texting(command.action==Rest)?;
+                pending=true;
+            }
+            #[cfg(windows)]
+            Rest|Rise if node.id=="living_wall"=>{
+                if command.action==Rise {self.room_release_wall();}else{self.room_start_wall(node.point)?;}
+                pending=true;
+            }
+            #[cfg(windows)]
+            Rest|Rise if matches!(node.id,"sofa_edge"|"bed_edge")=>{
+                if command.action==Rise {self.release_rest();}
+                else {self.room_start_sit(node.object.ok_or("Missing seat")?,node.point)?;}
+                pending=true;
+            }
             Rest|Rise=>{
                 self.resident.resting=command.action==Rest;
                 self.resident.redirect();
@@ -298,10 +343,16 @@ impl Room {
         enabled:bool,harness:&str,model:&str,chat:&crate::chat::Chat) {
         let autonomous=enabled && harness=="dsh" && chat.dsh.stock() && !model.trim().is_empty();
         let chess=self.chess.agent_turn();
+        #[cfg(windows)]
+        let free=free && !self.room_meditating();
         let can_plan=free && ready && !chat.busy() && self.carry.is_none() && self.drink.service.is_none() && self.resident.rest.is_none()
             && self.apartment.task.is_none() && self.pointer.looking() && !self.displays.choosing()
             && !self.panel_open() && self.motion.is_none() && self.wheel.is_none() && !self.task_lamp.dragging
             && !self.busy_hand() && self.airtime==0. && self.recline==0. && !self.invite;
+        #[cfg(windows)]
+        {
+            self.room_quiet_tick(can_plan && !chess && !self.chess.viewing() && !self.interactions.reserved(),dt);
+        }
         if self.apartment.autonomous!=autonomous {
             self.apartment.autonomous=autonomous;
             self.apartment.pending=None;
@@ -363,7 +414,18 @@ impl Room {
             if self.apartment.pending.is_some() { return; }
             self.apartment.unavailable=true;
         }
-        if self.apartment.local_routine() { self.run_routine(); }
+        if self.apartment.local_routine() {
+            #[cfg(windows)]
+            if self.room_due_rest(){
+                if self.room_try_lounge() && self.issue(&Command{action:Intent::Rest,target:"bed_lounge".into(),uci:None}).is_ok(){return;}
+                if self.room_phone_next() && self.issue(&Command{action:Intent::Rest,target:"phone_chat".into(),uci:None}).is_ok(){return;}
+                if self.room_wall_next() && self.issue(&Command{action:Intent::Rest,target:"living_wall".into(),uci:None}).is_ok(){return;}
+                for (id,_,_) in self.room_rest_places(){
+                    if self.issue(&Command{action:Intent::Rest,target:id.into(),uci:None}).is_ok(){return;}
+                }
+            }
+            self.run_routine();
+        }
     }
 
     // Independent of the player's Motion. An accepted order must reach its

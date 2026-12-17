@@ -175,7 +175,9 @@ impl Turn {
         }
         if !self.silent && self.synth.is_none() && self.ready.is_none() {
             let tail = &self.text[self.spoken..];
-            if let Some(end) = sentence_end(tail, self.final_text) {
+            let whole=cfg.tts_model=="codex-live" && cfg.tts_url=="http://127.0.0.1:17843/v1/audio/speech";
+            let end=if whole { (self.final_text && !tail.is_empty()).then_some(tail.len()) }else{sentence_end(tail,self.final_text)};
+            if let Some(end) = end {
                 let sentence = tail[..end].trim();
                 self.spoken += end;
                 if sentence.chars().any(char::is_alphanumeric) {

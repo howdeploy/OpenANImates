@@ -48,20 +48,63 @@ function pointerFeedback() {
   document.addEventListener('hover:enter',flash,true)
   document.addEventListener('click',flash,true)
 }
+let sink = '', pan = null
+// Runs in the isolated renderer world. Do not pipe cross-origin streams
+// through WebAudio: browsers can silently replace them with silence.
+function mixMedia(gain, sink, pan) {
+  globalThis.tvGain = gain
+  globalThis.tvSink = sink
+  globalThis.tvPan = pan
+  globalThis.tvApply ??= async e => {
+    if (!(e instanceof HTMLMediaElement)) return
+    e.volume = globalThis.tvGain
+    if (globalThis.tvPan !== null && !e.tvPanner && e.currentSrc) {
+      try {
+        const url = new URL(e.currentSrc)
+        if (url.origin === location.origin && ['blob:', 'https:', 'http:'].includes(url.protocol)
+            && 'setSinkId' in AudioContext.prototype) {
+          const ctx = globalThis.tvCtx ??= new AudioContext()
+          if (ctx.state === 'suspended') await ctx.resume()
+          if (ctx.state === 'running' && !e.tvPanner) {
+            const panner = ctx.createStereoPanner()
+            panner.connect(ctx.destination)
+            ctx.createMediaElementSource(e).connect(panner)
+            e.tvPanner = panner
+            e.tvRequested = undefined
+          }
+        }
+      } catch {}
+    }
+    const panner = e.tvPanner
+    const output = panner ? panner.context : e
+    if (panner) panner.pan.setTargetAtTime(globalThis.tvPan ?? 0, output.currentTime, .035)
+    const target = globalThis.tvSink
+    if (!output.setSinkId || output.tvRequested === target) return
+    if (!target && !output.sinkId) { output.tvRequested = ''; return }
+    output.tvRequested = target
+    try {
+      const dev = target && (await navigator.mediaDevices.enumerateDevices()).find(d=>d.kind==='audiooutput'&&d.label===target)
+      if (target === globalThis.tvSink) await output.setSinkId(dev?.deviceId || '')
+    } catch { output.tvRequested = undefined }
+  }
+  globalThis.tvPlay ??= e => globalThis.tvApply(e.target)
+  document.addEventListener('play',globalThis.tvPlay,true)
+  document.querySelectorAll('video,audio').forEach(globalThis.tvApply)
+}
 function volume(web) {
   web.setAudioMuted(gain===0)
-  // The page can replace the player when the selected episode changes.
-  web.executeJavaScriptInIsolatedWorld(197,[{code:
-    'globalThis.tvGain='+gain/100+';'+
-    'globalThis.tvApply ??= (e)=>{if(e instanceof HTMLMediaElement)e.volume=globalThis.tvGain};'+
-    'globalThis.tvPlay ??= (e)=>globalThis.tvApply(e.target);'+
-    'document.addEventListener("play",globalThis.tvPlay,true);'+
-    'document.querySelectorAll("video,audio").forEach(globalThis.tvApply);'
-  }]).catch(()=>{})
+  const args = JSON.stringify([gain/100,sink,pan])
+  web.executeJavaScriptInIsolatedWorld(197,[{code:'('+mixMedia.toString()+')(...'+args+')'}]).catch(()=>{})
 }
 async function control(web,c) {
   if (stopped || web.isDestroyed()) return
-  if (c.op==='volume' && Number.isInteger(c.value)) {
+  if (c.op==='pan') {
+    pan = Number.isInteger(c.value) ? Math.min(1, Math.max(-1, c.value / 100)) : null
+    volume(web)
+  } else if (c.op==='sink') {
+    sink=typeof c.name==='string'?c.name:''
+    volume(web)
+  } else if (c.op==='volume' && Number.isInteger(c.value)) {
     gain=Math.min(100,Math.max(0,c.value))
     volume(web)
   } else if (c.op==='paint' && drawing!==c.value) {

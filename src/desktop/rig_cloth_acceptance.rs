@@ -1219,7 +1219,7 @@ fn acceptance_ani_dress_pointer_foot_hold_and_release() {
     let mut nylon = super::super::nylon::Simulator::default();
     let mut grab = grab::Grab::default();
     let foot = Target::LeftFoot;
-    let first = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab);
+    let first = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab, false);
     let start = first.anchor(foot).unwrap();
     let sectors: Vec<_> = (0..24).map(Target::Hem).filter(|&target| first.anchor(target).is_some()).collect();
     assert!(!sectors.is_empty(), "dress has no visible hem anchors");
@@ -1236,7 +1236,7 @@ fn acceptance_ani_dress_pointer_foot_hold_and_release() {
         let goal = start + Vec3::new(0.12, 0.45, 0.25) * rig.scale * ramp;
         let reach = (30..120).contains(&frame).then_some((foot, goal));
         grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: state.now() });
-        let model = rig.frame_interactive(None, &state, reach, None, &mut nylon, &mut cloth, &mut grab);
+        let model = rig.frame_interactive(None, &state, reach, None, &mut nylon, &mut cloth, &mut grab, false);
         let current = hem(&model);
         let jump = current.iter().zip(previous).map(|(p, last)| p.distance(last) * 1000. / rig.scale).fold(0., f32::max);
         if (90..120).contains(&frame) {
@@ -1283,7 +1283,7 @@ fn acceptance_miyabi_pointer_lifts_keep_supporting_side_down() {
             let mut cloth = Simulation::default();
             let mut nylon = super::super::nylon::Simulator::default();
             let mut grab = grab::Grab::default();
-            let mut frame = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab);
+            let mut frame = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab, false);
             let start = frame.anchor(foot).unwrap();
             let sign = (start.x - frame.anchor(other).unwrap().x).signum();
             let mut support = Vec::new();
@@ -1347,7 +1347,7 @@ fn acceptance_miyabi_pointer_lifts_keep_supporting_side_down() {
                 let goal = start + Vec3::new(0.36 * sign, 0.62, 0.15) * rig.scale * ramp;
                 let reach = (30..110).contains(&tick).then_some((foot, goal));
                 grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: state.now() });
-                frame = rig.frame_interactive(None, &state, reach, None, &mut nylon, &mut cloth, &mut grab);
+                frame = rig.frame_interactive(None, &state, reach, None, &mut nylon, &mut cloth, &mut grab, false);
                 let hip = frame.ground.unwrap().0;
                 if (30..110).contains(&tick) {
                     let (points, bodies) = cloth.rendered_cloth(part.vertex_group);
@@ -1401,17 +1401,17 @@ fn acceptance_press_hem_keeps_displayed_pose() {
         let mut cloth = Simulation::default();
         let mut nylon = super::super::nylon::Simulator::default();
         let mut grab = grab::Grab::default();
-        let mut frame = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab);
+        let mut frame = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab, false);
         for i in 0..45 {
             state.advance(16);
             rig.warmup = Some((i as f32 * 0.016, 1.));
-            frame = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab);
+            frame = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut cloth, &mut grab, false);
         }
         let hem: Vec<_> = (0..24).map(Target::Hem).filter_map(|t| Some((t, frame.anchor(t)?))).collect();
         let &(target, visible) = hem.first().unwrap();
         let hip = frame.ground.unwrap().0;
         state.press(target).unwrap();
-        let next = rig.frame_interactive(None, &state, Some((target, visible)), None, &mut nylon, &mut cloth, &mut grab);
+        let next = rig.frame_interactive(None, &state, Some((target, visible)), None, &mut nylon, &mut cloth, &mut grab, false);
         let hip_jump = next.ground.unwrap().0.distance(hip) * 1000. / rig.scale;
         let max_jump = hem.iter().map(|&(t, p)| next.anchor(t).unwrap().distance(p) * 1000. / rig.scale).fold(0., f32::max);
         println!("{} press without moving: hips {hip_jump:.2} mm, largest hem displacement {max_jump:.2} mm", path.display());
@@ -1522,7 +1522,7 @@ fn acceptance_miyabi_and_ryuko_shoulders_and_coat_physics() {
         let mut grab = grab::Grab::default();
         let mut show = |s: &Companion, reach| {
             grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(360.), now_ms: s.now() });
-            rig.frame_interactive(None, s, reach, None, &mut nylon, &mut cloth, &mut grab)
+            rig.frame_interactive(None, s, reach, None, &mut nylon, &mut cloth, &mut grab, false)
         };
 
         // Idle settle: 120 frames, measure last 30 frames velocity (must settle without 30 Hz buzz).
@@ -1584,7 +1584,7 @@ fn repro_idle_cloth_twitch() {
     let mut grab = grab::Grab::default();
     let mut show = |s: &Companion, reach| {
         grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(360.), now_ms: s.now() });
-        rig.frame_interactive(None, s, reach, None, &mut nylon, &mut cloth, &mut grab)
+        rig.frame_interactive(None, s, reach, None, &mut nylon, &mut cloth, &mut grab, false)
     };
 
     let mut frames = Vec::with_capacity(150);

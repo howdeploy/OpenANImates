@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenANImates VR review"
+  short_description: "Audit room controls, avatar contact and tracking loss"
+  default_prompt: "Use $room-vr-review to audit the OpenANImates VR room and its desktop fallback."

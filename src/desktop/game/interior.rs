@@ -25,6 +25,8 @@ pub(super) struct Scene {
     pub indices: Vec<u32>,
     pub sections: Vec<Section>,
     pub transparent: Vec<(i32,u16)>,
+    #[cfg(windows)]
+    pub phone_start:i32,
     pub opaque: i32,
     pub body_start: i32,
     pub water_start: i32,
@@ -82,8 +84,10 @@ impl Section {
             "MediaUnit"|"Console"|"Television"|"Workbench"|"Sofa"|"ThrowA"|"ThrowB"|
             "EntryShell"|"EntryFloor"|"Entrance"|"HallRockers"|"HallCurtains"=>LIVING,
             "BathDoor"|"HallLights"=>LIVING|BATH,
+            #[cfg(all(windows,feature="vr"))]
+            "Book0"|"Book1"|"Game0"|"Game1"|"Game2"|"ChessLid"|"Ashtray"|"Lighter"|"Lid"|"Pack"|"PackLid"=>BEDROOM|LIVING|BATH,
             "Roof"|"DoorTrim"|"StudioDoor"|"Cup"|"Liquid"|"Remote"|"Pot"|"Stream"|
-            "Stick"|"Ember"|"Smoke"|"Phone"=>BEDROOM|LIVING|BATH,
+            "Stick"|"Ember"|"Smoke"|"Phone"|"Tableware"=>BEDROOM|LIVING|BATH,
             _ if hi.z<=3.01 || outside=>BEDROOM,
             _=>BEDROOM|LIVING|BATH,
         };
@@ -165,6 +169,10 @@ impl Scene {
                     hi=hi.max(vec3(x,y,z));
                     vertices.push([x,y,z,nx,ny,nz,u,v,r as f32/255.,g as f32/255.,b as f32/255.,
                         material as f32,part as f32,near,wide]);
+                    #[cfg(all(windows,feature="vr"))]
+                    if let Some(key)=super::vr::tableware::binding(name,tag,vec3(x,y,z)){
+                        vertices.last_mut().unwrap()[12]=key;
+                    }
                 }
                 let destination = match kind {
                     "water" if name=="BathWater" => &mut water,
@@ -179,6 +187,8 @@ impl Scene {
                     if i>=count { return Err(format!("{name}: vertex index out of bounds")); }
                     destination.push(id+i);
                 }
+                #[cfg(all(windows,feature="vr"))]
+                super::vr::tableware::bind(name,tag,&mut vertices[id as usize..],&destination[start..],id);
                 // Bake the small tray layout once. Solid filters use U for
                 // their visibility threshold, so the batch never needs rebuilding.
                 if name=="Stub" {
@@ -218,6 +228,14 @@ impl Scene {
                     }
                 }
             }
+            #[cfg(all(windows,feature="vr"))]
+            if indices.len()>first {
+                let split=super::vr::tableware::separate(&vertices,&mut indices[first..]);
+                if split>0 {
+                    sections.push(Section::new("Tableware",95,lo,hi,(first+split) as i32,variants));
+                }
+                if first+split==indices.len(){continue;}
+            }
             if indices.len()>first {
                 sections.push(Section::new(name,part,lo,hi,indices.len() as i32,variants));
             }
@@ -230,6 +248,8 @@ impl Scene {
             }
         }
         if indices.is_empty() { return Err("empty room".into()); }
+        #[cfg(windows)]
+        let phone_start=indices.len() as i32;
         super::phone::append(&mut vertices,&mut indices);
         sections.push(Section::new("Phone",94,Vec3::ZERO,Vec3::ZERO,indices.len() as i32,u16::MAX));
         for face in hammer::mesh() {
@@ -250,7 +270,9 @@ impl Scene {
         indices.append(&mut water);
         let mist_start=indices.len() as i32;
         indices.append(&mut mist);
-        Ok(Self { vertices, indices, sections, transparent:glass_ranges, opaque, body_start, water_start, mist_start })
+        Ok(Self { vertices, indices, sections, transparent:glass_ranges,
+            #[cfg(windows)]
+            phone_start, opaque, body_start, water_start, mist_start })
     }
 }
 
@@ -307,7 +329,7 @@ impl Room {
         if self.reach_offset(point,facing)< -0.012 { HandSide::Left } else { HandSide::Right }
     }
 
-    fn curtain_grip(&self,eye:Vec3)->Vec3 {
+    pub(super) fn curtain_grip(&self,eye:Vec3)->Vec3 {
         // The last raised pleat, including the same window gust as room.vert.
         let panel=if eye.z < -1.6 { -1. } else { 1. };
         let z=-1.6+panel*(1.15-1.159*0.99*(0.22+0.78*self.curtain));
@@ -402,7 +424,7 @@ pub(super) struct Pose {
     pub water: [f32;4],
     pub filling: bool,
     pub ducks: [Mat4;2],
-    pub ripples: [[f32;4];2],
+    pub ripples: [[f32;4];6],
     pub papers: [[f32;4];4],
     pub floors: [[f32;4];4],
     pub variants: u16,
@@ -419,7 +441,11 @@ pub(super) struct Pose {
     pub props: [f32;4],
     pub computer: [f32;4],
     pub remote: Mat4,
+    #[cfg(windows)]
+    pub companion_phone:Option<Mat4>,
     pub phone: Mat4,
+    #[cfg(all(windows,feature="vr"))]
+    pub kitchen: [Mat4;super::vr::tableware::COUNT],
     pub buttons: [f32;4],
     pub landing: [[f32;4];super::placement::LANDINGS],
     pub clock: f32,
@@ -474,8 +500,12 @@ impl Pose {
             mist:room.kit.mist.map(|v|v.to_array()),
             props:[draw,room.kit.stubs as f32,room.speaker.level(),0.],
             computer:room.displays.case_pose(),
+            #[cfg(windows)]
+            companion_phone:room.room_companion_phone(model,transform),
             remote:room.remote_pose(),phone,buttons:room.remote.buttons(),landing:room.landings(),
             clock:room.clock,
+            #[cfg(all(windows,feature="vr"))]
+            kitchen:[Mat4::IDENTITY;super::vr::tableware::COUNT],
             body: room.body_pose(),
             drawers: [room.drawers[0],room.drawers[1],room.drawers[2],0.],
             seated: [room.sitting,if bag.is_some() { -0.332 } else if room.on_bed { 0. }

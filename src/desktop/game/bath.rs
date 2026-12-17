@@ -12,7 +12,9 @@ pub(super) struct Water {
     pub ducks:bool,
     pub filling:bool,
     pub held:Option<usize>,
-    pub ripples:[[f32;4];2], // world XZ, age in seconds, amplitude
+    #[cfg(all(windows,feature="vr"))]
+    pub vr_detached:[bool;2],
+    pub ripples:[[f32;4];6], // world XZ, age in seconds, amplitude
     level:f32,
     show:f32,
     toys:[Duck;2],
@@ -41,7 +43,12 @@ fn inside(p:Vec2,level:f32,size:f32)->Vec2 {
 }
 
 impl Water {
-    fn height(&self)->f32 { 0.12+0.31*smooth(self.level) }
+    pub(super) fn ripple(&mut self,at:Vec3,strength:f32) {
+        self.ripples.rotate_right(1);
+        self.ripples[0]=[at.x,at.z,0.,strength];
+    }
+
+    pub(super) fn height(&self)->f32 { 0.12+0.31*smooth(self.level) }
 
     // Use linear progress for the recording, even though the surface eases in and out.
     pub(super) fn flow(&self)->Option<(&'static str,Vec3,f32)> {
@@ -56,12 +63,31 @@ impl Water {
 
     pub fn airborne(&self)->bool { self.toys.iter().any(|d|d.flying) }
 
+    fn detached(&self,i:usize)->bool {
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_detached[i]{return true;}
+        self.held==Some(i)
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn push_water(&mut self,p:Vec3,velocity:Vec3) {
+        for i in 0..2 {
+            if self.detached(i) || self.toys[i].flying {continue}
+            let distance=self.toys[i].at.xz().distance(p.xz());
+            let influence=(1.-distance/0.30).clamp(0.,1.);
+            let wave=velocity.clamp_length_max(1.6)*influence;
+            self.toys[i].velocity+=wave*0.19;
+            self.toys[i].spin+=wave.x-wave.z;
+        }
+    }
+
     fn step(&mut self,dt:f32,time:f32,guest:Option<Vec3>)->Option<(Vec3,f32,&'static str)> {
         let level=smooth(self.level);
         let h=self.height();
         let mut hit=None;
+        let detached=[self.detached(0),self.detached(1)];
         for (i,d) in self.toys.iter_mut().enumerate() {
-            if self.held==Some(i) {continue;}
+            if detached[i] {continue;}
             let size=SIZE[i];
             if d.flying {
                 d.velocity.y-=9.81*dt;
@@ -91,7 +117,7 @@ impl Water {
 
         // Separate toys in the horizontal plane. Do not deflect one in flight
         // or move the player's wrist when the other one drifts underneath.
-        if self.held.is_none() && !self.airborne() {
+        if !detached.contains(&true) && !self.airborne() {
             let [a,b]=&mut self.toys;
             let delta=a.at.xz()-b.at.xz();
             let overlap=0.169-delta.length();
@@ -102,7 +128,7 @@ impl Water {
             }
         }
         for (i,d) in self.toys.iter_mut().enumerate() {
-            if self.held==Some(i) || d.flying {continue;}
+            if detached[i] || d.flying {continue;}
             let mut at=d.at.xz();
             if self.soak>0.74 {
                 // The knees break the surface as the second bather sits down.
@@ -162,8 +188,7 @@ impl Room {
 
     pub(super) fn bath_splash(&mut self,at:Vec3,strength:f32,cue:&str) {
         let pos=vec3(at.x,self.water.height(),at.z);
-        self.water.ripples[1]=self.water.ripples[0];
-        self.water.ripples[0]=[at.x,at.z,0.,strength];
+        self.water.ripple(at,strength);
         self.sound(cue,pos);
     }
 
@@ -191,8 +216,10 @@ impl Room {
         self.bath_splash(BATH,0.43,if show {"BathDucks"} else {"BathLift"});
     }
 
-    fn reachable_ducks(&self)->impl Iterator<Item=(usize,Vec3)>+'_ {
+    pub(super) fn reachable_ducks(&self)->impl Iterator<Item=(usize,Vec3)>+'_ {
         self.water.toys.iter().enumerate().filter_map(move |(i,d)|{
+            #[cfg(all(windows,feature="vr"))]
+            if self.water.vr_detached[i] || self.vr_duck_position(i).is_some(){return None;}
             let delta=d.at+Vec3::Y*0.064*SIZE[i]-self.eye;
             (self.water.ducks && self.water.show>=0.95 && !d.flying && !self.busy_hand()
                 && d.at.y>=self.water.height()-0.033 && delta.length()<self.settings.reach_m).then_some((i,delta))
@@ -235,6 +262,23 @@ impl Room {
         (self.body_space.grip(self.eye,at,0.077),self.yaw-side*0.66)
     }
 
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_drop_duck(&mut self,i:usize,at:Vec3){
+        self.vr_float_duck(i,at,Vec3::ZERO);
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_float_duck(&mut self,i:usize,at:Vec3,velocity:Vec3){
+        let xz=inside(at.xz(),smooth(self.water.level),SIZE[i]);
+        let start=vec3(xz.x,at.y.max(self.water.height()+0.065),xz.y);
+        self.water.toys[i]=Duck{at:start,flying:true,velocity:velocity.clamp_length_max(3.),..Default::default()};
+        self.water.vr_detached[i]=false;
+        if self.water.held==Some(i) {
+            self.water.held=None;
+            self.water.squeeze=0.;
+        }
+    }
+
     pub(super) fn duck_step(&mut self,action:Action,prev:f32,t:f32) {
         match action {
             Action::TakeDuck(i) if prev<CATCH && t>=CATCH=>{
@@ -266,6 +310,26 @@ impl Room {
         }
     }
 
+    fn duck_rest(&self,i:usize,show:f32)->(Vec3,f32,f32) {
+        let d=&self.water.toys[i];
+        let roll=if d.flying {d.velocity.y*0.165} else {
+            0.066*(self.clock*2.3+i as f32*1.4).sin()+d.velocity.y*0.36
+        };
+        (d.at+Vec3::Y*((1.-show)*0.136),d.yaw,roll)
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_floating_duck(&self,i:usize)->Option<Mat4> {
+        (self.water.ducks && self.water.show>=0.95 && !self.water.detached(i) && !self.water.toys[i].flying)
+            .then(||self.vr_duck_rest(i))
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_duck_rest(&self,i:usize)->Mat4 {
+        let (at,yaw,roll)=self.duck_rest(i,smooth(self.water.show));
+        Mat4::from_rotation_translation(Quat::from_rotation_y(yaw)*Quat::from_rotation_x(roll),at)
+    }
+
     pub(super) fn duck_pose(&self,pose:&mut super::interior::Pose) {
         if self.water.show<=0. {return;}
         let m=self.motion.as_ref();
@@ -274,13 +338,9 @@ impl Room {
         let (hand_at,hand_yaw)=self.duck_grip(toss.map_or(0.,|m|m.time));
         let pressure=ease((0.31-self.water.squeeze)/0.068)*ease(self.water.squeeze/0.177);
         let show=smooth(self.water.show);
-        for (i,d) in self.water.toys.iter().enumerate() {
+        for i in 0..self.water.toys.len() {
             let held=self.water.held==Some(i);
-            let mut at=d.at+Vec3::Y*((1.-show)*0.136);
-            let mut yaw=d.yaw;
-            let mut roll=if d.flying {d.velocity.y*0.165} else {
-                0.066*(self.clock*2.3+i as f32*1.4).sin()+d.velocity.y*0.36
-            };
+            let (mut at,mut yaw,mut roll)=self.duck_rest(i,show);
             if held {
                 let u=take.map_or(1.,|(_,t)|ease((t-CATCH)/0.52));
                 at=at.lerp(hand_at,u)+Vec3::Y*(0.142*(u*std::f32::consts::PI).sin());

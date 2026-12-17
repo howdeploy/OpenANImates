@@ -1,0 +1,4 @@
+interface:
+  display_name: "Room Interactions"
+  short_description: "Keep PC and VR interactions consistent and testable"
+  default_prompt: "Use $room-interactions to implement and verify shared desktop and VR room interactions."

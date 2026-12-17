@@ -5,7 +5,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Stroke, vec2};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Surface { Desk, Table, Cabinet, Dining, Kitchen }
 
-const PLACES: [Surface; 5] = [Surface::Desk, Surface::Table, Surface::Cabinet,Surface::Dining,Surface::Kitchen];
+pub(super) const PLACES: [Surface; 5] = [Surface::Desk, Surface::Table, Surface::Cabinet,Surface::Dining,Surface::Kitchen];
 pub(super) const LANDINGS:usize=super::phone::SPOTS.len()+PLACES.len();
 
 #[derive(Clone,Copy)]
@@ -29,12 +29,42 @@ impl Socket {
 /// Short chains of overlapping spheres follow the final pose, including on the sofa.
 /// Only hand-held objects use these clearances. Furniture sockets stay fixed.
 #[derive(Default)]
-pub(super) struct BodySpace(Vec<(Vec3,f32)>);
+pub(super) struct BodySpace(Vec<(Vec3,f32)>,#[cfg(all(windows,feature="vr"))] pub(super) Vec<(Vec3,f32)>);
 
 impl BodySpace {
+    // PC props use generous clearance. For VR the joint itself supplies the padding.
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_spheres(&self)->impl Iterator<Item=(Vec3,f32)> + '_ {
+        let detailed=!self.1.is_empty();
+        let spheres=if detailed {&self.1} else {&self.0};
+        spheres.iter().map(move |&(p,r)| (p,r*if detailed {1.} else if r>0.14 {0.72} else if r>=0.13 {1.0} else {0.82}))
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_step(&self,eye:Vec3,next:Vec3)->Option<bool>{
+        if self.0.is_empty() && self.1.is_empty(){return None;}
+        let clearance=|p:Vec3| self.vr_spheres().map(|(c,r)|{
+            let d=p-c;
+            d.x.hypot(d.z)-r
+        }).fold(f32::INFINITY,f32::min);
+        let gap=clearance(next);
+        Some(gap>=0.105 || gap>clearance(eye))
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn vr_surface_point(&self,point:Vec3,radius:f32)->Option<(Vec3,f32)> {
+        self.vr_spheres().filter_map(|(centre,r)|{
+            let d=point-centre;
+            let gap=d.length()-r-radius;
+            (gap<=0.009).then(|| (centre+d.normalize_or_zero()*r,gap.abs()))
+        }).min_by(|a,b|a.1.total_cmp(&b.1))
+    }
+
     pub fn update(&mut self,model:&super::Model,transform:Mat4,eye:Vec3) {
         use crate::Target::*;
         self.0.clear();
+        #[cfg(all(windows,feature="vr"))]
+        self.1.clear();
         let at=|p|transform.transform_point3(p);
         let Some(hips)=model.anchor(Backside).or_else(||model.ground.map(|g|g.0)).map(at) else {return;};
         let Some(head)=model.anchor(Head).map(at) else {return;};

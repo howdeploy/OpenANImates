@@ -14,6 +14,8 @@ fn main() -> eframe::Result {
     #[cfg(not(target_os = "linux"))]
     let app_id = "OpenANImates";
     let options = eframe::NativeOptions {
+        #[cfg(all(windows,feature="vr"))]
+        vsync: std::env::var("OPENANIMATES_VR").as_deref()!=Ok("1"),
         viewport: eframe::egui::ViewportBuilder::default()
             .with_app_id(app_id)
             .with_window_type(eframe::egui::X11WindowType::Utility)

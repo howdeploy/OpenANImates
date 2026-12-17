@@ -14,6 +14,10 @@ pub(super) const SOFA_HIPS:Vec3=vec3(SOFA.x+0.045,0.,SOFA.z+0.17);
 #[derive(Clone,Copy)]
 pub(super) struct Rest {
     pub kind:Action,
+    #[cfg(windows)]
+    pub solo:Option<(Object,f32)>,
+    #[cfg(windows)]
+    pub beside_turn:bool,
     pub progress:f32,
     pub leaving:bool,
     pub recline:f32,
@@ -40,11 +44,23 @@ fn cross_rim(t:f32,travel:Vec3)->Vec3 {
 }
 
 impl Rest {
+    #[cfg(windows)]
+    pub fn seated(object:Object,edge:Vec3)->Self{
+        Self{kind:Action::Sit,beside_turn:false,solo:Some((object,0.)),edge,side:1.,heading:FRAC_PI_2,
+            feet_down:true,recline:0.,change_side:None,progress:0.,leaving:false,
+            wait:0.,covered:false,blanket:0.}
+    }
+    #[cfg(windows)]
+    pub fn edge_side_positive(self)->bool{self.side>0.}
     pub fn bath(self)->bool { self.kind==Action::InviteBath }
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn settled_in_bath(self)->bool {
+        self.bath() && self.progress>=0.99 && !self.leaving && self.change_side.is_none()
+    }
     pub fn tandem(self)->bool { self.bath() && self.side<0. && self.change_side.is_none() }
-    pub fn sofa(self)->bool { matches!(self.kind,Action::OnShoulder|Action::AtFeet|Action::Lie) }
+    pub fn sofa(self)->bool { matches!(self.kind,Action::Beside|Action::OnShoulder|Action::AtFeet|Action::Lie) }
     fn aisle(self)->Vec3 {
-        self.edge+Vec3::X*if self.bath() { -0.49 } else { 0.585 }
+        vec3(self.edge.x,0.,self.edge.z)+Vec3::X*if self.bath() { -0.49 } else { 0.585 }
     }
 
     pub fn blanket_pressure(self)->f32 {
@@ -107,6 +123,7 @@ impl super::walk::Resident {
                 end.x=SOFA.x+0.505;
                 end.y=SOFA.y+0.012;
             }
+            if self.rest.is_some_and(|s|s.kind==Action::Beside) {end=edge;}
             pivot+=(end-edge)*swing;
         }
         let local=Quat::from_rotation_y(-yaw);
@@ -163,7 +180,7 @@ impl Room {
 
     pub(super) fn guest_action(&self)->Option<Action> {
         let slot=self.resident.rest?;
-        if self.seat!=Some(Object::Sofa) || !slot.sofa() || slot.leaving || slot.progress<1.
+        if slot.kind==Action::Beside || self.seat!=Some(Object::Sofa) || !slot.sofa() || slot.leaving || slot.progress<1.
             || self.busy_hand() || self.motion.is_some() {return None;}
         Some(if slot.covered {Action::UncoverGuest} else {Action::CoverGuest})
     }
@@ -325,12 +342,17 @@ impl Room {
             Action::InviteBath=>GUEST_RIM,
             Action::Lie if feet_down=>vec3(SOFA.x+0.473,0.,SOFA_HIPS.z),
             Action::Lie=>vec3(SOFA.x+0.473,0.,SOFA.z+if self.standing.z>SOFA.z {-0.60} else {0.60}),
+            Action::Beside=>vec3(SOFA.x+0.473,0.,self.hips.z+side*0.91),
             Action::AtFeet=>vec3(SOFA.x+0.473,0.,self.hips.z+side*0.81),
             _=>vec3(SOFA.x+0.473,0.,self.hips.z+side*0.56),
         };
         self.resident.stop_walking();
         let side=if kind==Action::InviteBath {1.} else {side};
         self.resident.rest=Some(Rest {kind,edge,side,heading,feet_down,recline:0.,
+            #[cfg(windows)]
+            solo:None,
+            #[cfg(windows)]
+            beside_turn:kind==Action::Beside && getrandom::fill(&mut variant).is_ok() && variant[0]&1!=0,
             change_side:None,progress:0.,leaving:false,wait:0.,covered:false,blanket:0.});
         if let Some(audio)=&self.audio {
             audio.prepare(if kind==Action::InviteBath { Object::Bath } else { Object::Sofa });
@@ -345,6 +367,14 @@ impl Room {
     // and pivot steps still own the approach, including automatic doors.
     pub(super) fn rest_step(&mut self,dt:f32)->bool {
         let Some(mut slot)=self.resident.rest else { return false; };
+        #[cfg(windows)]
+        if let Some((object,elapsed))=&mut slot.solo {
+            if slot.progress>=0.34 {*elapsed+=dt;}
+            if *elapsed>=12.5 || self.seat==Some(*object) || self.invite || self.drink.service.is_some() {
+                slot.leaving=true;
+            }
+            self.resident.rest=Some(slot);
+        }
         if slot.sofa() {
             if !self.on_sofa() || self.stand_requested {slot.leaving=true;}
             if slot.leaving && slot.blanket>0. {
@@ -373,6 +403,10 @@ impl Room {
                     let end=path.back().copied().unwrap_or(at);
                     let facing=end+Quat::from_rotation_y(slot.heading)*Vec3::Z;
                     self.resident.approach(facing,path,self.settings.agent_stride_m);
+                } else if slot.kind==Action::Sit {
+                    self.resident.rest=None;
+                    self.resident.stop_walking();
+                    return false;
                 } else if slot.wait>15. {
                     self.resident.rest=None;
                     self.resident.stop_walking();
@@ -421,6 +455,8 @@ impl Room {
             slot.progress=(old+dt/duration*if slot.leaving {-1.12} else {1.}).clamp(0.,1.);
             if slot.progress>=1. {slot.change_side=None;}
         }
+        #[cfg(windows)]
+        if slot.solo.is_some() {slot.progress=slot.progress.min(0.34);}
         self.resident.rest=Some(slot);
         if slot.progress==0. { return true; }
         let at=slot.edge+Vec3::Y*0.61;

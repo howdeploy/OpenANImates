@@ -2691,8 +2691,13 @@ impl Stir {
     }
 }
 
+#[cfg(all(windows,feature="vr"))]
+#[path="../vr/hand_field.rs"]
+pub(super) mod hand_field;
 #[derive(Default)]
 pub(super) struct Simulation {
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) hand_field:hand_field::Field,
     physics: crate::profile::PhysicsSettings,
     chest_touch: Option<(crate::Target, Vec3)>,
     wind: Wind,
@@ -2871,6 +2876,8 @@ impl Simulation {
         if let Some(cloth) = self.cloths.get_mut(&id) { cloth.grab = None; }
     }
     pub fn reset(&mut self) {
+        #[cfg(all(windows,feature="vr"))]
+        self.hand_field.clear();
         self.cloths.clear();
         self.strands.clear();
         self.wind = Wind::default();
@@ -2889,6 +2896,9 @@ impl Simulation {
 
     pub fn begin(&mut self, now: u64) {
         self.steps.advance(self.last.map(|last| now.saturating_sub(last)));
+        #[cfg(all(windows,feature="vr"))]
+        self.hand_field.sample(self.last.is_none_or(|last|now.saturating_sub(last)>100),
+            self.steps.samples(now,1).last().map_or(0.,|s|s.0));
         self.last = Some(now);
         self.now = now;
     }
@@ -3164,7 +3174,11 @@ impl Simulation {
         let mut last_pass_touched = vec![false; node_count];
         let mut touched_lifted = vec![0.0f32; node_count];
         let mut contact_disp = vec![Vec3::ZERO; node_count];
+        #[cfg(all(windows,feature="vr"))]
+        let mut hand_time=0.;
         for (t, time, tick_end, frame_end) in self.steps.samples(self.now, subdiv) {
+            #[cfg(all(windows,feature="vr"))]
+            let hand_start=std::mem::replace(&mut hand_time,t);
             between_into(&cloth.bodies, bodies, t, &mut colliders);
             let carried = cloth.turn.slerp(turned, t);
             let mut lifted_cols = Vec::new();
@@ -3548,6 +3562,14 @@ impl Simulation {
                     // Collider contact projections modify `cloth.points[i]` ONLY (never `vel_ref[i]`).
                     let mut pass_hit = false;
                     let mut world = cloth.points[i] + offset(i);
+                    #[cfg(all(windows,feature="vr"))]
+                    if let Some((push,travel))=self.hand_field.cloth(world,node.radius,if pass==0{hand_start}else{t},t) {
+                        world+=push;
+                        contact_n[i]=push.normalize_or_zero();
+                        contact_disp[i]=travel;
+                        touched[i]=true;
+                        pass_hit=true;
+                    }
                     for thigh in thigh_supports.iter().flatten() {
                         if let Some((tn, tdisp)) = thigh.project(&mut world, node.rest, node.out_rest, node.radius) {
                             contact_n[i] = tn;
@@ -4154,7 +4176,11 @@ impl Simulation {
         let mut contact_normal = vec![Vec3::ZERO; chain.bones.len()];
         let mut restored_shift = vec![Vec3::ZERO; chain.bones.len()];
         let mut prev_center = strand.center_pos;
+        #[cfg(all(windows,feature="vr"))]
+        let mut hand_time=0.;
         for (t, time, tick_end, frame_end) in self.steps.samples(self.now, subdivisions) {
+            #[cfg(all(windows,feature="vr"))]
+            let hand_start=std::mem::replace(&mut hand_time,t);
             let cur_center = strand.center_pos.lerp(center_now, t);
             let center_step = if chain.center.is_some() { cur_center - prev_center } else { Vec3::ZERO };
             prev_center = cur_center;
@@ -4473,6 +4499,20 @@ impl Simulation {
                     } else {
                         aim(strand.points[i], 0.)
                     };
+                    // Preserve bone length and resolve the body after the hand.
+                    // Secondary bust chains already have a separate local response.
+                    #[cfg(all(windows,feature="vr"))]
+                    if !is_breast {
+                        let base=strand.points[p];
+                        if let Some(push)=self.hand_field.strand(base,point,bone.radius,if pass==0{hand_start}else{t},t) {
+                            if let Some(dir)=(point+push-base).try_normalize(){
+                                point=base+towards(dir,reference,0.,cone_limit)*span;
+                                touched[i]=true;
+                                any_contact=true;
+                                contact_normal[i]+=push.normalize_or_zero();
+                            }
+                        }
+                    }
                     let hung = point - strand.points[bone.root];
                     let base_near = bone.tether * (1. - fabric.compression.clamp(0., 1.));
                     let near = if touched[i] { base_near * 0.62 } else { base_near };
@@ -4870,6 +4910,26 @@ mod stand {
     fn hem(points: &[Vec3]) -> Vec3 { points[(ROWS - 1) * COLS..].iter().copied().sum::<Vec3>() / COLS as f32 }
     fn apart(a: &[Vec3], b: &[Vec3]) -> f32 { a.iter().zip(b).map(|(p, q)| p.distance(*q)).fold(0., f32::max) }
 
+    #[cfg(all(windows,feature="vr"))]
+    #[test]
+    fn vr_contact_moves_free_hem_without_displacing_waist() {
+        let mut a=Run::new();
+        let mut b=Run::new();
+        for n in 0..24 {
+            let (_,base)=a.frame(Quat::IDENTITY,Vec3::ZERO,None);
+            if n>=8 {
+                let p=base[(ROWS-1)*COLS];
+                b.simulation.hand_field.input(Vec3::ZERO,1.)[0].push((p-Vec3::Y*0.012,0.038));
+            }
+            let (_,pressed)=b.frame(Quat::IDENTITY,Vec3::ZERO,None);
+            assert!(pressed.iter().all(|p|p.is_finite()));
+            if n==23 {
+                assert!(apart(&pressed,&base)>0.003);
+                assert!(apart(&pressed[..COLS],&base[..COLS])<0.001);
+            }
+        }
+    }
+
     #[test]
     fn balancing_on_one_leg_does_not_restart_waistband_swing() {
         let mut run = Run::new();
@@ -5082,6 +5142,28 @@ mod strands {
             let zones = vec![None; world.len()];
             self.simulation.sway(1, &self.chain, &mut world, &[], &zones);
             (rigid, tips(&world))
+        }
+    }
+
+    #[cfg(all(windows,feature="vr"))]
+    #[test]
+    fn vr_contact_deflects_strands_and_sleeves() {
+        for kind in [PhysicsKind::Hair,PhysicsKind::EarsTails,PhysicsKind::UpperCloth,PhysicsKind::LowerCloth] {
+            let mut a=Run::new(fabrics().into_iter().nth(1).unwrap().1);
+            let mut b=Run::new(fabrics().into_iter().nth(1).unwrap().1);
+            a.chain.kind=kind;
+            b.chain.kind=kind;
+            let mut moved=0f32;
+            for n in 0..32 {
+                let (_,base)=a.frame(Quat::IDENTITY,Vec3::ZERO);
+                if n>=8 {
+                    b.simulation.hand_field.input(Vec3::ZERO,1.)[1].push((base[0]-Vec3::X*0.012,0.032));
+                }
+                let (_,pressed)=b.frame(Quat::IDENTITY,Vec3::ZERO);
+                assert!(pressed[0].is_finite());
+                moved=moved.max(pressed[0].distance(base[0]));
+            }
+            assert!(moved>0.003,"tip motion {moved}");
         }
     }
 

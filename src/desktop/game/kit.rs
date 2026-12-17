@@ -251,6 +251,9 @@ impl Room {
             items[LIGHTER]=Mat4::from_rotation_translation(Quat::from_rotation_x(-FRAC_PI_2).slerp(camera,u),p);
         }
         let present=(self.kit.in_hand() || taking>0.) && snuff<1.03;
-        (items,Mat4::from_rotation_translation(rot,stick),[if present { length } else { 0. },lit,2.57*lid,spark],draw)
+        let pose=(items,Mat4::from_rotation_translation(rot,stick),[if present { length } else { 0. },lit,2.57*lid,spark],draw);
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_active() { return self.vr_accessories(pose); }
+        pose
     }
 }

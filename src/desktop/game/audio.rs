@@ -1,5 +1,5 @@
 use super::{listening, Vec3};
-use cpal::{traits::{DeviceTrait, HostTrait, StreamTrait}, FromSample, SampleFormat, SizedSample};
+use cpal::{traits::{DeviceTrait, StreamTrait}, FromSample, SampleFormat, SizedSample};
 use std::{
     collections::HashMap, fs, path::{Path, PathBuf},
     sync::{mpsc::{self, Receiver, SyncSender}, Arc, Mutex},
@@ -15,18 +15,22 @@ struct Ear {
     cutoff: f32,
     pouring: Option<Vec3>,
     water: &'static str,
+    #[cfg(all(windows,feature="vr"))]
+    water_at: Vec3,
     bath_gain: f32,
 }
 
 impl Default for Ear {
     fn default() -> Self {
         Self { eye:Vec3::ZERO, right:Vec3::X, window:"", opening:0.,
-            street:super::WINDOW, cutoff:18_000., pouring:None, water:"", bath_gain:1. }
+            street:super::WINDOW, cutoff:18_000., pouring:None, water:"", #[cfg(all(windows,feature="vr"))] water_at:Vec3::ZERO, bath_gain:1. }
     }
 }
 
 type Listener = Arc<Mutex<Ear>>;
 enum Cue {
+    #[cfg(all(windows,feature="vr"))]
+    Impact(Vec3,f32,f32),
     Sound(String, Option<Vec3>),
     Outside(&'static str),
     Pour(Vec3),
@@ -46,6 +50,10 @@ impl Drop for Audio {
 }
 
 impl Audio {
+    #[cfg(all(windows,feature="vr"))]
+    pub(super) fn impact(&self,at:Vec3,hz:f32,gain:f32){
+        let _=self.events.try_send(Cue::Impact(at,hz,gain));
+    }
     pub fn open(reference: listening::Reference) -> Self {
         let (events, rx) = mpsc::sync_channel(16);
         let listener = Arc::new(Mutex::new(Ear::default()));
@@ -92,6 +100,8 @@ impl Audio {
         ear.window=self.requested;
         ear.bath_gain=home.bath_transmission(ear.eye);
         if let Some((name,at,offset))=water.flow() {
+            #[cfg(all(windows,feature="vr"))]
+            {ear.water_at=at;}
             if ear.water!=name && self.events.try_send(Cue::Water(name,at,offset)).is_ok() {
                 ear.water=name;
             }
@@ -248,12 +258,9 @@ fn library(dir: &Path) -> HashMap<String,Takes> {
     bank
 }
 
-fn run(rx: Receiver<Cue>, listener: Listener, reference: listening::Reference,
-    music: super::music::Bus) -> Result<(),String> {
-    // The speaker is independent of the optional external foley library.
-    let mut bank = root().map(|dir| library(&dir)).unwrap_or_default();
-    if bank.is_empty() { eprintln!("No external room WAVs. Set OPENANIMATES_AUDIO_DIR for foley."); }
-    let device = cpal::default_host().default_output_device().ok_or("no output device")?;
+fn open_output(listener: Listener, reference: listening::Reference, music: super::music::Bus)
+    -> Result<(cpal::Stream,SyncSender<Voice>),String> {
+    let device = super::super::audio::output_device().ok_or("no output device")?;
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     let (tx, voices) = mpsc::sync_channel(16);
     let stream = match config.sample_format() {
@@ -264,13 +271,64 @@ fn run(rx: Receiver<Cue>, listener: Listener, reference: listening::Reference,
         other => return Err(format!("Unsupported output format {other:?}")),
     }.map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
+    Ok((stream,tx))
+}
+
+fn run(rx: Receiver<Cue>, listener: Listener, reference: listening::Reference,
+    music: super::music::Bus) -> Result<(),String> {
+    // The speaker is independent of the optional external foley library.
+    let mut bank = root().map(|dir| library(&dir)).unwrap_or_default();
+    if bank.is_empty() { eprintln!("No external room WAVs. Set OPENANIMATES_AUDIO_DIR for foley."); }
+    #[cfg(all(windows,feature="vr"))]
+    let mut generation=crate::ui::vr_audio::generation();
+    let connect=|| open_output(listener.clone(),reference.clone(),music.clone());
+    #[allow(unused_mut)]
+    let (mut stream,mut tx)=connect()?;
+    let _=&stream;
     let mut cache: HashMap<(String,Take),Arc<Clip>> = HashMap::new();
     let mut toy = None;
     let mut samples = 0;
-    for event in rx {
+    #[cfg(all(windows,feature="vr"))]
+    let mut resume=Vec::new();
+    loop {
+        #[cfg(not(all(windows,feature="vr")))]
+        let Ok(event)=rx.recv() else { break };
+        #[cfg(all(windows,feature="vr"))]
+        let event={
+            let next=crate::ui::vr_audio::generation();
+            if generation!=next {
+                generation=next;
+                match connect() {
+                    Ok((new_stream,new_tx))=>{
+                        drop(std::mem::replace(&mut stream,new_stream));
+                        tx=new_tx;
+                        // The music bus retains its decoder and cursor across F9.
+                        let ear=*listener.lock().unwrap();
+                        resume.clear();
+                        if !ear.window.is_empty(){resume.push(Cue::Outside(ear.window));}
+                        if let Some(at)=ear.pouring{resume.push(Cue::Pour(at));}
+                        if !ear.water.is_empty(){resume.push(Cue::Water(ear.water,ear.water_at,0.));}
+                    }
+                    Err(e)=>eprintln!("Room audio switch: {e}"),
+                }
+            }
+            if let Some(cue)=resume.pop(){cue}else{
+                match rx.recv_timeout(std::time::Duration::from_millis(60)){
+                    Ok(cue)=>cue,
+                    Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+                    Err(mpsc::RecvTimeoutError::Timeout)=>continue,
+                }
+            }
+        };
         let mut water="";
         let mut offset=0.;
         let (mut name,source,outside,pour) = match event {
+            #[cfg(all(windows,feature="vr"))]
+            Cue::Impact(source,hz,gain)=>{
+                let clip=Arc::new(impact_clip(hz,gain));
+                let _=tx.try_send(Voice{clip,source,cursor:0.,outside:"",pour:false,water:"",bath:false,low:0.,fade:1.});
+                continue;
+            }
             Cue::Sound(name,source) => (name,source,"",false),
             Cue::Outside(scene) => (scene.into(),Some(super::WINDOW),scene,false),
             Cue::Pour(at) => ("Pour".into(),Some(at),"",true),
@@ -361,6 +419,18 @@ struct Clip {
     data: Vec<f32>,
     #[cfg(feature = "room-dev")]
     modified: Option<std::time::SystemTime>,
+}
+
+#[cfg(all(windows,feature="vr"))]
+fn impact_clip(hz:f32,gain:f32)->Clip{
+    let rate=24_000;
+    let data=(0..rate/5).map(|i|{
+        let t=i as f32/rate as f32;
+        let a=std::f32::consts::TAU*hz*t;
+        let decay=if hz>800.{31.}else{65.};
+        gain*0.19*((a.sin()+0.34*(2.71*a).sin())*(-decay*t).exp()+0.54*(a*5.2).sin()*(-240.*t).exp())
+    }).collect();
+    Clip{rate,data,#[cfg(feature="room-dev")] modified:None}
 }
 
 // Keep the toy usable on installs without the optional field recordings.
@@ -534,6 +604,8 @@ fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, cfg: cpal::St
     let mut active = Vec::with_capacity(16);
     let mut tap = listening::Packetizer::new(rate);
     let mut camera=Ear::default();
+    #[cfg(all(windows,feature="vr"))]
+    let mirror=crate::ui::vr_audio::Mirror::new(device,rate);
     let error_bus=music.clone();
     let mut scratch = [[0f32;2];512];
     device.build_output_stream(&cfg, move |out: &mut [T], info| {
@@ -551,7 +623,12 @@ fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, cfg: cpal::St
             }
             active.push(voice);
         }
-        if active.is_empty() && !music.audible() { out.fill(T::from_sample(0f32)); return; }
+        if active.is_empty() && !music.audible() {
+            out.fill(T::from_sample(0f32));
+            #[cfg(all(windows,feature="vr"))]
+            if let Some(m)=&mirror {m.send(out,channels);}
+            return;
+        }
         let fresh=if let Ok(p) = listener.try_lock() { camera = *p; true } else { false };
         for block in out.chunks_mut(512*channels) {
             let mix = &mut scratch[..block.len()/channels];
@@ -606,6 +683,8 @@ fn output<T: SizedSample + FromSample<f32>>(device: &cpal::Device, cfg: cpal::St
         active.retain(|v| if v.outside.is_empty() { v.fade>0. && v.cursor as usize + 1 < v.clip.data.len() }
             else { !fresh || v.fade>0. || v.outside==camera.window });
         let ts = info.timestamp();
+        #[cfg(all(windows,feature="vr"))]
+        if let Some(m)=&mirror {m.send(out,channels);}
         reference.render(&mut tap, out, channels, ts.callback, ts.playback);
     }, move |e| {
         error_bus.output_lost();

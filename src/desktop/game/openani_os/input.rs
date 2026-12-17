@@ -28,6 +28,18 @@ fn key_name(key:Key,m:Modifiers)->Option<String> {
 }
 
 impl Room {
+    #[cfg(all(windows,feature="vr"))]
+    pub(in crate::ui::game) fn vr_phone_tap(&mut self,uv:egui::Pos2){
+        let os=&mut self.displays.os;
+        if !os.on(Display::Phone) {return;}
+        let at=point(uv);
+        if home().contains(at) || exit().contains(at){os.hide(Display::Phone);return;}
+        if os.picture(Display::Phone).is_none(){return;}
+        let mut tap=egui::InputState::default();
+        tap.events=[true,false].map(|pressed|Event::PointerButton{pos:at,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE}).into();
+        os.forward(&tap,at,true,None,false);
+    }
+
     pub(in crate::ui::game) fn system_input(&mut self,input:&egui::InputState,rect:Rect,bridge_right:bool)->bool {
         let (display,uv,moved,glass)=match self.pointer {
             Mode::Phone=>{

@@ -1401,6 +1401,7 @@ pub(super) struct RoomView {
     pub hall_curtain:f32,
     pub sash: f32,
 }
+#[derive(Clone, Copy)]
 pub(super) struct RoomAtlas {
     pub depth: glow::Texture,
     pub views: [Mat4;4],
@@ -1421,6 +1422,8 @@ struct VertexAttributes {
 pub(super) struct Geometry {
     pub room: Option<RoomView>,
     skin: Option<(Arc<gpu_skin::Pose>, Mat4)>,
+    #[cfg(all(windows,feature="vr"))]
+    cheek_frame:Option<Mat4>,
     blush:f32,metre:f32,shadow_direction:Vec3,
     light: Light,
     shader_preset: crate::profile::ShaderPreset,
@@ -1780,7 +1783,13 @@ impl Geometry{
         }else{Mat4::IDENTITY};
         let head=rotation*model.head_axes.unwrap_or(Quat::IDENTITY);
         let point=light.point.map_or(Vec3::ZERO,|p|match light.space{LightSpace::World=>rotation*Vec3::from(p.position),LightSpace::View=>Vec3::from(p.position)});
-        Self{room,skin,blush:model.blush,metre:model.metre,shadow_direction,light,shader_preset:lighting.shader_preset,has_light,self_shadow_scale,vertices,indices,solid,blend,outline_scale:view.scale/250.,clip_scale:[rect.width()/(2.*view.scale),rect.height()/(2.*view.scale),-(max_z+0.01)],
+        #[cfg(all(windows,feature="vr"))]
+        let cheek_frame=model.vr_eyes.and_then(|[l,r]|{
+            let gap=l.distance(r);
+            if !(0.02..0.17).contains(&(gap/model.metre)){return None;}
+            Some(Mat4::from_scale_rotation_translation(Vec3::splat(gap.clamp(0.052*model.metre,0.09*model.metre)),head,rotation*l.lerp(r,0.5)).inverse())
+        });
+        Self{room,skin,#[cfg(all(windows,feature="vr"))] cheek_frame,blush:model.blush,metre:model.metre,shadow_direction,light,shader_preset:lighting.shader_preset,has_light,self_shadow_scale,vertices,indices,solid,blend,outline_scale:view.scale/250.,clip_scale:[rect.width()/(2.*view.scale),rect.height()/(2.*view.scale),-(max_z+0.01)],
             clip_offset:[(rect.center().x-view.center.x)/view.scale,(view.center.y-rect.center().y)/view.scale,0.],hair_dye_from:model.hair_dye_from,hair_dye:model.hair_dye,hair_dye_mix:model.hair_dye_mix,shadow_matrix,light_direction,head_light:head.inverse()*light_direction,point,nylon_masks:model.nylon_masks.clone(),catcher}
     }
 }
@@ -1881,7 +1890,8 @@ impl Renderer{
             && gl.get_parameter_i32(glow::MAX_VERTEX_TEXTURE_IMAGE_UNITS) >= 2
             && gl.get_parameter_i32(glow::MAX_VERTEX_ATTRIBS) >= 12
         {
-            Self::program(gl, &format!("{header}#define GPU_SKIN 1\n")).or_else(|e| {
+            let soft=if cfg!(all(windows,feature="vr")){"#define VR_SOFT 1\n"}else{""};
+            Self::program(gl, &format!("{header}{soft}#define GPU_SKIN 1\n")).or_else(|e| {
                 eprintln!("OpenANImates GPU skinning unavailable, using CPU: {e}");
                 Self::program(gl, header)
             })?
@@ -1922,7 +1932,7 @@ impl Renderer{
         for (i,name) in ["baseMap","addMap","addMask","shadowMap","shadowMask","alphaMap","alphaMask","aoMap","specMap","specColorMap","normalMap","faceMap","faceMask","casterDepth","detailMap","cameraDepth"].into_iter().enumerate(){
             gl.uniform_1_i32(gl.get_uniform_location(program,name).as_ref(),i as i32);
         }
-        let locations=["skinned","skinToView","skinPalette","hallCurtain","zones","roomHall","roomProjection","roomWorld","deskLamp","roomSources","roomStrip","roomSash","roomSlope","roomMask","roomSun","roomPendant","roomTask","inRoom","cameraPass","casterBias","blush","rimDepth","metre","shadowDirection","shadowHSV","outlineStep","alphaMode","lighting","shadowColor","specColor","surface","outlineColor","emissive","outlineMix","addStyle","maskRange","addTint","alphaTint","capStyle","normalInfo","clipScale","clipOffset","lightDir","lightColor","ambient","sceneLight","shadowPass","shadowMatrix","pointPosition","pointRadiance","pointRange","scatterColor","skinShape","rimColor","rimBaseMix","rimMasked","faceParams","faceReplace","headLight","styleParams","styleShadow","hairDye","shadowTuning","specBaseMix","nylon","nylonMask","nylonOrigin","nylonScale","catcher","catcherStyle","wallPlane","floorPlane","catcherSpan","leftContact","rightContact","frameCorner"].into_iter().filter_map(|k|gl.get_uniform_location(program,k).map(|l|(k,l))).collect();
+        let locations=["cheekFrame","cheekTint","vrCenters","vrShifts","skinned","skinToView","skinPalette","hallCurtain","zones","roomHall","roomProjection","roomWorld","deskLamp","roomSources","roomStrip","roomSash","roomSlope","roomMask","roomSun","roomPendant","roomTask","inRoom","cameraPass","casterBias","blush","rimDepth","metre","shadowDirection","shadowHSV","outlineStep","alphaMode","lighting","shadowColor","specColor","surface","outlineColor","emissive","outlineMix","addStyle","maskRange","addTint","alphaTint","capStyle","normalInfo","clipScale","clipOffset","lightDir","lightColor","ambient","sceneLight","shadowPass","shadowMatrix","pointPosition","pointRadiance","pointRange","scatterColor","skinShape","rimColor","rimBaseMix","rimMasked","faceParams","faceReplace","headLight","styleParams","styleShadow","hairDye","shadowTuning","specBaseMix","nylon","nylonMask","nylonOrigin","nylonScale","catcher","catcherStyle","wallPlane","floorPlane","catcherSpan","leftContact","rightContact","frameCorner"].into_iter().filter_map(|k|gl.get_uniform_location(program,k).map(|l|(k,l))).collect();
         gl.uniform_1_i32(gl.get_uniform_location(program, "skinPalette").as_ref(), skin::UNIT as i32);
         gl.use_program(None);
         let shadow=Shadow::new(gl)?;
@@ -2014,10 +2024,10 @@ impl Renderer{
     }
     pub fn callback(self:&Arc<Self>,rect:egui::Rect,corner_radius:f32,geo:Arc<Geometry>,assets:Arc<Assets>)->egui::PaintCallback{
         let this=self.clone();
-        egui::PaintCallback{rect,callback:Arc::new(eframe::egui_glow::CallbackFn::new(move|_,p| unsafe{this.draw(p.gl(),&geo,&assets,rect,corner_radius,None)}))}
+        egui::PaintCallback{rect,callback:Arc::new(eframe::egui_glow::CallbackFn::new(move|_,p| unsafe{this.draw(p.gl(),&geo,&assets,rect,corner_radius,None,None)}))}
     }
     pub(super) unsafe fn draw(&self,gl:&glow::Context,geo:&Arc<Geometry>,assets:&Arc<Assets>,
-                              rect:egui::Rect,corner_radius:f32,mut room_pass:Option<&mut RoomPass<'_>>){
+                              rect:egui::Rect,corner_radius:f32,eye:Option<Mat4>,mut room_pass:Option<&mut RoomPass<'_>>){
         let mut resident=self.resident.lock().unwrap();
         if resident.as_ref().is_none_or(|r|!Arc::ptr_eq(&r.owner,assets)) {
             drop(resident);
@@ -2064,6 +2074,11 @@ impl Renderer{
         gl.use_program(Some(self.program));gl.enable(glow::DEPTH_TEST);gl.depth_func(glow::LEQUAL);
         if let Some(((pose, to_view), buffers)) = geo.skin.as_ref().zip(res.skin.as_ref()) {
             buffers.bind(gl, pose, changed);
+            #[cfg(all(windows,feature="vr"))]
+            {
+                gl.uniform_matrix_4_f32_slice(self.locations.get("vrCenters"),false,pose.field.centers.as_flattened());
+                gl.uniform_matrix_4_f32_slice(self.locations.get("vrShifts"),false,pose.field.shifts.as_flattened());
+            }
             gl.uniform_matrix_4_f32_slice(self.locations.get("skinToView"), false, &to_view.to_cols_array());
         } else if self.locations.contains_key("skinPalette") {
             gl.active_texture(glow::TEXTURE0 + skin::UNIT);
@@ -2075,7 +2090,8 @@ impl Renderer{
         gl.depth_mask(true);
         gl.uniform_1_i32(self.locations.get("inRoom"), i32::from(geo.room.is_some()));
         if let Some(room) = &geo.room {
-            gl.uniform_matrix_4_f32_slice(self.locations.get("roomProjection"), false, &room.projection.to_cols_array());
+            let projection=eye.map_or(room.projection,|vp|vp*room.world);
+            gl.uniform_matrix_4_f32_slice(self.locations.get("roomProjection"), false, &projection.to_cols_array());
             gl.uniform_matrix_4_f32_slice(self.locations.get("roomWorld"), false, &room.world.to_cols_array());
             gl.uniform_matrix_4_f32_slice(self.locations.get("deskLamp"), false, &room.desk_lamp.to_cols_array());
             gl.uniform_4_f32_slice(self.locations.get("roomSources"), &room.sources);
@@ -2103,6 +2119,10 @@ impl Renderer{
         gl.uniform_3_f32(self.locations.get("frameCorner"), rect.width().max(1.), rect.height().max(1.), corner_radius.max(0.));
         gl.uniform_4_f32(self.locations.get("styleParams"),style.base_gain,style.shadow_strength,style.rim_mask,if light.style.is_some(){1.}else{0.});
         gl.uniform_1_f32(self.locations.get("pointRange"),light.point.map_or(0.,|p|p.range));
+        #[cfg(all(windows,feature="vr"))]
+        if let Some(frame)=geo.cheek_frame {
+            gl.uniform_matrix_4_f32_slice(self.locations.get("cheekFrame"),false,&frame.to_cols_array());
+        }
         gl.uniform_matrix_4_f32_slice(self.locations.get("shadowMatrix"),false,&geo.shadow_matrix.to_cols_array());
         // What throws a shadow is drawn a texel and a half behind itself, so that a cloth seen
         // from both sides does not shade itself in bands. Together with the step of the receiver
@@ -2244,6 +2264,9 @@ impl Renderer{
                 let cheek_texture = m.cheeks.then(|| res.textures.get(&usize::MAX).copied()).flatten();
                 gl.bind_texture(glow::TEXTURE_2D,Some(mask.map_or(cheek_texture.unwrap_or(self.white),|(_,texture)|texture.texture)));
                 gl.uniform_1_f32(u("blush"),if cheek_texture.is_some(){geo.blush}else{0.});
+                #[cfg(all(windows,feature="vr"))]
+                gl.uniform_1_f32(u("cheekTint"),if geo.cheek_frame.is_some() && cheek_texture.is_none()
+                    && matches!(m.archetype,MaterialArchetype::FaceSkin|MaterialArchetype::BodySkin){geo.blush}else{0.});
                 if let Some((mask,_))=mask {
                     gl.uniform_2_f32(u("nylonOrigin"),mask.origin.x,mask.origin.y);
                     gl.uniform_2_f32(u("nylonScale"),mask.texels_per_uv.x,mask.texels_per_uv.y);

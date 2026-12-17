@@ -13,6 +13,9 @@ layout(location=10) in vec4 joints1;
 layout(location=11) in vec4 weights1;
 uniform sampler2D skinPalette;
 uniform mat4 skinToView;
+#ifdef VR_SOFT
+uniform mat4 vrCenters, vrShifts;
+#endif
 uniform bool skinned;
 
 void skinJoint(int j, float weight, inout vec3 p, inout vec3 n) {
@@ -80,6 +83,15 @@ void main() {
         vec3 p = vec3(0.), n = vec3(0.);
         for (int i = 0; i < 4; ++i) skinJoint(int(joints0[i]), weights0[i], p, n);
         for (int i = 0; i < 4; ++i) skinJoint(int(joints1[i]), weights1[i], p, n);
+#ifdef VR_SOFT
+        vec3 basePoint = p;
+        for (int i=0; i<4; ++i) {
+            if (vrCenters[i].w <= 0.) continue;
+            vec3 delta = basePoint - vrCenters[i].xyz;
+            float k = max(0., 1. - dot(delta,delta) * vrCenters[i].w);
+            p += vrShifts[i].xyz * (k*k);
+        }
+#endif
         p = (skinToView * vec4(p, 1.)).xyz;
         p.z -= inputPosition.w;
         position = (p - clipOffset) / clipScale;

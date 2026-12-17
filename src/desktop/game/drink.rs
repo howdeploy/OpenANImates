@@ -80,8 +80,8 @@ impl Room {
         if m.service.is_some() { return vec![CancelPour]; }
         let mut actions=Vec::new();
         if self.can_sip() { actions.push(Drink); }
-        if !m.held {
-            actions.push(TakeCup);
+        if let Some((take,_))=self.portable_pickup(super::Object::Mug) {
+            actions.push(take);
             if m.place==Surface::Desk { actions.push(Move); }
         }
         if m.level<0.999 && self.recline==0. {
@@ -256,6 +256,8 @@ impl Room {
     }
 
     fn order_allowed(&self,tea:bool)->Result<(),&'static str> {
+        #[cfg(all(windows,feature="vr"))]
+        if self.vr_displaced(Object::Mug){return Err("Pick up the mug first");}
         let ru=russian();
         let m=&self.drink;
         if m.service.is_some() { return Err(if ru { "Заказ уже принят" } else { "Already serving a drink" }); }

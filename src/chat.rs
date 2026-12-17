@@ -10,6 +10,9 @@ use std::{io, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::oneshot;
 
+#[cfg(windows)]
+#[path="codex_live.rs"]
+mod live;
 const MAX_REPLY: usize = 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -57,6 +60,8 @@ pub struct Chat {
     dsh_daemon: Option<crate::dsh::Daemon>,
     #[cfg(not(target_os = "android"))]
     apartment_open: bool,
+    #[cfg(all(feature="desktop",not(target_os="android")))]
+    pub(crate) room_observation: Option<(&'static str,&'static str)>,
     last_complaint: Option<(u64, u64)>,
     wardrobe_topic: Option<(u64, u64)>,
     #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -73,6 +78,8 @@ struct Pending {
     private: bool,
     depends_on_outfit: bool,
     optional: bool,
+    #[cfg(windows)]
+    transcript:live::Transcript,
     question: String,
     result: mpsc::Receiver<Update>,
     stop: oneshot::Sender<()>,
@@ -104,6 +111,8 @@ impl Default for Chat {
             dsh_daemon: None,
             #[cfg(not(target_os = "android"))]
             apartment_open:false,
+            #[cfg(all(feature="desktop",not(target_os="android")))]
+            room_observation:None,
             last_complaint: None,
             wardrobe_topic: None,
             #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -213,6 +222,8 @@ impl Chat {
     #[cfg(all(feature="desktop",not(target_os="android")))]
     pub(crate) fn set_apartment(&mut self,open:bool) {
         self.apartment_open=open;
+        #[cfg(all(feature="desktop",not(target_os="android")))]
+        if !open { self.room_observation=None; }
         if !open {
             if let Some(pending)=self.pending.as_mut() { pending.apartment=None; }
         }
@@ -424,14 +435,22 @@ impl Chat {
             .flatten()
             .transpose()?;
         let private = memory.is_some() || crate::memory::forbidden(question);
+        #[cfg(all(feature="desktop",not(target_os="android")))]
+        let room_turn=user_turn && !optional && body.is_some() && self.apartment_open && memory.is_none();
         if adapter == "dsh" && memory.is_none() {
             self.dsh.validate(model)?;
         }
         if question.trim().is_empty() || (memory.is_none() && model.trim().is_empty()) {
             return Err("Введите модель и сообщение".into());
         }
+        #[cfg(windows)]
+        let use_live=adapter=="http" && self.endpoint==live::CHAT && model=="codex-live";
+        #[cfg(windows)]
+        let transcript=live::Transcript::default();
+        #[cfg(not(windows))]
+        let use_live=false;
         #[cfg(not(target_os="android"))]
-        let (body_client,body_queue)=body.filter(|_| user_turn && adapter=="dsh" && self.dsh.stock() && memory.is_none())
+        let (body_client,body_queue)=body.filter(|_| user_turn && (use_live || (adapter=="dsh" && self.dsh.stock())) && memory.is_none())
             .map(crate::dsh::avatar::connect).unzip();
         #[cfg(not(target_os="android"))]
         let (room_client,room_queue)=(self.apartment_open && body_client.is_some())
@@ -442,6 +461,8 @@ impl Chat {
             Transport::Memory(self.memory.clone(), self.channel, op, question.to_owned())
         } else {
             match adapter {
+                #[cfg(windows)]
+                "http" if use_live => Transport::Live(live::Turn{avatar:body_client,room:room_client,transcript:transcript.clone()}),
                 "http" => Transport::Http(endpoint(&self.endpoint)?, self.api_key.clone()),
                 #[cfg(not(target_os = "android"))]
                 "stdio" if !self.executable.trim().is_empty() => {
@@ -489,6 +510,13 @@ impl Chat {
                 .collect()
         };
         if let Some(mut content) = context {
+            #[cfg(all(feature="desktop",not(target_os="android")))]
+            if let Some((action,target))=self.room_observation.filter(|_|room_turn) {
+                content.push_str("\nRecent room interaction (may have ended, acknowledge only if relevant): ");
+                content.push_str(action);
+                content.push(' ');
+                content.push_str(target);
+            }
             if crate::memory::forbidden(question) {
                 content.push_str("\nХост запретил запись этой реплики в личную память. Ответь на вопрос пользователя.");
             } else if self.memory.enabled {
@@ -576,7 +604,9 @@ impl Chat {
             private,
             depends_on_outfit: false,
             optional,
-            question: question.into(),
+            #[cfg(windows)]
+            transcript,
+            question: if use_live && question.starts_with("oa-voice:") {"Голосовое сообщение".into()}else{question.into()},
             result,
             stop,
         });
@@ -646,6 +676,9 @@ impl Chat {
             }
             self.history.push(Message {
                 role: "user".into(),
+                #[cfg(windows)]
+                content: pending.transcript.get().cloned().unwrap_or(pending.question),
+                #[cfg(not(windows))]
                 content: pending.question,
             });
         }
@@ -676,6 +709,8 @@ enum Transport {
         crate::memory::Operation,
         String,
     ),
+    #[cfg(windows)]
+    Live(live::Turn),
     Http(reqwest::Url, String),
     #[cfg(not(target_os = "android"))]
     Stdio(String),
@@ -737,6 +772,8 @@ impl Transport {
             }
             #[cfg(not(target_os = "android"))]
             Self::Dsh(..) => unreachable!("DSH supervises its own cancellation and shutdown"),
+            #[cfg(windows)]
+            Self::Live(turn)=>return turn.send(request).await,
             Self::Http(url, api_key) => {
                 let client = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())

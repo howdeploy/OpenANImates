@@ -14,7 +14,7 @@ use std::{
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     net::TcpStream,
-    process::{Child, Command},
+    process::Child,
     sync::{mpsc, oneshot},
     time::{timeout, Instant},
 };
@@ -23,6 +23,8 @@ pub(super) fn credentials_path(scope: &Path) -> Result<PathBuf, String> {
     prepare_directory(scope)?;
     let dir = std::fs::canonicalize(scope)
         .map_err(|_| "Не удалось определить каталог учётной записи DSH")?;
+    #[cfg(windows)]
+    let dir = super::windows::sdk_dir(dir);
     Ok(dir.join(".credentials.yaml"))
 }
 
@@ -113,12 +115,7 @@ pub async fn serve(
         &patch,
         &serde_json::to_vec(&options).map_err(|e| e.to_string())?,
     )?;
-    let mut command = Command::new(launch.program);
-    #[cfg(windows)]
-    command.creation_flags(0x08000000); // Keep the background web service out of a console window.
-    if let Some(script) = launch.entrypoint {
-        command.arg(script);
-    }
+    let mut command = launch.command();
     command.args(["--profile", "web","--patch"]).arg(patch)
         .args(["--host", "127.0.0.1", "--port", "0"]);
     if no_open {

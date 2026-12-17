@@ -4,7 +4,7 @@ use std::f32::consts::{FRAC_PI_2,PI};
 // Local -Z points out of the seat. The corner bag opens toward the aisle.
 const BAG_YAW: [f32;2]=[PI-0.235,0.];
 // The two panels share a travel limit, never the same rail or the other panel's grip.
-const TRAVEL:f32=0.69;
+pub(super) const TRAVEL:f32=0.69;
 const TRACKS:[f32;2]=[-2.988,-2.899];
 const CENTRES:[f32;2]=[-2.084,-1.116];
 

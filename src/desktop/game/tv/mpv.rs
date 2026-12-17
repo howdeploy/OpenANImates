@@ -84,6 +84,19 @@ impl Player<'_> {
         self.api.check(unsafe {(self.api.command)(self.core,argv.as_ptr())})
     }
 
+    // Change the named filter in place. Rebuilding the graph on every head
+    // movement would cause discontinuities and rebuffering.
+    fn apply_pan(&self,previous:Option<i8>,pan:Option<i8>)->Result<(),String>{
+        match (previous,pan) {
+            (Some(_),None)=>self.command(&["af","remove","@roomtv"]),
+            (None,Some(n))=>self.command(&["af","add",&format!(
+                "@roomtv:lavfi=[aformat=channel_layouts=stereo,stereotools=balance_out={:.2}]",n as f32/100.)]),
+            (Some(_),Some(n))=>self.command(&["af-command","roomtv","balance_out",
+                &format!("{:.2}",n as f32/100.),"stereotools"]),
+            _=>Ok(()),
+        }
+    }
+
     fn seconds(&self,name:&CStr)->f64 {
         let mut value=0f64;
         let result=unsafe { (self.api.get)(self.core,name.as_ptr(),5,(&mut value as *mut f64).cast()) };
@@ -93,9 +106,38 @@ impl Player<'_> {
     fn play(&self,source:&str,volume:u8,rx:Receiver<Command>,state:&Shared,video:&thread::ScopedJoinHandle<'_,Result<(),String>>)
         ->Result<(),String> {
         self.command(&["set","volume",&volume.to_string()])?;
+        #[cfg(all(windows,feature="vr"))]
+        let route=||{
+            let device=crate::ui::vr_audio::name().map(|n|format!("wasapi/{n}")).unwrap_or_else(||"auto".into());
+            if let Err(e)=self.command(&["set","audio-device",&device]){eprintln!("TV audio: {e}");}
+        };
+        #[cfg(all(windows,feature="vr"))]
+        let mut generation=crate::ui::vr_audio::generation();
+        #[cfg(all(windows,feature="vr"))]
+        if crate::ui::vr_audio::name().is_some(){route();}
         self.command(&["loadfile",source,"replace"])?;
         let mut refresh=Instant::now();
+        let mut applied=None;
+        let mut spatial_supported=true;
         while !video.is_finished() {
+            if spatial_supported {
+                let (loaded,pan)={let s=state.lock().unwrap(); (s.loaded,s.pan)};
+                if loaded && applied!=pan {
+                    match self.apply_pan(applied,pan) {
+                        Ok(())=>applied=pan,
+                        Err(err)=>{
+                            eprintln!("TV stereo fallback: {err}");
+                            let _=self.apply_pan(applied,None);
+                            spatial_supported=false;
+                        }
+                    }
+                }
+            }
+            #[cfg(all(windows,feature="vr"))]
+            if generation!=crate::ui::vr_audio::generation(){
+                generation=crate::ui::vr_audio::generation();
+                route();
+            }
             loop {
                 match rx.try_recv() {
                     Err(TryRecvError::Disconnected)=>return Ok(()),

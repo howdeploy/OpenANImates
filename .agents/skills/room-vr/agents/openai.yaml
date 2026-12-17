@@ -1,0 +1,4 @@
+interface:
+  display_name: "OpenANImates VR"
+  short_description: "Keep OpenXR and desktop interactions independent"
+  default_prompt: "Use $room-vr to implement and test the requested game-room VR changes."

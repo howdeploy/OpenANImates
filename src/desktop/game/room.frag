@@ -401,6 +401,23 @@ void main(){
         return;
     }
     if(kind==63){
+        if(phoneState.w<0.){
+            // Decorative chat bubbles and keypad only. No desktop texture.
+            vec2 p=vec2(1.-uv.y,uv.x);
+            vec3 c=vec3(.055,.078,.115);
+            if(p.y<.72){
+                float row=floor(p.y*9.);
+                bool sent=mod(row,2.)>0.;
+                vec2 q=vec2(p.x-(sent?.62:.38),fract(p.y*9.)-.5);
+                float edge=length(max(abs(q)-vec2(.21,.17),vec2(0.)));
+                c=mix(c,sent?vec3(.12,.56,.75):vec3(.22,.28,.36),1.-smoothstep(.059,.09,edge));
+            }else{
+                vec2 key=abs(fract(p*vec2(9.,14.))-.5);
+                c+=vec3(.21,.26,.31)*(1.-smoothstep(.30,.45,max(key.x,key.y)));
+            }
+            result=vec4(c,1.);
+            return;
+        }
         // The wrist turns in opposite directions for the two hands.
         vec2 st=phoneState.y<0.?1.-uv:uv;
         if(phoneState.w>.5){

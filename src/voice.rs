@@ -236,6 +236,13 @@ impl<T: Send + 'static> Job<T> {
     }
 }
 
+fn live_key(url:&str,model:&str,resource:&str,key:&str)->Result<String,String>{
+    if url==format!("http://127.0.0.1:17843/v1/audio/{resource}") && model=="codex-live" {
+        return std::env::var("OPENANIMATES_LIVE_TOKEN").ok().filter(|v|v.len()>=32)
+            .ok_or_else(||"Запустите профиль через Quest-Codex.cmd".into());
+    }
+    Ok(key.into())
+}
 async fn post(
     builder: reqwest::RequestBuilder,
     key_env: Option<&str>,
@@ -343,7 +350,8 @@ impl Settings {
             model,
             prompt: self.stt_prompt.trim().to_owned(),
             key,
-            session_key: self.stt_api_key.clone(),
+            session_key: live_key(&self.stt_url,&self.stt_model,"transcriptions",&self.stt_api_key)?,
+
             resample_16k: true,
             send_prompt,
         })
@@ -384,7 +392,8 @@ impl Settings {
             model,
             voice,
             key,
-            session_key: self.tts_api_key.clone(),
+            session_key: live_key(&self.tts_url,&self.tts_model,"speech",&self.tts_api_key)?,
+
         })
     }
     pub fn transcribe(&self, wav: Vec<u8>) -> Result<Job<String>, String> {
