@@ -436,6 +436,7 @@ fn lookup_exact(ru: &str) -> Option<&'static str> {
         "Управление" => "Controls",
         "Правый Alt для чата и микрофона" => "Right Alt for Chat & Mic",
         "Нажмите для текста, удерживайте для записи голоса. В активном окне также работает F9." => "Tap for text, hold to record voice. F9 also records when focused.",
+        "Нажмите для текста, удерживайте для записи голоса. В комнате F9 переключает VR." => "Tap for text, hold to record voice. In the room, F9 toggles VR.",
         "Разговор без кнопки" => "Hands-Free Duplex",
         "Озвучивать ответы" => "Speak Replies (TTS)",
         "Актуальное состояние аудио" => "Live Audio Status",

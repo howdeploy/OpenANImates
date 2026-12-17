@@ -31,6 +31,9 @@ uniform vec3 clipScale,clipOffset;
 uniform mat4 shadowMatrix;
 uniform bool inRoom;
 uniform mat4 roomProjection;
+#ifdef XR_EYE
+uniform mat4 xrEye;
+#endif
 uniform mat4 roomWorld;
 uniform mat4 deskLamp;
 uniform float roomSash;
@@ -101,7 +104,11 @@ void main() {
     roomTint=vec3(1.);
     if (inRoom && !shadowPass) {
         pos=roomProjection*vec4(cameraPosition,1.);
+#ifdef XR_EYE
+        pos.xy+=(normal*mat3(xrEye)).xy*outlineStep*pos.w;
+#else
         pos.xy+=normal.xy*outlineStep*pos.w;
+#endif
         // Keep the material's own toon ramps. Sample the room in world space, even when the head turns.
         vec3 p=(roomWorld*vec4(cameraPosition,1.)).xyz;
         vec3 n=mat3(roomWorld)*normal;

@@ -5050,7 +5050,11 @@ impl App {
                                                 theme::card_title(ui, "Управление");
                                                 theme::card(ui, |ui| {
                                                     theme::toggle(ui, &mut this.global_ptt, "Правый Alt для чата и микрофона");
-                                                    theme::caption(ui, "Нажмите для текста, удерживайте для записи голоса. В активном окне также работает F9.");
+                                                    theme::caption(ui, if cfg!(all(windows, feature = "vr")) {
+                                                        "Нажмите для текста, удерживайте для записи голоса. В комнате F9 переключает VR."
+                                                    } else {
+                                                        "Нажмите для текста, удерживайте для записи голоса. В активном окне также работает F9."
+                                                    });
                                                     theme::rule(ui);
                                                     theme::toggle(ui, &mut this.speech.hands_free, "Разговор без кнопки");
                                                     theme::rule(ui);
@@ -5439,9 +5443,12 @@ impl App {
             }
         }
         #[cfg(feature = "desktop")]
+        let voice_f9 = !(cfg!(all(windows, feature = "vr")) && self.window_mode == WindowMode::Game)
+            && ctx.input(|i| i.key_down(egui::Key::F9));
+        #[cfg(feature = "desktop")]
         let completed = self
             .speech
-            .advance(ctx, &mut self.chat, &mut self.state, self.chatting, self.alt_recording);
+            .advance(ctx, &mut self.chat, &mut self.state, self.chatting, self.alt_recording || voice_f9);
         #[cfg(feature = "desktop")]
         if let Some(error) = self.speech.input_error.take() {
             eprintln!("[speech] {error}");
@@ -5634,6 +5641,10 @@ impl eframe::App for App {
         let (focused, minimized, pressed) = ctx.input(|i| (
             i.focused, i.viewport().minimized == Some(true), i.pointer.any_down(),
         ));
+        #[cfg(all(windows, feature = "vr"))]
+        if self.window_mode == WindowMode::Game {
+            self.game.xr_update(ctx);
+        }
         #[cfg(feature = "desktop")]
         let background_hz = if self.window_mode == WindowMode::Game {
             self.game.background_hz()
@@ -7034,6 +7045,8 @@ impl eframe::App for App {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(all(windows, feature = "vr"))]
+        self.game.xr_shutdown();
         #[cfg(feature = "desktop")]
         if let Some(gl) = _gl { self.game.destroy(gl); }
         self.end_performance();

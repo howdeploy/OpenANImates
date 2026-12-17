@@ -9,6 +9,9 @@ use super::{scene::{Model,Projected,View},rig::{decode_image, gpu_skin, Rig}};
 mod skin;
 #[path="surface_post.rs"]
 mod post;
+#[cfg(all(windows, feature = "vr"))]
+#[path = "surface_eye.rs"]
+mod eye;
 
 #[derive(Clone,Copy,Deserialize)]
 struct TextureRef { index:usize }
@@ -713,7 +716,15 @@ impl Material {
 }
 pub(super) struct Assets {
     materials:Vec<Material>,
+
+    #[cfg(not(all(windows, feature = "vr")))]
     images:Mutex<Option<HashMap<usize,image::RgbaImage>>>,
+    // Immutable CPU images let both contexts upload without holding a shared lock.
+    #[cfg(all(windows, feature = "vr"))]
+    images:HashMap<usize,image::RgbaImage>,
+    // The WGL worker has its own VAOs and buffers. Only CPU data crosses threads.
+    #[cfg(all(windows, feature = "vr"))]
+    eye_bind: std::sync::OnceLock<gpu_skin::Bind>,
     pub max_side:u32,
     light:Option<Light>,
 }
@@ -738,7 +749,14 @@ impl Assets {
     pub fn lit(&self)->bool { self.light.is_some() }
     pub(super) fn new(materials:Vec<Material>,images:HashMap<usize,image::RgbaImage>,light:Option<Light>)->Self{
         let max_side=images.values().map(|i|i.width().max(i.height())).max().unwrap_or(0);
-        Self{materials,images:Mutex::new(Some(images)),max_side,light}
+        Self{materials,max_side,light,
+            #[cfg(not(all(windows, feature = "vr")))]
+            images:Mutex::new(Some(images)),
+            #[cfg(all(windows, feature = "vr"))]
+            images,
+            #[cfg(all(windows, feature = "vr"))]
+            eye_bind: Default::default(),
+        }
     }
 }
 
@@ -1401,6 +1419,7 @@ pub(super) struct RoomView {
     pub hall_curtain:f32,
     pub sash: f32,
 }
+#[derive(Clone, Copy)]
 pub(super) struct RoomAtlas {
     pub depth: glow::Texture,
     pub views: [Mat4;4],
@@ -1838,6 +1857,8 @@ pub(super) struct Renderer {
     resident:Mutex<Option<Resident>>,
     alternate:Mutex<Option<Resident>>,
     uploaded:Mutex<Weak<Geometry>>,
+    #[cfg(all(windows, feature = "vr"))]
+    eye_blend:Mutex<eye::BlendCache>,
     nylon_textures:Mutex<HashMap<usize,NylonTexture>>,
     shadow:Shadow,
     /// Depth of the view, a texel per pixel of it: the rim light is found by it.
@@ -1877,6 +1898,10 @@ impl Renderer{
 
     pub unsafe fn new(gl:&glow::Context)->Result<Self,String>{
         let header=if gl.version().is_embedded{"#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"}else{"#version 330 core\n"};
+        Self::with_header(gl, header)
+    }
+
+    unsafe fn with_header(gl:&glow::Context,header:&str)->Result<Self,String>{
         let program = if gl.get_parameter_i32(glow::MAX_COMBINED_TEXTURE_IMAGE_UNITS) > skin::UNIT as i32
             && gl.get_parameter_i32(glow::MAX_VERTEX_TEXTURE_IMAGE_UNITS) >= 2
             && gl.get_parameter_i32(glow::MAX_VERTEX_ATTRIBS) >= 12
@@ -1922,7 +1947,7 @@ impl Renderer{
         for (i,name) in ["baseMap","addMap","addMask","shadowMap","shadowMask","alphaMap","alphaMask","aoMap","specMap","specColorMap","normalMap","faceMap","faceMask","casterDepth","detailMap","cameraDepth"].into_iter().enumerate(){
             gl.uniform_1_i32(gl.get_uniform_location(program,name).as_ref(),i as i32);
         }
-        let locations=["skinned","skinToView","skinPalette","hallCurtain","zones","roomHall","roomProjection","roomWorld","deskLamp","roomSources","roomStrip","roomSash","roomSlope","roomMask","roomSun","roomPendant","roomTask","inRoom","cameraPass","casterBias","blush","rimDepth","metre","shadowDirection","shadowHSV","outlineStep","alphaMode","lighting","shadowColor","specColor","surface","outlineColor","emissive","outlineMix","addStyle","maskRange","addTint","alphaTint","capStyle","normalInfo","clipScale","clipOffset","lightDir","lightColor","ambient","sceneLight","shadowPass","shadowMatrix","pointPosition","pointRadiance","pointRange","scatterColor","skinShape","rimColor","rimBaseMix","rimMasked","faceParams","faceReplace","headLight","styleParams","styleShadow","hairDye","shadowTuning","specBaseMix","nylon","nylonMask","nylonOrigin","nylonScale","catcher","catcherStyle","wallPlane","floorPlane","catcherSpan","leftContact","rightContact","frameCorner"].into_iter().filter_map(|k|gl.get_uniform_location(program,k).map(|l|(k,l))).collect();
+        let locations=["xrEye","skinned","skinToView","skinPalette","hallCurtain","zones","roomHall","roomProjection","roomWorld","deskLamp","roomSources","roomStrip","roomSash","roomSlope","roomMask","roomSun","roomPendant","roomTask","inRoom","cameraPass","casterBias","blush","rimDepth","metre","shadowDirection","shadowHSV","outlineStep","alphaMode","lighting","shadowColor","specColor","surface","outlineColor","emissive","outlineMix","addStyle","maskRange","addTint","alphaTint","capStyle","normalInfo","clipScale","clipOffset","lightDir","lightColor","ambient","sceneLight","shadowPass","shadowMatrix","pointPosition","pointRadiance","pointRange","scatterColor","skinShape","rimColor","rimBaseMix","rimMasked","faceParams","faceReplace","headLight","styleParams","styleShadow","hairDye","shadowTuning","specBaseMix","nylon","nylonMask","nylonOrigin","nylonScale","catcher","catcherStyle","wallPlane","floorPlane","catcherSpan","leftContact","rightContact","frameCorner"].into_iter().filter_map(|k|gl.get_uniform_location(program,k).map(|l|(k,l))).collect();
         gl.uniform_1_i32(gl.get_uniform_location(program, "skinPalette").as_ref(), skin::UNIT as i32);
         gl.use_program(None);
         let shadow=Shadow::new(gl)?;
@@ -1931,7 +1956,10 @@ impl Renderer{
             Ok(post)=>Some(post),
             Err(e)=>{eprintln!("OpenANImates HDR post-processing unavailable: {e}");None}
         };
-        Ok(Self{program,vao,buffer,index_buffer,white,samplers,locations,resident:Mutex::default(),alternate:Mutex::default(),uploaded:Mutex::default(),nylon_textures:Mutex::default(),shadow,camera_depth:Mutex::new(camera_depth),post})
+        Ok(Self{program,vao,buffer,index_buffer,white,samplers,locations,resident:Mutex::default(),alternate:Mutex::default(),uploaded:Mutex::default(),
+            #[cfg(all(windows, feature = "vr"))]
+            eye_blend:Mutex::default(),
+            nylon_textures:Mutex::default(),shadow,camera_depth:Mutex::new(camera_depth),post})
     }
     unsafe fn texture(gl:&glow::Context,w:i32,h:i32,bytes:&[u8])->Result<glow::Texture,String>{
         let texture=gl.create_texture()?;gl.bind_texture(glow::TEXTURE_2D,Some(texture));
@@ -1957,24 +1985,35 @@ impl Renderer{
             old.destroy(gl);
         }
     }
+    unsafe fn upload_images(gl:&glow::Context,owner:&Assets,limit:u32)->Result<HashMap<usize,glow::Texture>,String>{
+        if owner.max_side > limit {
+            return Err(format!("Размер текстуры {} превышает лимит OpenGL {limit}", owner.max_side));
+        }
+        #[cfg(not(all(windows, feature = "vr")))]
+        let mut source=owner.images.lock().unwrap();
+        #[cfg(not(all(windows, feature = "vr")))]
+        let images=source.as_ref().ok_or("Данные текстур недоступны")?;
+        #[cfg(all(windows, feature = "vr"))]
+        let images=&owner.images;
+        let mut textures=HashMap::new();
+        for (&id,img) in images{
+            match Self::texture(gl,img.width() as i32,img.height() as i32,img.as_raw()){
+                Ok(texture)=>{textures.insert(id,texture);}
+                Err(e)=>{for (_,t) in textures{gl.delete_texture(t);}return Err(e);}
+            }
+        }
+        // A later VR session can start after desktop upload, including after F9 off/on.
+        #[cfg(not(all(windows, feature = "vr")))]
+        source.take();
+        Ok(textures)
+    }
     unsafe fn install_into(&self,gl:&glow::Context,rig:&mut Rig,slot:&Mutex<Option<Resident>>)->Result<(),String>{
         let Some(owner) = &rig.fragments else { return Ok(()) };
         let mut resident=slot.lock().unwrap();
         if resident.as_ref().is_some_and(|r|Arc::ptr_eq(&r.owner,owner)){return Ok(());}
         // Startup can precede egui's first input frame. These textures belong to this GL context.
         let limit = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(0) as u32;
-        if owner.max_side > limit {
-            return Err(format!("Размер текстуры {} превышает лимит OpenGL {limit}", owner.max_side));
-        }
-        let mut source=owner.images.lock().unwrap();
-        let mut textures=HashMap::new();
-        for (&id,img) in source.as_ref().ok_or("Данные текстур недоступны")?{
-            match Self::texture(gl,img.width() as i32,img.height() as i32,img.as_raw()){
-                Ok(texture)=>{textures.insert(id,texture);}
-                Err(e)=>{for (_,t) in textures{gl.delete_texture(t);}return Err(e);}
-            }
-        }
-        source.take();
+        let textures = Self::upload_images(gl,owner,limit)?;
         let layers=owner.materials.iter().filter_map(|m|m.toon.as_ref());
         let caps=layers.clone().map(|t| [&t.additive_matcap,&t.shadow_matcap,&t.alpha_matcap].iter().filter(|l|l.texture.is_some()).count()).sum::<usize>();
         let outlines=layers.filter(|t|t.outline.width>0.).count();
@@ -1989,6 +2028,8 @@ impl Renderer{
                             bind.indices.len() / 3, bind.joints);
                         skin = Some(buffers);
                         rig.gpu_skin = Some(plan);
+                        #[cfg(all(windows, feature = "vr"))]
+                        let _ = owner.eye_bind.set(bind);
                     }
                     Err(e) => eprintln!("OpenANImates GPU skin upload failed, using CPU: {e}"),
                 }
@@ -2017,7 +2058,11 @@ impl Renderer{
         egui::PaintCallback{rect,callback:Arc::new(eframe::egui_glow::CallbackFn::new(move|_,p| unsafe{this.draw(p.gl(),&geo,&assets,rect,corner_radius,None)}))}
     }
     pub(super) unsafe fn draw(&self,gl:&glow::Context,geo:&Arc<Geometry>,assets:&Arc<Assets>,
-                              rect:egui::Rect,corner_radius:f32,mut room_pass:Option<&mut RoomPass<'_>>){
+                              rect:egui::Rect,corner_radius:f32,room_pass:Option<&mut RoomPass<'_>>){
+        self.draw_projected(gl,geo,assets,rect,corner_radius,None,room_pass);
+    }
+    unsafe fn draw_projected(&self,gl:&glow::Context,geo:&Arc<Geometry>,assets:&Arc<Assets>,
+                              rect:egui::Rect,corner_radius:f32,projection:Option<(Mat4,bool)>,mut room_pass:Option<&mut RoomPass<'_>>){
         let mut resident=self.resident.lock().unwrap();
         if resident.as_ref().is_none_or(|r|!Arc::ptr_eq(&r.owner,assets)) {
             drop(resident);
@@ -2062,6 +2107,16 @@ impl Renderer{
             *uploaded=Arc::downgrade(geo);
         }
         gl.use_program(Some(self.program));gl.enable(glow::DEPTH_TEST);gl.depth_func(glow::LEQUAL);
+        let blend = &geo.blend;
+        #[cfg(all(windows, feature = "vr"))]
+        let mut eye_blend;
+        #[cfg(all(windows, feature = "vr"))]
+        let blend = if let Some((vp, left)) = projection {
+            let axes = eye::basis(vp);
+            gl.uniform_matrix_4_f32_slice(self.locations.get("xrEye"), false, &axes.to_cols_array());
+            eye_blend = self.eye_blend.lock().unwrap();
+            eye_blend.prepare(gl, geo, assets, axes.z_axis.truncate(), changed, left)
+        } else { blend };
         if let Some(((pose, to_view), buffers)) = geo.skin.as_ref().zip(res.skin.as_ref()) {
             buffers.bind(gl, pose, changed);
             gl.uniform_matrix_4_f32_slice(self.locations.get("skinToView"), false, &to_view.to_cols_array());
@@ -2075,7 +2130,8 @@ impl Renderer{
         gl.depth_mask(true);
         gl.uniform_1_i32(self.locations.get("inRoom"), i32::from(geo.room.is_some()));
         if let Some(room) = &geo.room {
-            gl.uniform_matrix_4_f32_slice(self.locations.get("roomProjection"), false, &room.projection.to_cols_array());
+            let projection = projection.map_or(room.projection, |p| p.0);
+            gl.uniform_matrix_4_f32_slice(self.locations.get("roomProjection"), false, &projection.to_cols_array());
             gl.uniform_matrix_4_f32_slice(self.locations.get("roomWorld"), false, &room.world.to_cols_array());
             gl.uniform_matrix_4_f32_slice(self.locations.get("deskLamp"), false, &room.desk_lamp.to_cols_array());
             gl.uniform_4_f32_slice(self.locations.get("roomSources"), &room.sources);
@@ -2207,7 +2263,7 @@ impl Renderer{
             gl.depth_mask(caster || !transparent);
             if transparent && !caster{gl.enable(glow::BLEND);}else{gl.disable(glow::BLEND);}
             let mut skinned = false;
-            for range in if transparent{&geo.blend}else{&geo.solid}{
+            for range in if transparent{blend}else{&geo.solid}{
                 let material=assets.materials.get(range.material);
                 let m=material.unwrap_or(&fallback);
                 let (override_toon, override_profile) = if geo.shader_preset == crate::profile::ShaderPreset::Model {

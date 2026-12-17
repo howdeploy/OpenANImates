@@ -9660,6 +9660,37 @@ mod tests {
     }
 
     #[test]
+    fn interactive_cpu_frame_exposes_skinned_vertices_and_restores_rest_pose() {
+        let (doc, data) = fixture();
+        let rig = Rig::decode(&glb(&doc, &data), Path::new(".")).unwrap();
+        let mut state = Companion::default();
+        let mut nylon = super::super::nylon::Simulator::default();
+        let mut cloth = super::super::skirt::Simulation::default();
+        let mut grab = grab::Grab::default();
+        // The interaction audits inspect vertices directly, before any GPU skinning.
+        let mut frame = |clip, elapsed_ms| {
+            state.advance(elapsed_ms);
+            rig.frame_interactive(clip, &state, None, None, &mut nylon, &mut cloth, &mut grab, false)
+        };
+        let rest = frame(None, 0);
+        // Hold the clip sample fixed while the interactive layer blends in and out.
+        let clip = Some((0, 0.5));
+        assert_eq!(frame(clip, 16).faces[0].vertices, rest.faces[0].vertices);
+        let mid = frame(clip, 230);
+        let moved = frame(clip, 270);
+        assert_eq!(moved.faces[0].target, Some(Target::LeftHand));
+        // The moving joint has half weight on vertex 0 and full weight on vertex 1.
+        for (i, dx) in [(0, 0.5), (1, 1.0)] {
+            let partial = mid.faces[0].vertices[i].x - rest.faces[0].vertices[i].x;
+            assert!(partial > 0. && partial < dx, "vertex {i}: {partial}");
+            let delta = moved.faces[0].vertices[i] - rest.faces[0].vertices[i];
+            assert!(delta.distance(Vec3::X * dx) < 1e-4, "vertex {i}: {delta:?}");
+        }
+        assert_eq!(frame(None, 16).faces[0].vertices, moved.faces[0].vertices);
+        assert_eq!(frame(None, 500).faces[0].vertices, rest.faces[0].vertices);
+    }
+
+    #[test]
     fn animated_glb_and_embedded_gltf_skin_interpolation_and_rest_pose() {
         let (mut doc, data) = fixture();
         let glb = glb(&doc, &data);
@@ -10053,13 +10084,13 @@ mod tests {
                 let m = rig.evaluate_inner(None, &state, None, None, Some(&mut last_metrics), false, Some(&mut nylon), Some(&mut sim), Some(&mut grab));
                 assert!(m.faces.iter().flat_map(|f| f.vertices).all(|v| v.is_finite()), "{path}: non-finite vertex in idle");
             }
-            let rest_right_hand = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab).anchor(Target::RightHand).unwrap();
-            let head_pos = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab).anchor(Target::Head).unwrap();
+            let rest_right_hand = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false).anchor(Target::RightHand).unwrap();
+            let head_pos = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false).anchor(Target::Head).unwrap();
 
             // 2. Hair Spray test (t = 0.65s): verify right hand lifts AND spray can is rendered with drops
             grab.painting(Some(0.65));
             state.advance(16);
-            let spray_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab);
+            let spray_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false);
             let spray_hand = spray_model.anchor(Target::RightHand).unwrap();
             let can = spray_model.can.as_ref().expect("spray can missing");
             println!(
@@ -10075,7 +10106,7 @@ mod tests {
             // 3. Finger Snap test (t = 0.75s): verify right hand lifts
             grab.snapping(Some((0.75, 2.23)));
             state.advance(16);
-            let snap_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab);
+            let snap_model = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab, false);
             let snap_hand = snap_model.anchor(Target::RightHand).unwrap();
             println!("  SNAP:  hand_dy={:+.3}", snap_hand.y - rest_right_hand.y);
             assert!(snap_hand.y - rest_right_hand.y > 0.15, "{path}: snap hand did not lift!");
@@ -10085,7 +10116,7 @@ mod tests {
             let mut lift_state = Companion::default();
             lift_state.runtime_hem = rig.has_skirt();
             let before_hem: Vec<(Target, Vec3)> = rig
-                .frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab)
+                .frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab, false)
                 .anchors
                 .into_iter()
                 .filter(|(t, _)| matches!(t, Target::Hem(_)))
@@ -10094,7 +10125,7 @@ mod tests {
             let mut after_model = Model::default();
             for _ in 0..75 {
                 lift_state.advance(16);
-                after_model = rig.frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab);
+                after_model = rig.frame_interactive(None, &lift_state, None, None, &mut nylon, &mut sim, &mut grab, false);
             }
             let max_hem_dy = before_hem
                 .iter()
@@ -10183,7 +10214,7 @@ mod tests {
             let mut foot_sim = super::super::skirt::Simulation::default();
             let mut foot_grab = grab::Grab::default();
             foot_grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: 0 });
-            let f0 = rig.frame_interactive(None, &foot_state, None, None, &mut nylon, &mut foot_sim, &mut foot_grab);
+            let f0 = rig.frame_interactive(None, &foot_state, None, None, &mut nylon, &mut foot_sim, &mut foot_grab, false);
             let lfoot0 = f0.anchor(Target::LeftFoot).unwrap();
             let lfoot_goal = lfoot0 + Vec3::new(0.05, 0.50, 0.35);
             foot_state.press(Target::LeftFoot).unwrap();
@@ -10193,7 +10224,7 @@ mod tests {
                 let frac = (step as f32 / 25.).min(1.);
                 let pt = lfoot0.lerp(lfoot_goal, frac);
                 foot_grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: foot_state.now() });
-                let mf = rig.frame_interactive(None, &foot_state, Some((Target::LeftFoot, pt)), None, &mut nylon, &mut foot_sim, &mut foot_grab);
+                let mf = rig.frame_interactive(None, &foot_state, Some((Target::LeftFoot, pt)), None, &mut nylon, &mut foot_sim, &mut foot_grab, false);
                 lfoot_end = mf.anchor(Target::LeftFoot).unwrap();
             }
             println!("  FOOT LIFT: dy={:+.3} dz={:+.3}", lfoot_end.y - lfoot0.y, lfoot_end.z - lfoot0.z);

@@ -15,6 +15,9 @@ mod kit;
 mod lighting;
 mod music;
 mod render;
+#[cfg(all(windows, feature = "vr"))]
+#[path = "../../vr/mod.rs"]
+mod vr;
 mod interior;
 mod wheel;
 mod screens;
@@ -252,6 +255,8 @@ pub(super) struct Room {
     pointer: control::Mode,
     audio: Option<audio::Audio>,
     foley: touch::Foley,
+    #[cfg(all(windows, feature = "vr"))]
+    xr: vr::Driver,
     renderer: render::Renderer,
     #[cfg(feature = "room-dev")]
     reload: reload::Watcher,
@@ -291,6 +296,8 @@ impl Default for Room {
             #[cfg(feature = "room-dev")]
             reload: Default::default(),
             displays: Default::default(), audio: None, foley:Default::default(),
+            #[cfg(all(windows, feature = "vr"))]
+            xr: Default::default(),
             renderer: Default::default(), menu_cursor: None, previous_pointer: None,
         }
     }
@@ -1155,6 +1162,8 @@ impl Room {
     }
 
     pub(super) fn leave(&mut self, ctx: &egui::Context) {
+        #[cfg(all(windows, feature = "vr"))]
+        self.xr.leave();
         self.stop_scene();
         self.chess.exit();
         self.apartment.suspend();
@@ -1287,6 +1296,9 @@ impl Room {
     }
 
     pub(super) fn background_hz(&self) -> u32 {
+        // The headset still needs current animation snapshots when the PC loses focus.
+        #[cfg(all(windows, feature = "vr"))]
+        if self.xr_accepts_frames() { return 60; }
         if self.pointer.native() { 30 } else { 20 }
     }
 
@@ -1520,6 +1532,8 @@ impl Room {
         // Hands, held props and staged actions can still depend on off-camera anchors.
         let animate = visible || self.hand.is_some() || self.carry.is_some() || self.drink.service.is_some()
             || self.interactions.reserved() || self.busy_hand() || self.hammer.is_some();
+        #[cfg(all(windows, feature = "vr"))]
+        let animate = animate || self.xr_accepts_frames();
         // Picking uses the previous pose. Include the reach of an outstretched
         // arm and a sprint step before switching to the exact CPU surface.
         let distance = ((self.eye - centre).abs() - half).max(Vec3::ZERO);

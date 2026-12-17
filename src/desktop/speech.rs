@@ -476,8 +476,7 @@ impl Speech {
         open: bool,
         global_ptt: bool,
     ) -> Option<Result<String, String>> {
-        let f9 = |i: &egui::InputState| i.key_down(egui::Key::F9);
-        let ptt = !self.hands_free && (global_ptt || ctx.input(f9));
+        let ptt = !self.hands_free && global_ptt;
         if ptt && !self.ptt_down {
             self.start_capture(chat, true);
         }

@@ -15,6 +15,7 @@ desktop = ["ui", "eframe/x11", "eframe/wayland", "dep:cpal", "dep:symphonia", "d
 duplex = ["chat","dep:sonora","dep:earshot"]
 packages = ["dep:unity-rs-core","dep:zip","dep:serde_json"]
 room-dev = ["desktop"]
+vr = ["desktop", "dep:openxr", "windows-sys/Win32_Graphics_OpenGL", "windows-sys/Win32_System_LibraryLoader"]
 
 [profile.room-dev]
 inherits = "release"
@@ -81,6 +82,7 @@ wayland-client = { version="0.31", features=["system"], optional=true }
 wayland-protocols-wlr = { version="0.3", features=["client"], optional=true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+openxr = { version = "0.23", optional = true, default-features = false, features = ["static"] }
 windows-sys = { version="0.61", features=["Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_Graphics_Dwm","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Controls_Dialogs"], optional=true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

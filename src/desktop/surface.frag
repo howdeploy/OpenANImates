@@ -42,6 +42,9 @@ uniform vec4 leftContact, rightContact; // view-space sole centres and contact r
 uniform mat4 shadowMatrix;
 uniform sampler2D detailMap, cameraDepth;
 uniform vec3 shadowDirection, rimDepth, clipScale;
+#ifdef XR_EYE
+uniform mat4 xrEye;
+#endif
 uniform vec2 shadowHSV;
 uniform float metre, blush;
 uniform vec2 nylonOrigin, nylonScale;
@@ -237,7 +240,16 @@ void main(){
         pixel=vec4(lit*roomTint*coverage,coverage);
         return;
     }
-    vec2 cap=vec2(0.5+0.5*n.x,0.5-0.5*n.y), maskUV=maskAndAO.xy;
+#ifdef XR_EYE
+    vec3 toEye=normalize(xrEye[3].xyz-cameraPosition);
+    vec3 capNormal=n*mat3(xrEye);
+    float facing=dot(n,toEye);
+#else
+    vec3 toEye=vec3(0.,0.,1.);
+    vec3 capNormal=n;
+    float facing=n.z;
+#endif
+    vec2 cap=vec2(0.5+0.5*capNormal.x,0.5-0.5*capNormal.y), maskUV=maskAndAO.xy;
     vec3 baseAlbedo=albedo;
     bool authored=sceneLight && styleParams.w>0.5;
     if(authored && addStyle.x>0.){
@@ -284,11 +296,11 @@ void main(){
             lit=mix(shade,albedo,share)*lightColor*mix(styleShadow,vec3(1.),share);
         }else lit=albedo*(ambient*ao+lightColor*d*vis);
     }
-    float highlight=pow(max(dot(n,normalize(light+vec3(0.,0.,1.))),0.0),surface.x);
+    float highlight=pow(max(dot(n,normalize(light+toEye)),0.0),surface.x);
     vec3 spec=specColor*texture(specMap,specCoords.xy).a*texture(specColorMap,specCoords.zw).rgb;
     if(sceneLight&&surface.z>0.5){
         // Hair shines in a broad band where its gloss map allows, and only in the light.
-        lit+=spec*mix(vec3(1.),baseAlbedo,specBaseMix)*max(dot(n,normalize(light+vec3(0.,0.,1.))),0.)*share;
+        lit+=spec*mix(vec3(1.),baseAlbedo,specBaseMix)*max(dot(n,normalize(light+toEye)),0.)*share;
     }else lit+=0.26*d*highlight*spec*mix(vec3(1.),baseAlbedo,specBaseMix)*(sceneLight?lightColor:vec3(1.))*vis;
     if(pointRange>0.){
         vec3 toLight=pointPosition-cameraPosition;
@@ -296,10 +308,10 @@ void main(){
         vec3 l=toLight/max(distanceToPoint,0.0001);
         float attenuation=pow(max(1.-pow(distanceToPoint/pointRange,2.),0.),2.);
         float diffuse=max(dot(n,l),0.);
-        lit+=pointRadiance*attenuation*diffuse*(albedo+0.26*spec*pow(max(dot(n,normalize(l+vec3(0.,0.,1.))),0.),surface.x));
+        lit+=pointRadiance*attenuation*diffuse*(albedo+0.26*spec*pow(max(dot(n,normalize(l+toEye)),0.),surface.x));
     }
     if(skinShape.y>0.){
-        float rim=transition(skinShape.z,skinShape.w,1.-max(n.z,0.));
+        float rim=transition(skinShape.z,skinShape.w,1.-max(facing,0.));
         if(sceneLight && rimDepth.x>0.)rim=depthRim(light);
         if(rimMasked>0.5)rim*=texture(addMask,maskUV).g;
         vec3 strength=sceneLight?skinShape.y*min(lightColor,vec3(2.)):vec3(styleParams.z*skinShape.y);

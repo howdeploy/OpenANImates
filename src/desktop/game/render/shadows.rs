@@ -32,10 +32,10 @@ struct Casters {
 }
 
 impl Casters {
-    fn new(frame: &Frame) -> Self {
+    fn new(frame: &Frame, visible_wings: u8) -> Self {
         let p=&frame.pose;
         let l=&frame.light;
-        let hall=l.sources[0]>0.015 && l.hall_curtain<0.992 && frame.visible_wings & super::interior::LIVING!=0;
+        let hall=l.sources[0]>0.015 && l.hall_curtain<0.992 && visible_wings & super::interior::LIVING!=0;
         Self {
             variants:p.variants,
             enabled:[l.sources[0]>0.015 && l.sources[3]<0.991, l.ceiling>0.01, l.sources[1]>0.01,hall],
@@ -94,9 +94,9 @@ impl Cache {
     }
 
     pub(super) unsafe fn prepare(&mut self, gl:&glow::Context, program:glow::Program,
-                                 mesh:&Mesh, frame:&Frame) -> Option<RoomAtlas> {
+                                 mesh:&Mesh, frame:&Frame, camera:super::Camera) -> Option<RoomAtlas> {
         let uniform=|name| gl.get_uniform_location(program,name);
-        let key=Casters::new(frame);
+        let key=Casters::new(frame,camera.visible_wings);
         let active=uniform("shadowMask");
         gl.uniform_4_f32(active.as_ref(),0.,0.,0.,0.);
         if self.failed || !key.enabled.contains(&true) || active.is_none() { return None; }
@@ -139,7 +139,7 @@ impl Cache {
                 mesh.draw_opaque(gl,*matrix,None,program,&frame.pose.chess,frame.pose.variants);
             }
             gl.uniform_1_i32(pass.as_ref(),0);
-            gl.uniform_matrix_4_f32_slice(vp.as_ref(),false,&frame.matrix.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(vp.as_ref(),false,&camera.matrix.to_cols_array());
             gl.disable(glow::POLYGON_OFFSET_FILL);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER,previous);
             gl.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);

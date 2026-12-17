@@ -4,6 +4,10 @@ use eframe::{egui, glow::{self, HasContext}};
 use std::sync::{Arc, Mutex};
 
 mod shadows;
+#[cfg(all(windows, feature = "vr"))]
+mod stereo;
+#[cfg(all(windows, feature = "vr"))]
+pub(super) use stereo::{VrRenderer, VrSnapshot};
 
 pub(super) type Surface<'a> = (
     &'a Arc<surface_gl::Renderer>, &'a Arc<surface_gl::Assets>,
@@ -118,9 +122,11 @@ pub(super) fn avatar_transform(m: &Model, r: &walk::Resident, turn: f32) -> Mat4
     Mat4::from_translation(Vec3::Y*(floor*standing))*base
 }
 
+const DEFAULT_CENSOR_SIZES: [[f32; 2]; 2] = [[0.58, 0.20], [0.54, 0.24]];
+
 pub(super) fn censor(p: &egui::Painter, rect: egui::Rect, m: &Model, matrix: Mat4) {
     if let Some(anchors) = m.censor {
-        let sizes = m.censor_sizes.unwrap_or([[0.58,0.2],[0.54,0.24]]);
+        let sizes = m.censor_sizes.unwrap_or(DEFAULT_CENSOR_SIZES);
         for (anchor, [w,h]) in anchors.into_iter().zip(sizes) {
             let clip = matrix * anchor.extend(1.);
             if clip.w <= 0.035 { continue; }
@@ -148,7 +154,7 @@ impl Update {
         image::load_from_memory(bytes).map_err(|e| e.to_string()).map(|img| img.into_rgba8())
     }
 
-    #[cfg(not(feature = "room-dev"))]
+    #[cfg(any(not(feature = "room-dev"), all(windows, feature = "vr")))]
     fn embedded() -> Result<Self,String> {
         Ok(Self {
             scene: Some(interior::Scene::load(include_bytes!("assets/studio.glb"),include_bytes!("furniture.json"))?),
@@ -188,17 +194,37 @@ struct Mesh {
     total: i32,
 }
 
-struct Frame {
-    pose: interior::Pose,
+#[derive(Clone, Copy)]
+struct Camera {
     matrix: Mat4,
     eye: Vec3,
+    visible_wings: u8,
+    show_avatar: bool,
+}
+
+// A completed room pass can have no shadow map when every light is off.
+#[derive(Clone, Copy)]
+struct PreparedRoom {
+    atlas: Option<surface_gl::RoomAtlas>,
+}
+
+const ALL_WINGS: u8 = interior::BEDROOM | interior::LIVING | interior::BATH;
+
+fn with_water(mut wings: u8, pose: &interior::Pose, holding_toy: bool) -> u8 {
+    let wet = wings & interior::BATH != 0 && pose.water[0] >= 0.001;
+    if wet { wings |= interior::SUDS; }
+    if pose.water[1] >= 0.001 && (wet || holding_toy) { wings |= interior::TOYS; }
+    wings
+}
+
+struct Frame {
+    pose: interior::Pose,
     light: Lighting,
     carried: [bool;2],
     screens: [Option<screens::Snapshot>;4],
     phone: [f32;3],
     system: [bool;2],
     tv_bgra:bool,
-    visible_wings:u8,
     avatar: Vec<interior::Vertex>,
 }
 
@@ -206,9 +232,13 @@ impl Renderer {
     pub fn paint(&self, p: &egui::Painter, rect: egui::Rect, room: &Room, view_eye:Vec3, matrix: Mat4,
                  model: &Model, transform: Mat4, visible: bool, surface: Option<Surface<'_>>, portrait:bool,
                  shutter:Option<Mat4>) {
+        #[cfg(all(windows, feature = "vr"))]
+        let publish = !portrait && room.xr_accepts_frames();
+        #[cfg(not(all(windows, feature = "vr")))]
+        let publish = false;
         let state = self.0.clone();
         let light=Lighting::new(room,model,transform);
-        let actor=surface.filter(|_|visible).map(|(renderer,assets,view,lighting,prepared)| {
+        let actor=surface.filter(|_|visible || publish).map(|(renderer,assets,view,lighting,prepared)| {
             let world=transform*Mat4::from_quat(view.rot().inverse());
             let [sun,lamp,_,curtain]=light.sources;
             let geometry=prepared.geometry(assets,view,rect,lighting,Some(surface_gl::RoomView {
@@ -218,7 +248,7 @@ impl Renderer {
             }));
             (renderer.clone(),assets.clone(),geometry)
         });
-        let mut avatar=if visible && actor.is_none() { interior::fallback_avatar(model,transform) } else { Vec::new() };
+        let mut avatar=if (visible || publish) && actor.is_none() { interior::fallback_avatar(model,transform) } else { Vec::new() };
         if let Some(panel)=shutter {interior::shutter(&mut avatar,panel);}
         let player=!portrait && !room.decor.visible && (!room.system_cursor() || room.pointer.phone()) && !room.chess.viewing()
             && !(room.tv.visible && room.tv.lampa()) && (room.interactions.settled() || room.sitting>0.
@@ -229,27 +259,43 @@ impl Renderer {
             room.displays.os.picture(super::openani_os::Display::Phone)
         } else {None};
         let [door,bath,_,_]=room.home.pose();
-        let mut visible_wings=interior::BEDROOM|interior::LIVING|interior::BATH;
+        let mut visible_wings=ALL_WINGS;
         if !room.decor.visible {
             if door==0. && view_eye.z<2.94 { visible_wings=interior::BEDROOM; }
             if door==0. && view_eye.z>3.06 { visible_wings &= !interior::BEDROOM; }
             if bath==0. && view_eye.x>4.06 && view_eye.z>4.6 { visible_wings=interior::BATH; }
             else if bath==0. && view_eye.x<3.94 { visible_wings &= !interior::BATH; }
         }
-        let tv=if visible_wings & interior::LIVING!=0 { room.tv.picture() } else { None };
+        let tv=if publish || visible_wings & interior::LIVING!=0 { room.tv.picture() } else { None };
         let pose=interior::Pose::new(room,model,transform);
         let mist=!portrait && (room.kit.smoking() || pose.smoking[3]>0.);
-        let wet=visible_wings & interior::BATH!=0 && pose.water[0]>=0.001;
-        if wet {visible_wings|=interior::SUDS;}
-        if pose.water[1]>=0.001 && (wet || room.water.held.is_some()) {visible_wings|=interior::TOYS;}
+        let visible_wings = with_water(visible_wings, &pose, room.water.held.is_some());
+        let wet = visible_wings & interior::SUDS != 0;
+        let camera = Camera { matrix, eye: view_eye, visible_wings, show_avatar: visible || shutter.is_some() };
         let frame = Frame {
-            pose, matrix, eye: view_eye,
-            screens: [left,right,tv.map(screens::Snapshot::from),portable],visible_wings,tv_bgra:room.tv.lampa(),
+            pose,
+            screens: [left,right,tv.map(screens::Snapshot::from),portable],tv_bgra:room.tv.lampa(),
             phone:[if !room.phone.held {0.} else if player {1.} else {-1.},
                 room.phone.hand.sign(),room.phone.turn],
             system:[0,1].map(|i| room.displays.local(i)),
             light, avatar, carried:[room.drink.held,room.remote.held],
         };
+        #[cfg(all(windows, feature = "vr"))]
+        let frame = {
+            let frame = Arc::new(frame);
+            if publish {
+                room.xr_publish(Arc::new(VrSnapshot {
+                    frame: frame.clone(),
+                    spawn: (room.eye, room.yaw),
+                    masks: stereo::Masks::new(model, transform),
+                    actor: actor.as_ref().map(|(_, assets, geo)| (geo.clone(), assets.clone())),
+                    mist,
+                    visible_wings: with_water(ALL_WINGS, &frame.pose, room.water.held.is_some()),
+                }));
+            }
+            frame
+        };
+        let actor = actor.filter(|_| visible);
         p.add(egui::PaintCallback {
             rect,
             callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| unsafe {
@@ -272,9 +318,9 @@ impl Renderer {
                     gl.use_program(None);
                 }
                 if let Some((renderer,assets,geometry))=&actor {
-                    renderer.draw(gl,geometry,assets,rect,0.,Some(&mut |depth| pipe.draw(gl,&frame,depth)));
+                    renderer.draw(gl,geometry,assets,rect,0.,Some(&mut |depth| pipe.draw(gl,&frame,camera,depth,None)));
                 } else {
-                    pipe.draw(gl,&frame,None);
+                    pipe.draw(gl,&frame,camera,None,None);
                 }
                 // Preserve one camera depth attachment through the entire room.
                 // UI callbacks and the portrait avatar must not intervene here.
@@ -521,15 +567,10 @@ impl Pipeline {
         }
     }
 
-    unsafe fn draw(&mut self, gl: &glow::Context, frame: &Frame,
-                   actor: Option<(glow::Texture,Mat4)>) -> Option<surface_gl::RoomAtlas> {
-        self.upload(gl,frame);
-        let (program,mesh)=(self.program?,self.mesh.as_ref()?);
-        let [Some(atlas),Some(finishes),Some(editions),Some(kitchen)]=self.atlases else { return None };
-        let screens = self.monitors.each_ref().map(|s| s.as_ref().map(|t| t.0));
-        gl.use_program(Some(program));
+    unsafe fn uniforms(gl: &glow::Context, program: glow::Program, frame: &Frame,
+                       screens: &[Option<glow::Texture>; 4]) {
         let uniform = |key| gl.get_uniform_location(program,key);
-        for (name,m) in [("vp",frame.matrix),("cup",frame.pose.cup),("hand",frame.pose.hand),
+        for (name,m) in [("cup",frame.pose.cup),("hand",frame.pose.hand),
                         ("support",frame.pose.support),("body",frame.pose.body),("pot",frame.pose.service.0),
                         ("bathToys[0]",frame.pose.ducks[0]),("bathToys[1]",frame.pose.ducks[1]),
                         ("remoteModel",frame.pose.remote),("chessBoard",frame.pose.chess.base),("chessLid",frame.pose.chess.lid),
@@ -579,7 +620,6 @@ impl Pipeline {
                          ("footA",frame.light.feet[0]),("footB",frame.light.feet[1]),("resident",frame.light.resident)] {
             gl.uniform_4_f32_slice(uniform(name).as_ref(),&v);
         }
-        gl.uniform_3_f32_slice(uniform("eye").as_ref(),&frame.eye.to_array());
         gl.uniform_2_f32(uniform("activeScreen").as_ref(),screens[0].is_some() as u8 as f32,
             screens[1].is_some() as u8 as f32);
         gl.uniform_2_f32(uniform("osScreen").as_ref(),frame.system[0] as u8 as f32,frame.system[1] as u8 as f32);
@@ -587,6 +627,21 @@ impl Pipeline {
         gl.uniform_1_i32(uniform("tvBgra").as_ref(),i32::from(frame.tv_bgra));
         gl.uniform_4_f32(uniform("phoneState").as_ref(),frame.phone[0],frame.phone[1],frame.phone[2],
             screens[3].is_some() as u8 as f32);
+    }
+
+    // Only the second XR eye reuses the first eye's uniforms, uploads and shadow map.
+    unsafe fn draw(&mut self, gl: &glow::Context, frame: &Frame, camera: Camera,
+                   actor: Option<(glow::Texture,Mat4)>,
+                   prepared: Option<PreparedRoom>) -> Option<surface_gl::RoomAtlas> {
+        if prepared.is_none() { self.upload(gl,frame); }
+        let (program,mesh)=(self.program?,self.mesh.as_ref()?);
+        let [Some(atlas),Some(finishes),Some(editions),Some(kitchen)]=self.atlases else { return None };
+        let screens = self.monitors.each_ref().map(|s| s.as_ref().map(|t| t.0));
+        gl.use_program(Some(program));
+        if prepared.is_none() { Self::uniforms(gl,program,frame,&screens); }
+        let uniform = |key| gl.get_uniform_location(program,key);
+        gl.uniform_matrix_4_f32_slice(uniform("vp").as_ref(),false,&camera.matrix.to_cols_array());
+        gl.uniform_3_f32_slice(uniform("eye").as_ref(),&camera.eye.to_array());
         gl.enable(glow::DEPTH_TEST);
         gl.depth_mask(true);
         gl.depth_func(glow::LEQUAL);
@@ -594,7 +649,10 @@ impl Pipeline {
         gl.disable(glow::CULL_FACE);
         gl.disable(glow::BLEND);
         gl.bind_vertex_array(Some(mesh.vao));
-        let depth=self.shadows.prepare(gl,program,mesh,frame);
+        let depth=match prepared {
+            Some(pass) => pass.atlas,
+            None => self.shadows.prepare(gl,program,mesh,frame,camera),
+        };
         gl.uniform_1_i32(uniform("actorPresent").as_ref(),i32::from(actor.is_some()));
         if let Some((_,view))=actor {
             gl.uniform_matrix_4_f32_slice(uniform("actorView").as_ref(),false,&view.to_cols_array());
@@ -612,11 +670,13 @@ impl Pipeline {
             gl.uniform_1_i32(uniform(name).as_ref(),i as i32);
         }
         gl.clear(glow::DEPTH_BUFFER_BIT);
-        mesh.draw_opaque(gl,frame.matrix,Some(frame.visible_wings),program,chess,frame.pose.variants);
-        if !frame.avatar.is_empty() {
+        mesh.draw_opaque(gl,camera.matrix,Some(camera.visible_wings),program,&frame.pose.chess,frame.pose.variants);
+        if camera.show_avatar && !frame.avatar.is_empty() {
             gl.bind_vertex_array(Some(mesh.fallback.0));
             gl.bind_buffer(glow::ARRAY_BUFFER,Some(mesh.fallback.1));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER,bytes(&frame.avatar),glow::STREAM_DRAW);
+            if prepared.is_none() {
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER,bytes(&frame.avatar),glow::STREAM_DRAW);
+            }
             gl.draw_arrays(glow::TRIANGLES,0,frame.avatar.len() as i32);
             gl.bind_vertex_array(Some(mesh.vao));
         }
