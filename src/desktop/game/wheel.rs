@@ -285,7 +285,7 @@ impl Selection {
             self.cursor = direction(angle(count,i))*radius*0.64;
         }
         let selected = self.index.and_then(|i| actions.get(i)).copied();
-        let click = input.pointer.primary_clicked() || pressed(Key::Enter);
+        let click = input.pointer.primary_pressed() || pressed(Key::Enter);
         let release = elapsed>=0.21 && input.key_released(Key::E);
         let toggle = super::pressed(input,Key::E);
         // Only a deliberate click or Enter can hand the pointer over to the OS.
@@ -516,6 +516,26 @@ impl Room {
     pub(super) fn hud(&mut self, ui: &egui::Ui, rect: Rect, active: bool) {
         let p = ui.painter();
         let Some(obj) = self.wheel else {
+            #[cfg(any(windows,target_os="linux"))]
+            if !self.vr_active() {
+                if self.tv.watching { return; }
+                if active && self.desktop_screen().is_some() {
+                    let center=rect.center();
+                    p.circle_filled(center,2.,WHITE);
+                    p.circle_stroke(center,5.,Stroke::new(1.2_f32,WHITE));
+                    let hint = match (russian(), self.tv.can_fullscreen()) {
+                        (true, true) => "E    Телевизор       F    Полный экран       Q    Скрыть UI",
+                        (true, false) => "E    Телевизор       Q    Скрыть UI",
+                        (false, true) => "E    TV       F    Fullscreen       Q    Hide UI",
+                        (false, false) => "E    TV       Q    Hide UI",
+                    };
+                    let text=p.layout_no_wrap(hint.into(),FontId::proportional(14.),WHITE);
+                    let plate=Rect::from_center_size(rect.center_bottom()-vec2(0.,38.),text.size()+vec2(28.,14.));
+                    p.rect_filled(plate,8.,Color::from_black_alpha(167));
+                    p.galley(plate.center()-text.size()*0.5,text,WHITE);
+                    return;
+                }
+            }
             if self.holding() && ui.input(|i| i.focused) {
                 let at=rect.center_bottom()-vec2(0.,39.);
                 p.rect_filled(Rect::from_center_size(at,vec2(214.,28.)),7.,Color::from_black_alpha(150));
@@ -623,4 +643,23 @@ impl Room {
             center(132., "Esc", 14., 48., DIM);
         }
     }
+}
+
+#[test]
+fn desktop_wheel_accepts_press_before_release() {
+    let actions = Room::default().actions(Object::Television);
+    assert!(!actions.is_empty());
+    let mut wheel = Selection { index: Some(0), ..Default::default() };
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        time: Some(1.0),
+        events: vec![egui::Event::PointerButton {
+            pos: Pos2::ZERO, button: egui::PointerButton::Primary, pressed: true,
+            modifiers: Default::default(),
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| ctx.input(|i| {
+        assert!(matches!(wheel.input(i, &actions, 100.), Some(Some(_))));
+    }));
 }

@@ -21,17 +21,15 @@ impl Tv {
             }
             return;
         };
-        let Some((size, paused)) = session
-            .state
-            .lock()
-            .ok()
-            .and_then(|s| (s.loaded && !s.ended).then_some((s.capture_size, s.paused)))
-        else {
+        let Some((size, crop, paused)) = session.state.lock().ok().and_then(|s| {
+            (s.loaded && !s.ended).then_some((s.capture_size, s.capture_crop, s.paused))
+        }) else {
             self.cancel_screen();
             return;
         };
         if let Some(mouse) = session.cast_mouse.as_mut() {
             if let Some(size) = size {
+                mouse.set_crop(crop);
                 mouse.update(size, pixel, press, held);
             }
         } else if session.lampa {

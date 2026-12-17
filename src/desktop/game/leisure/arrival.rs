@@ -6,14 +6,17 @@ use super::Vec3;
 
 const MEDITATION_CYCLES: f32 = 5.;
 const SEATED_RATE: f32 = 3.;
+// Give even a short breath clip a full 5 s inhale/exhale cycle.
+fn half_cycle(clip: f32) -> f32 {
+    clip.max(2.5)
+}
 fn meditation_duration(clip: f32) -> f32 {
-    2. * MEDITATION_CYCLES * clip + (ENTER + EXIT) * SEATED_RATE
+    2. * MEDITATION_CYCLES * half_cycle(clip) + (ENTER + EXIT) * SEATED_RATE
 }
 fn meditation_sample(t: f32, clip: f32) -> f32 {
-    ping_pong(
-        (t - ENTER * SEATED_RATE).clamp(0., 2. * MEDITATION_CYCLES * clip),
-        clip,
-    )
+    let half = half_cycle(clip);
+    let elapsed = (t - ENTER * SEATED_RATE).clamp(0., 2. * MEDITATION_CYCLES * half);
+    ping_pong(elapsed, half) * (clip / half)
 }
 use super::{gesture_library as clips, transition::Transition, Room};
 use crate::ui::{dance::Motion, rig::RoomMotion};
@@ -84,15 +87,28 @@ impl Room {
             } else {
                 return None;
             };
-            self.resident.watch(
-                None,
-                duration * if meditate { SEATED_RATE } else { 1. } + 0.45,
-            );
+            // Walking is suspended during floor poses. Only the post-rise
+            // pause counts against the locomotion clock.
+            self.resident
+                .watch(None, if meditate { 0.45 } else { duration + 0.45 });
             self.leisure.arrival.meditating = meditate;
             self.leisure.arrival.look = Transition::start(duration);
         }
+        // A menu, loss of focus or sitting down nearby must not cancel an
+        // existing meditation. Explicit tasks and physical grabs still win.
+        let keep_floor = self.room_meditating()
+            && !self.invite
+            && !self.interactions.reserved()
+            && !self.apartment.holds_position()
+            && !self.resident.resting
+            && self.resident.rest.is_none()
+            && self.drink.service.is_none()
+            && !self.chess.viewing()
+            && !self.visit_busy()
+            && !self.thanking()
+            && (petting || !self.leisure_blocked());
         let state = &mut self.leisure.arrival;
-        if (!available && !(petting && state.meditating)) || walking || pose.pivot.is_some() {
+        if (!available && !keep_floor) || walking || pose.pivot.is_some() {
             state.look.interrupt()
         }
         let rate = if state.meditating { SEATED_RATE } else { 1. };
@@ -145,11 +161,51 @@ fn one_draw_per_arrival_even_after_cancel() {
 fn meditation_finishes_five_round_trips_before_rising() {
     let clip = 1.416667;
     let total = meditation_duration(clip);
-    assert!((total - 16.65667).abs() < 0.001);
+    assert!((total - 27.49).abs() < 0.001);
     for i in 0..=10 {
-        let t = ENTER * SEATED_RATE + clip * i as f32;
+        let t = ENTER * SEATED_RATE + half_cycle(clip) * i as f32;
         let expected = if i % 2 == 0 { 0. } else { clip };
         assert!((meditation_sample(t, clip) - expected).abs() < 1e-5);
     }
     assert!(meditation_sample(total, clip) < 1e-5);
+}
+
+#[test]
+fn meditation_survives_attention_turn_and_ui_until_five_cycles() {
+    clips::preload();
+    let clip = clips::meditate().unwrap().duration;
+    let duration = meditation_duration(clip);
+    for hz in [30., 90.] {
+        let dt = 1. / hz;
+        let mut r = Room::default();
+        r.resident.yaw = 0.;
+        r.eye = r.resident.position - Vec3::Z * 2.;
+        r.resident.watch(None, 0.45);
+        r.leisure.arrival.meditating = true;
+        r.leisure.arrival.look = Transition::start(duration / SEATED_RATE);
+        let mut elapsed = 0.;
+        let mut peaks = 0;
+        let mut high = false;
+        while r.room_meditating() {
+            assert!(elapsed < duration + 0.2);
+            r.tv.visible = (4.0..5.0).contains(&elapsed);
+            let free = !r.tv.visible;
+            let plan = r.leisure_planner_free(free, dt);
+            let gait = r.advance_resident(dt, free, free, true, true, 0.);
+            assert!(gait.pivot.is_none() && !r.resident.walking());
+            let pose = r.leisure_pose(gait, plan, dt);
+            if let Some((_, t, w)) = pose.room_meditation {
+                if w > 0.99 && t > clip * 0.96 && !high {
+                    high = true;
+                    peaks += 1;
+                }
+                if t < clip * 0.1 {
+                    high = false;
+                }
+            }
+            elapsed += dt;
+        }
+        assert_eq!(peaks, 5);
+        assert!((elapsed - duration).abs() < 0.1);
+    }
 }

@@ -474,7 +474,7 @@ impl Room {
         #[cfg(all(windows,feature="vr"))]
         let free=free && !self.vr_pauses_autonomy() && !self.vr_visit_holds() && !self.vr_thanking();
         #[cfg(windows)]
-        let free=free && !self.room_wall_holds() && !self.room_texting();
+        let free=free && !self.room_wall_holds() && !self.room_texting() && !self.room_meditating();
         let mut pose = if self.interactions.settled() {self.resident.pose()} else {self.step_resident(dt,free)};
         self.advance_scene(if free {dt} else {0.},ready);
         self.serve(if free {dt} else {0.},&mut pose);

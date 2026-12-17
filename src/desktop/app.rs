@@ -3161,6 +3161,15 @@ impl App {
         }
     }
 
+    // The room renders its own fallback companion without a loaded asset.
+    fn needs_avatar_setup(&self) -> bool {
+        #[cfg(feature = "desktop")]
+        if self.window_mode == WindowMode::Game {
+            return false;
+        }
+        self.mesh.is_none()
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
         let opened_id = egui::Id::new("settings opened");
         let placed_id = egui::Id::new("settings placed");
@@ -5401,7 +5410,7 @@ impl App {
         }
         let outside_click = now - opened > 0.15
             && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
-        if self.mesh.is_none() {
+        if self.needs_avatar_setup() {
             if close {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -5625,6 +5634,8 @@ impl eframe::App for App {
         if self.window_mode != WindowMode::Game { return; }
         #[cfg(target_os = "linux")]
         if let Some(bridge) = &self.shoji { bridge.room_scroll(input); }
+        #[cfg(windows)]
+        if self.menu.is_none() { self.game.reconcile_buttons(ctx, input); }
         if self.menu.is_some() {
             let visible = self.visible_screen(ctx);
             self.game.menu_input(input, visible);
@@ -7151,7 +7162,7 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
             if let Err(e) = app.restore(&cc.egui_ctx, path) {
                 app.notice = e;
             }
-            if app.mesh.is_none() && !(cfg!(all(windows,feature="vr")) && std::env::var("OPENANIMATES_VR").as_deref()==Ok("1")) {
+            if app.needs_avatar_setup() && !(cfg!(all(windows,feature="vr")) && std::env::var("OPENANIMATES_VR").as_deref()==Ok("1")) {
                 app.settings = true;
                 app.settings_page = SettingsPage::Avatar;
             }

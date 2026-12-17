@@ -33,7 +33,7 @@ fn loading(line:&[u8])->Option<String> {
     }.to_owned())
 }
 
-fn executable()->PathBuf {
+pub(super) fn executable()->PathBuf {
     if let Some(path)=std::env::var_os("OPENANIMATES_ELECTRON").map(PathBuf::from).filter(|p|p.is_absolute()) {
         return path;
     }

@@ -1,6 +1,8 @@
-//! TV sources draw directly on the screen. Only direct VR pointing can send mouse events to a live source.
-#[cfg(windows)]
+//! TV sources draw directly on the screen. Windows casting supports direct VR pointing and nearby desktop aim.
+#[cfg(any(windows,target_os="linux"))]
 mod cast;
+#[cfg(any(windows,target_os="linux"))]
+mod desktop_pointer;
 #[cfg(all(windows,feature="vr"))]
 mod screen_input;
 mod mpv;
@@ -28,8 +30,12 @@ enum Command { Pause(bool), Seek(i32), Volume(u8), Remote(serde_json::Value) }
 
 #[derive(Default)]
 struct State {
-    #[cfg(all(windows,feature="vr"))]
+    #[cfg(any(windows,target_os="linux"))]
     capture_size: Option<(usize,usize)>,
+    #[cfg(windows)]
+    player_bounds: Option<Arc<Mutex<[f64;6]>>>,
+    #[cfg(any(windows,target_os="linux"))]
+    capture_crop: Option<cast::Crop>,
     picture:Option<Picture>,
     // Latest pose only. Never queue head samples behind decoder or network work.
     pan:Option<i8>,
@@ -46,7 +52,7 @@ struct State {
 type Shared=Arc<Mutex<State>>;
 
 struct Session {
-    #[cfg(all(windows,feature="vr"))]
+    #[cfg(any(windows,target_os="linux"))]
     cast_mouse:Option<cast::Mouse>,
     #[cfg(all(windows,feature="vr"))]
     application_audio:Option<crate::ui::vr_audio::ApplicationAudio>,
@@ -60,7 +66,8 @@ struct Session {
 
 pub(super) struct Tv {
     pub visible:bool,
-    #[cfg(windows)]
+    pub(super) watching:bool,
+    #[cfg(any(windows,target_os="linux"))]
     cast:cast::Picker,
     picker:Option<Receiver<Option<PathBuf>>>,
     session:Option<Session>,
@@ -73,8 +80,8 @@ pub(super) struct Tv {
 
 impl Default for Tv {
     fn default()->Self {
-        Self{visible:false,
-             #[cfg(windows)] cast:Default::default(),picker:None,session:None,url:String::new(),title:String::new(),
+        Self{visible:false,watching:false,
+             #[cfg(any(windows,target_os="linux"))] cast:Default::default(),picker:None,session:None,url:String::new(),title:String::new(),
              volume:58,status:None,pointer:Default::default()}
     }
 }
@@ -117,10 +124,11 @@ impl Tv {
     }
 
     pub fn leave(&mut self) {
+        self.watching=false;
         self.pointer=Default::default();
         self.session=None;
         self.picker=None;
-        #[cfg(windows)] {self.cast=Default::default();}
+        #[cfg(any(windows,target_os="linux"))] {self.cast=Default::default();}
         self.visible=false;
         self.url.clear();
         self.title.clear();
@@ -149,7 +157,7 @@ impl Tv {
             Ok(_)=>{
                 self.pointer=Default::default();
                 self.session=Some(Session{tx,state,gain,lampa,painting:true,live:false,
-                    #[cfg(all(windows,feature="vr"))] cast_mouse:None,
+                    #[cfg(any(windows,target_os="linux"))] cast_mouse:None,
                     #[cfg(all(windows,feature="vr"))] application_audio:None});
                 self.title=title;
                 self.status=None;
@@ -262,7 +270,7 @@ impl Tv {
                 enabled && resp.clicked()
             };
             p.rect_filled(Rect::from_min_size(origin,size),18.,Ink::from_rgba_unmultiplied(25,30,39,247));
-            #[cfg(windows)]
+            #[cfg(any(windows,target_os="linux"))]
             {
                 if self.cast.draw(ui,button,r){return;}
                 if button(ui,8,r(192.,13.,185.,31.),tr("Экран или окно","Screen or window"),false,self.picker.is_none()){
@@ -301,6 +309,10 @@ impl Tv {
                     tr("Звук приложения · все вкладки","App audio · all tabs")
                 } else {label};
                 p.text(at(22.,165.),Align2::LEFT_CENTER,label,font(15.),accent);
+                #[cfg(any(windows,target_os="linux"))]
+                if let Some(tip)=self.session.as_ref().and_then(|s|s.cast_mouse.as_ref()).and_then(|m|m.feedback()){
+                    p.text(at(22.,128.),Align2::LEFT_CENTER,tip,font(13.),pale);
+                }
                 #[cfg(all(windows,feature="vr"))]
                 if crate::ui::vr_audio::headset().is_some() {
                     let tip=if self.session.as_ref().is_some_and(|s|s.application_audio.is_some()){

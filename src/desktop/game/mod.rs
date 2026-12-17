@@ -19,6 +19,8 @@ mod music;
 mod render;
 mod interior;
 mod wheel;
+#[cfg(windows)]
+mod desktop_buttons;
 mod radial;
 #[cfg(all(windows,feature="vr"))]
 #[path="../../vr/mod.rs"]
@@ -232,6 +234,8 @@ pub(super) struct Room {
     on_bed: bool,
     wheel: Option<Object>,
     captured: bool,
+    #[cfg(windows)]
+    native_buttons: Option<[bool;2]>,
     pulled: bool,
     chair: f32,
     dining: [f32;2],
@@ -291,6 +295,7 @@ impl Default for Room {
             hammer: None,
             eye: vec3(0.12, 1.58, 1.24), yaw: 0., pitch: -0.21,
             seat: None, standing: Vec3::ZERO, wheel: None, captured: false,
+            #[cfg(windows)] native_buttons: None,
             footfall: 0.61, step_side: 1., airtime: 0., jump_book:None,
             hips: Vec3::ZERO, sitting: 0., recline: 0., invite: false, on_bed: false, drawers: [0.;3],
             pulled: false, chair: 0., dining:[0.;2], closed: false, curtain: 0.,
@@ -505,6 +510,8 @@ impl Room {
         use Object::*;
         if self.interactions.reserved() || self.carry.is_some() { return Some(Resident); }
         if let control::Mode::Browse(i,_) = self.pointer { return Some(Monitor(i)); }
+        #[cfg(any(windows,target_os="linux"))]
+        if self.desktop_screen().is_some() { return Some(Television); }
         let (aimed,distance)=self.aim(true);
         #[cfg(all(windows,feature="vr"))]
         if self.vr_active() {
@@ -1371,7 +1378,7 @@ impl Room {
         self.home.tick(dt,head_yaw,self.pitch);
         self.water_tick(dt);
         let [door,bath,_,_]=self.home.pose();
-        #[cfg(windows)]
+        #[cfg(any(windows,target_os="linux"))]
         self.tv.cast_request(frame,&mut self.displays);
         if let Some(error)=self.tv.tick(self.eye,self.rotation()*Vec3::NEG_Z,door>0.,bath>0.,self.vr_active().then(|| self.rotation()*Vec3::X)) { self.notice(error); }
         #[cfg(all(windows,feature="vr"))]
@@ -1411,9 +1418,13 @@ impl Room {
             }
             self.reload_room(frame, force);
         }
+        #[cfg(any(windows,target_os="linux"))]
+        let tv_aim = focused && !blocked && !menu_open && (self.tv.watching || self.desktop_screen().is_some());
+        #[cfg(not(any(windows,target_os="linux")))]
+        let tv_aim = false;
         let cancel = !blocked && ctx.input_mut(|i| (!system || !i.modifiers.shift)
             && i.consume_key(egui::Modifiers::NONE, Key::Escape)
-            || (!native && !system && (bridge.is_some() || i.pointer.button_pressed(egui::PointerButton::Secondary))));
+            || (!tv_aim && !native && !system && (bridge.is_some() || i.pointer.button_pressed(egui::PointerButton::Secondary))));
         let return_click = native && ctx.input(|i| i.pointer.primary_clicked()
             && i.pointer.interact_pos().is_some_and(|p| Self::return_button(rect).contains(p)));
         let menu = focused && !blocked && cancel && self.wheel.is_none() && !monitoring;
@@ -1472,11 +1483,11 @@ impl Room {
                     self.open_phone();
                     return;
                 }
-                if self.remote.held {
+                if self.remote.held && (!tv_aim || inspect) {
                     self.remote_input(i,rect,inspect);
                     if inspect { return; }
                 }
-                if self.water.held.is_some() && i.pointer.primary_pressed() {self.squeeze_duck();}
+                if !tv_aim && self.water.held.is_some() && i.pointer.primary_pressed() {self.squeeze_duck();}
                 let sensitivity = self.settings.mouse_sensitivity;
                 // A proposal can be dismissed by walking away. Only an
                 // accepted scene owns the player's stance.
@@ -1542,6 +1553,9 @@ impl Room {
                 if pressed(i,Key::E) { self.open_wheel(i.time); }
             });
         }
+        // Project after applying the current frame's camera motion.
+        #[cfg(any(windows,target_os="linux"))]
+        self.desktop_tv_input(ctx, focused && !blocked && !menu_open && !cancel);
         self.task_lamp.reach=(self.task_lamp.reach+if self.task_lamp.dragging { dt*6. } else { -dt*8. }).clamp(0.,1.);
         if self.airtime>0. {
             let previous = self.jump_height();

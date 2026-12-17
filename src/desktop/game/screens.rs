@@ -343,3 +343,9 @@ impl Pump {
 impl Drop for Pump {
     fn drop(&mut self) { self.0.store(u32::MAX, Ordering::Release); }
 }
+
+#[cfg(target_os="linux")]
+pub(super) fn tv_portal() -> Result<(impl Drop, Receiver<Result<Picture,String>>),String> {
+    let (tx,rx)=mpsc::sync_channel(1);
+    Ok((platform::Source::open(0,tx,Area::default())?,rx))
+}

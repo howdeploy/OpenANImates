@@ -30,6 +30,7 @@ impl Room {
         let dt = dt.clamp(0., 0.06);
         let seated = self.seat == Some(Object::Sofa) && self.sitting > 0.95 && self.recline == 0.;
         let allowed = seated
+            && !self.room_meditating()
             && free
             && self.can_guide()
             && !self.invite

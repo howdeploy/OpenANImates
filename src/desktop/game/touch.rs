@@ -688,7 +688,11 @@ impl App {
             if cancel || released { self.end_room_touch(); }
         }
         if !allowed { self.game.hand=None; }
-        if allowed && pressed && !self.game.holding() && self.contact.is_none() {
+        #[cfg(any(windows,target_os="linux"))]
+        let tv_press = pressed && self.game.desktop_screen().is_some();
+        #[cfg(not(any(windows,target_os="linux")))]
+        let tv_press = false;
+        if allowed && pressed && !tv_press && !self.game.holding() && self.contact.is_none() {
             self.begin_room_touch(view,ctx.pixels_per_point());
         }
         self.game.hammer=if allowed && self.state.hammer && !bath && !self.game.holding() {

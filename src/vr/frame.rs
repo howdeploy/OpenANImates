@@ -40,6 +40,7 @@ impl Room {
         }
         if toggle || (!self.vr.attempted && std::env::var("OPENANIMATES_VR").as_deref() == Ok("1"))
         {
+            self.tv.end_desktop_mouse();
             self.vr.attempted = true;
             let Some(gl) = gl else {
                 return;
