@@ -55,6 +55,11 @@ mod material;
 mod local_services;
 mod models;
 mod surface_gl;
+#[cfg(ani_dx12)]
+#[path = "dx12/gpu_skin.rs"]
+mod gpu_skin;
+#[cfg(all(target_os = "windows", feature = "desktop"))]
+mod windows_renderer;
 mod i18n;
 mod theme;
 mod icons;
@@ -370,6 +375,8 @@ enum EngineSubtab {
     #[default]
     Physics,
     Body,
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
+    Rendering,
     Lighting,
     Openani,
     Misc,
@@ -513,6 +520,16 @@ const SETTINGS_SEARCH: &[SettingsSearchEntry] = &[
         page: SettingsPage::Engine,
         scene: None,
         engine: Some(EngineSubtab::Body),
+        harness: None,
+    },
+    #[cfg(all(target_os = "windows", feature = "desktop"))]
+    SettingsSearchEntry {
+        title: "Рендеринг",
+        section: "Опции движка",
+        keywords: "renderer graphics quality dx12 d3d12 directx 12 opengl msaa ssaa рендерер графика качество сглаживание",
+        page: SettingsPage::Engine,
+        scene: None,
+        engine: Some(EngineSubtab::Rendering),
         harness: None,
     },
     SettingsSearchEntry {
@@ -745,6 +762,9 @@ fn choose_model_file(directory: &Path) -> Option<PathBuf> {
 }
 
 struct App {
+    #[cfg(ani_dx12)]
+    gpu: Option<std::sync::Arc<surface_gl::Renderer>>,
+    #[cfg(not(ani_dx12))]
     gpu: Option<(std::sync::Arc<eframe::glow::Context>,std::sync::Arc<surface_gl::Renderer>)>,
     #[cfg(not(target_os = "android"))]
     account_panel: Option<crate::dsh::account::Panel>,
@@ -1459,6 +1479,13 @@ impl App {
             r.upload(ctx)?;
         }
         if !live(){return Err("Ход завершён".into());}
+        #[cfg(ani_dx12)]
+        if let Some(renderer) = &self.gpu {
+            if let Some(Resource::Animated(r)) = &next {
+                if let Some(assets) = &r.fragments { unsafe { renderer.install(assets)?; } }
+            } else { unsafe { renderer.clear(); } }
+        }
+        #[cfg(not(ani_dx12))]
         if let Some((gl,renderer))=&self.gpu{
             if let Some(Resource::Animated(r))=&next{
                 if let Some(assets)=&r.fragments{unsafe{renderer.install(gl,assets)?;}}
@@ -3134,6 +3161,8 @@ impl App {
                             let items = [
                                 (EngineSubtab::Physics, "Физика"),
                                 (EngineSubtab::Body, "Настройка тела"),
+                                #[cfg(all(target_os = "windows", feature = "desktop"))]
+                                (EngineSubtab::Rendering, "Рендеринг"),
                                 (EngineSubtab::Lighting, "Освещение"),
                                 (EngineSubtab::Openani, "OpenANI-1"),
                                 (EngineSubtab::Misc, "Прочее"),
@@ -3719,6 +3748,13 @@ impl App {
                                                 }
                                             });
                                         }
+                                        #[cfg(all(target_os = "windows", feature = "desktop"))]
+                                        EngineSubtab::Rendering => {
+                                            if windows_renderer::settings(ui, &mut this.lighting) {
+                                                this.frame.invalidate();
+                                                changed = true;
+                                            }
+                                        }
                                         EngineSubtab::Lighting => {
                                             let mut light_changed = false;
                                             theme::card_title(ui, "Шейдерная сборка и стиль рендера");
@@ -3746,13 +3782,20 @@ impl App {
                                                 };
                                                 theme::note(ui, preset_desc);
                                             });
-                                            let light_modified = this.lighting != crate::profile::LightingSettings::default();
+                                            let defaults = crate::profile::LightingSettings {
+                                                #[cfg(target_os = "windows")]
+                                                directx12: this.lighting.directx12,
+                                                #[cfg(target_os = "windows")]
+                                                render_quality: this.lighting.render_quality,
+                                                ..Default::default()
+                                            };
+                                            let light_modified = this.lighting != defaults;
                                             if theme::card_title_action(
                                                 ui,
                                                 "Источник света в сцене",
                                                 light_modified.then_some("Сбросить освещение"),
                                             ) {
-                                                this.lighting = crate::profile::LightingSettings::default();
+                                                this.lighting = defaults;
                                                 light_changed = true;
                                             }
                                             theme::card(ui, |ui| {
@@ -5369,6 +5412,8 @@ impl App {
 }
 
 impl eframe::App for App {
+    #[cfg(ani_dx12)]
+    fn native_painter(&self) -> eframe::NativePainter { surface_gl::direct::paint }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         // Every window of the app is cleared with this, the fullscreen input layer too: a card's
         // own backdrop is painted by its panel instead, or it would black out the whole screen.
@@ -5930,7 +5975,11 @@ impl eframe::App for App {
                     if let Some(change) = &mut self.avatar_change {
                         change.update_geometry(&frame.model, view, &frame.faces);
                     }
-                    if let (Some((_,renderer)),Some(assets))=(&self.gpu,&r.fragments){
+                    #[cfg(ani_dx12)]
+                    let renderer = self.gpu.as_ref();
+                    #[cfg(not(ani_dx12))]
+                    let renderer = self.gpu.as_ref().map(|(_,renderer)| renderer);
+                    if let (Some(renderer),Some(assets))=(renderer,&r.fragments){
                         let corner_radius = if self.window_mode == WindowMode::Framed {
                             backdrop::FRAME_RADIUS as f32
                         } else {
@@ -6557,8 +6606,11 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, #[cfg(not(ani_dx12))] _: Option<&eframe::glow::Context>) {
         self.end_performance();
+        #[cfg(ani_dx12)]
+        if let Some(renderer) = self.gpu.take() { unsafe { renderer.clear(); } }
+        #[cfg(not(ani_dx12))]
         if let Some((gl,renderer))=self.gpu.take(){unsafe{renderer.destroy(&gl);}}
         #[cfg(not(target_os = "android"))]
         drop(self.account_panel.take());
@@ -6583,6 +6635,8 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
     let path = std::env::var_os("OPENANIMATES_PROFILE")
         .map(std::path::PathBuf::from)
         .or_else(|| dir.map(|p| p.join("profile.json")));
+    #[cfg(all(target_os = "windows", feature = "desktop", not(ani_dx12)))]
+    if windows_renderer::launch_if_requested(path.as_deref()) { return Ok(()); }
     eframe::run_native(
         "OpenANImates",
         options,
@@ -6594,6 +6648,9 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
             }
             theme::apply(&cc.egui_ctx, app.theme_preset);
             i18n::set_language(app.ui_language);
+            #[cfg(ani_dx12)]
+            { app.gpu = Some(std::sync::Arc::new(surface_gl::Renderer::new())); }
+            #[cfg(not(ani_dx12))]
             if !cfg!(target_os="android"){
                 if let Some(gl)=&cc.gl{
                     match unsafe{surface_gl::Renderer::new(gl)}{

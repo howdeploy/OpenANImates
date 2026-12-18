@@ -144,6 +144,10 @@ pub(super) const BONE_ALIASES:&[(&str,&[&str])]=&[
 ];
 
 pub struct Rig {
+    #[cfg(ani_dx12)]
+    gpu_skin:std::sync::OnceLock<Arc<super::gpu_skin::Static>>,
+    #[cfg(ani_dx12)]
+    sections: std::sync::OnceLock<Vec<Arc<super::gpu_skin::Section>>>,
     pub(super) fragments:Option<Arc<super::surface_gl::Assets>>,
     pub(super) live_pose:Option<Arc<crate::openani::Pose>>,
     /// Smooth fade-in weight (0..1) when OpenANI-1 starts delivering frames.
@@ -3179,6 +3183,10 @@ impl Rig {
         }
         let mut rig = Self {
             fragments:fragment_assets,
+            #[cfg(ani_dx12)]
+            gpu_skin:Default::default(),
+            #[cfg(ani_dx12)]
+            sections:Default::default(),
             live_pose:None,
             live_blend: 1.0,
             live_weight_shift: 0.0,
@@ -5663,9 +5671,24 @@ impl Rig {
         motion: Option<&super::dance::Sample>,
         metrics: Option<&mut serde_json::Value>,
         skeletal_anchors_only: bool,
+        nylon: Option<&mut super::nylon::Simulator>,
+        skirt: Option<&mut super::skirt::Simulation>,
+        grab: Option<&mut grab::Grab>,
+    ) -> Model {
+        self.evaluate_into(clip, state, reach, motion, metrics, skeletal_anchors_only, nylon, skirt, grab, Model::default())
+    }
+    pub(super) fn evaluate_into(
+        &self,
+        clip: Option<(usize, f32)>,
+        state: &Companion,
+        reach: Option<(Target, Vec3)>,
+        motion: Option<&super::dance::Sample>,
+        metrics: Option<&mut serde_json::Value>,
+        skeletal_anchors_only: bool,
         mut nylon: Option<&mut super::nylon::Simulator>,
         mut skirt: Option<&mut super::skirt::Simulation>,
         mut grab: Option<&mut grab::Grab>,
+        mut model: Model,
     ) -> Model {
         // Also reject residual release targets and direct motion requests that bypass picking.
         let reach = reach.filter(|(target, _)| !target.is_limb() || !state.on_ledge());
@@ -6635,7 +6658,6 @@ impl Rig {
                 }
             }
         }
-        let mut model = Model::default();
         model.feet = self.foot_segments(&world);
         model.launch_window = launch_window;
         model.notebook = notebook.and_then(|n| n.attach(self, &world));
@@ -6784,7 +6806,7 @@ impl Rig {
         if self.fragments.is_some(){
             model.fragment_faces.reserve(capacity);
         }
-        let has_lighting = self.parts.iter().any(|p| !p.lighting.is_empty());
+        let has_lighting = (!cfg!(ani_dx12) || self.fragments.is_none()) && self.parts.iter().any(|p| !p.lighting.is_empty());
         if has_lighting {
             model.lighting.reserve(capacity);
             model.materials = self
@@ -6810,6 +6832,21 @@ impl Rig {
                 .collect();
         }
         let mut skinned_normals = std::collections::HashMap::new();
+        #[cfg(ani_dx12)]
+        let mut gpu_frame=if self.fragments.is_some()&&(self.gpu_skin.get().is_none()||!super::gpu_skin::REJECTED.load(std::sync::atomic::Ordering::Relaxed))&&!std::env::var("OPENANIMATES_GPU_SKINNING").is_ok_and(|v|v=="0") {
+            let owner=self.gpu_skin.get_or_init(||{
+                super::gpu_skin::VALIDATED.store(false,std::sync::atomic::Ordering::Relaxed);
+                super::gpu_skin::REJECTED.store(false,std::sync::atomic::Ordering::Relaxed);
+                let mut offset=0;let bases=self.skins.iter().map(|s|{let base=offset;offset+=s.joints.len();base}).collect::<Vec<_>>();
+                let sources=self.parts.iter().map(|p|super::gpu_skin::Source{
+                    indices:&p.indices,key:[p.vertex_group,p.normal_group,p.node,p.skin.unwrap_or(usize::MAX)],
+                    positions:&p.positions,normals:&p.normals,influences:&p.influences,extra:&p.extra_influences,
+                    morphs:&p.morphs,normal_morphs:&p.normal_morphs,bone_base:p.skin.map(|i|bases[i]),node:p.node,
+                }).collect::<Vec<_>>();
+                Arc::new(super::gpu_skin::Static::new(&sources,offset))
+            }).clone();
+            Some(super::gpu_skin::Frame::new(owner,&palettes,&weights,self.center,self.scale))
+        }else{None};
         let mut leg_colliders = Vec::new();
         if (skirt.is_some() && !self.skirts.is_empty())
             || reach.is_some_and(|(target, _)| matches!(target, Target::Hem(_) | Target::Stocking { .. }))
@@ -6958,6 +6995,19 @@ impl Rig {
         } else {
             None
         };
+        #[cfg(ani_dx12)]
+        // Preserve the longest identical prefix. Any tear, new material, subdivision
+        // or renderer change returns the rest of the frame to full construction.
+        let prior=std::mem::take(&mut model.face_runs);
+        #[cfg(ani_dx12)]
+        let mut retain=gpu_frame.as_ref().is_some_and(|gpu|model.run_owner.as_ptr()==Arc::as_ptr(&gpu.owner));
+        #[cfg(ani_dx12)]
+        let mut cache=gpu_frame.is_some() && self.fragments.is_some() && !state.stockings_damaged()
+            && std::env::var_os("ANI_NO_FACE_CACHE").is_none();
+        #[cfg(ani_dx12)]
+        if let Some(gpu)=&gpu_frame{model.run_owner=Arc::downgrade(&gpu.owner);}
+        #[cfg(not(ani_dx12))]
+        let retain = false;
         for (part_index, part) in self.parts.iter().enumerate() {
             if !visible(part) {
                 continue;
@@ -7077,6 +7127,11 @@ impl Rig {
             };
             let garment_deformed = fitted_garment.is_some() || panel.is_some();
             let points: &[Vec3] = fitted_garment.as_deref().unwrap_or(fabric_points);
+            #[cfg(ani_dx12)]
+            if let Some(gpu)=&mut gpu_frame{
+                gpu.eligible[part_index]=nylon.as_deref().is_none_or(|n|!n.active())
+                    &&!gpu.owner.parts[part_index].ids.is_empty();
+            }
             if let Some(book) = model.notebook.as_mut() {
                 book.clear_hand_surface(points, targets);
             }
@@ -7119,7 +7174,15 @@ impl Rig {
             } else {
                 part.color
             };
-            let normals: &[Vec3] = if part.normals.is_empty() {
+            #[cfg(ani_dx12)]
+            let gpu_normal_only=gpu_frame.as_ref().is_some_and(|gpu|gpu.eligible[part_index])
+                && !has_lighting && std::env::var_os("ANI_VERIFY_NORMALS").is_none()
+                &&super::gpu_skin::VALIDATED.load(std::sync::atomic::Ordering::Relaxed);
+            #[cfg(ani_dx12)]
+            if let Some(gpu)=&mut gpu_frame{gpu.skip_normals[part_index]=gpu_normal_only;}
+            #[cfg(not(ani_dx12))]
+            let gpu_normal_only = false;
+            let normals: &[Vec3] = if part.normals.is_empty() || gpu_normal_only {
                 &[]
             } else {
                 skinned_normals
@@ -7171,11 +7234,18 @@ impl Rig {
                         }
                     })
             };
+            #[cfg(ani_dx12)]
+            let section=if let Some(gpu)=&gpu_frame{gpu.owner.sections[part_index].0.clone()}else{self.sections.get_or_init(||self.parts.iter().map(|p|
+                Arc::new(super::gpu_skin::Section::new(p.positions.len(),&p.indices))).collect())[part_index].clone()};
             let normal_eps_sq = (1e-5 * self.scale).powi(2);
             let rotate_vertex_normals = |ref_pts: &[Vec3]| -> Vec<Vec3> {
-                let mut before_acc = vec![Vec3::ZERO; points.len()];
-                let mut after_acc = vec![Vec3::ZERO; points.len()];
-                let mut changed = vec![false; points.len()];
+                #[cfg(ani_dx12)]
+                let count = section.vertices.len();
+                #[cfg(not(ani_dx12))]
+                let count = points.len();
+                let mut before_acc = vec![Vec3::ZERO; count];
+                let mut after_acc = vec![Vec3::ZERO; count];
+                let mut changed = vec![false; count];
                 for tri in part.indices.chunks_exact(3) {
                     let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
                     let max_shift_sq = points[a]
@@ -7185,6 +7255,8 @@ impl Rig {
                     let nb = (ref_pts[b] - ref_pts[a]).cross(ref_pts[c] - ref_pts[a]);
                     let na = (points[b] - points[a]).cross(points[c] - points[a]);
                     for v in [a, b, c] {
+                        #[cfg(ani_dx12)]
+                        let v=section.slot[v] as usize;
                         before_acc[v] += nb;
                         after_acc[v] += na;
                         if max_shift_sq > normal_eps_sq {
@@ -7192,10 +7264,11 @@ impl Rig {
                         }
                     }
                 }
-                normals
-                    .iter()
-                    .enumerate()
-                    .map(|(v, &n)| {
+                #[cfg(ani_dx12)]
+                let source = section.vertices.iter().map(|&id| normals[id]);
+                #[cfg(not(ani_dx12))]
+                let source = normals.iter().copied();
+                source.enumerate().map(|(v, n)| {
                         if !changed[v] {
                             return n;
                         }
@@ -7222,6 +7295,23 @@ impl Rig {
             } else {
                 None
             };
+            #[cfg(ani_dx12)]
+            if let Some(gpu)=&mut gpu_frame{
+                if gpu.eligible[part_index] && (points.as_ptr()!=base.as_ptr() || garment_deformed || smooth_cloth_normals){
+                    // Shader reads (position delta, reference, fitted) by section-local slot.
+                    let rotate=garment_deformed || smooth_cloth_normals;
+                    let reference=if smooth_cloth_normals {base.as_slice()} else {skirt_posed};
+                    gpu.dynamic[gpu.table+part_index]=[gpu.dynamic.len() as f32,if rotate {3.} else {1.},normal_eps_sq,0.];
+                    gpu.dynamic.reserve(section.vertices.len()*if rotate {3}else{1});
+                    for &i in &section.vertices{
+                        gpu.dynamic.push((points[i]-base[i]).extend(0.).to_array());
+                        if rotate {
+                            gpu.dynamic.push(reference[i].extend(0.).to_array());
+                            gpu.dynamic.push(points[i].extend(0.).to_array());
+                        }
+                    }
+                }
+            }
             let part_surface_tex = part.texture.map(|idx| {
                 (
                     idx,
@@ -7245,6 +7335,27 @@ impl Rig {
                     .as_ref()
                     .is_some_and(|assets| assets.skin_bias(part_index));
             let support = pelvis.filter(|_| part_skin_bias || matches!(part.tags.role, Role::Plain | Role::Garment));
+            #[cfg(ani_dx12)]
+            if let Some(gpu)=&mut gpu_frame {
+                gpu.primitives.push((part_index,part.indices.len()/3,color,part_skin_bias,part_surface_tex.is_some()));
+            }
+            #[cfg(ani_dx12)]
+            { cache &= part.nylon.is_none(); }
+            #[cfg(ani_dx12)]
+            let run=super::scene::FaceRun{part:part_index,start,surface:part_surface_tex,
+                double_sided:part_double_sided,skin:part_skin_bias,gpu_normals:gpu_normal_only};
+            #[cfg(ani_dx12)]
+            { retain &= cache && prior.get(model.face_runs.len())==Some(&run); }
+            #[cfg(ani_dx12)]
+            if cache {model.face_runs.push(run);}
+            #[cfg(ani_dx12)]
+            let first_face=model.faces.len();
+            #[cfg(ani_dx12)]
+            if !retain {
+                model.indexed.truncate(first_face);
+                model.surfaces.truncate(first_face);
+                model.fragment_faces.truncate(first_face);
+            }
             for (fi, t) in part.indices.chunks_exact(3).enumerate() {
                 let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
                 let target = if targets[a] == targets[b] || targets[a] == targets[c] {
@@ -7318,9 +7429,12 @@ impl Rig {
                     if part.grip_passthrough {
                         model.grip_passthrough.insert(model.faces.len());
                     }
-                    if self.fragments.is_some() {
-                        let mut corners = if let Some(smooth) = cloth_vertex_normals.as_deref() {
-                            [smooth[a], smooth[b], smooth[c]]
+                    if self.fragments.is_some() && !(retain && gpu_normal_only) {
+                        let mut corners = if gpu_normal_only {[Vec3::ZERO;3]}else if let Some(smooth) = cloth_vertex_normals.as_deref() {
+                            #[cfg(ani_dx12)]
+                            { [a,b,c].map(|i|smooth[section.slot[i] as usize]) }
+                            #[cfg(not(ani_dx12))]
+                            { [smooth[a], smooth[b], smooth[c]] }
                         } else if normals.is_empty() {
                             let geometric = (points[b] - points[a])
                                 .cross(points[c] - points[a])
@@ -7335,7 +7449,7 @@ impl Rig {
                         if let Some((child, normals)) = child.zip(nylon_normals.as_deref()) {
                             corners = child.ids.map(|i| normals[i]);
                         }
-                        model.fragment_faces.push(super::surface_gl::Face{part:part_index,ids:[a,b,c],blend:split.then_some(bary),normals:corners,double_sided:part_double_sided,skin:part_skin_bias});
+                        if retain {model.fragment_faces[model.faces.len()].normals=corners;}else{model.fragment_faces.push(super::surface_gl::Face{part:part_index,ids:[a,b,c],blend:split.then_some(bary),normals:corners,double_sided:part_double_sided,skin:part_skin_bias});}
                     }
                     if has_lighting {
                         model.lighting.push((!part.lighting.is_empty()).then(|| {
@@ -7457,28 +7571,39 @@ impl Rig {
                             surface
                         }));
                     }
-                    model
+                    if !retain {model
                         .indexed
-                        .push(start.filter(|_| !split).map_or([u32::MAX; 3], |s| [s + t[0], s + t[1], s + t[2]]));
+                        .push(start.filter(|_| !split).map_or([u32::MAX; 3], |s| [s + t[0], s + t[1], s + t[2]]));}
                     model.faces.push(Face {
                         vertices,
                         color: face_color,
                         target,
                     });
-                    model.surfaces.push(part_surface_tex.map(|(idx, texture)| {
+                    if !retain {model.surfaces.push(part_surface_tex.map(|(idx, texture)| {
                         Surface {
                             gloss: [0; 3],
                             source: idx,
                             texture,
                             uv: uv([part.uv[a], part.uv[b], part.uv[c]]),
                         }
-                    }));
+                    }));}
                 }
+            }
+            #[cfg(ani_dx12)]
+            if cache && model.faces.len()-first_face!=part.indices.len()/3{
+                model.face_runs.pop();
+                cache=false;
             }
             remaining[part.vertex_group] -= 1;
             if remaining[part.vertex_group] == 0 {
                 groups[part.vertex_group] = None;
             }
+        }
+        #[cfg(ani_dx12)]
+        {
+        model.indexed.truncate(model.faces.len());
+        model.surfaces.truncate(model.faces.len());
+        model.fragment_faces.truncate(model.faces.len());
         }
         // Fit the invisible receiver to the supporting shoe only in a grounded stance.
         // Authored motion and airborne grabs keep the fixed rest floor.
@@ -7558,6 +7683,8 @@ impl Rig {
         }
         if motion.is_none() {
             model.animate_props(state);
+        #[cfg(ani_dx12)]
+        { model.gpu_skin = gpu_frame.map(Arc::new); }
         }
         model
     }

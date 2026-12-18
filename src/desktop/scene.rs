@@ -14,8 +14,24 @@ pub(super) struct Face {
     pub(super) target: Option<Target>,
 }
 
+#[cfg(ani_dx12)]
+#[derive(PartialEq)]
+pub(super) struct FaceRun {
+    pub part:usize, pub start:Option<u32>,pub surface:Option<(usize,Option<egui::TextureId>)>,
+    pub double_sided:bool,pub skin:bool,pub gpu_normals:bool,
+}
 #[derive(Default)]
 pub struct Model {
+    #[cfg(ani_dx12)]
+    pub(super) face_runs:Vec<FaceRun>,
+    #[cfg(ani_dx12)]
+    pub(super) run_owner:std::sync::Weak<super::gpu_skin::Static>,
+    #[cfg(ani_dx12)]
+    pub(super) gpu_skin:Option<std::sync::Arc<super::gpu_skin::Frame>>,
+    #[cfg(ani_dx12)]
+    pub(super) projected_rotation:Option<Quat>,
+    #[cfg(ani_dx12)]
+    pub(super) rotated:Vec<Vec3>,
     pub(super) blush: f32,
     /// The dye on her hair as a multiplier of its own colour; none for the colour it was drawn in.
     pub(super) hair_dye_from: Option<[f32; 3]>,
@@ -53,6 +69,29 @@ pub struct Model {
     pub(super) faces: Vec<Face>,
     pub(super) surfaces: Vec<Option<Surface>>,
     pub(super) anchors: Vec<(Target, Vec3)>,
+}
+#[cfg(ani_dx12)]
+impl Model {
+    pub(super) fn view_vertices(&self, rotation:Quat)->std::borrow::Cow<'_,[Vec3]>{
+        if self.projected_rotation==Some(rotation) && self.unique.len()==self.rotated.len(){
+            std::borrow::Cow::Borrowed(&self.rotated)
+        }else{
+            std::borrow::Cow::Owned(self.unique.iter().map(|&p|rotation*p).collect())
+        }
+    }
+    /// Only topology from complete material runs survives. The rig checks
+    /// ownership and the run key before accessing any retained triangles.
+    pub(super) fn recycle(mut self)->Self {
+        self.faces.clear();
+        if self.face_runs.is_empty(){
+            self.surfaces.clear();
+            self.fragment_faces.clear();
+            self.indexed.clear();
+        }
+        self.unique.clear();self.rotated.clear();
+        Self{face_runs:self.face_runs,run_owner:self.run_owner,faces:self.faces,surfaces:self.surfaces,fragment_faces:self.fragment_faces,
+            indexed:self.indexed,unique:self.unique,rotated:self.rotated,..Self::default()}
+    }
 }
 #[derive(Clone, Copy)]
 pub(super) struct Surface {
@@ -1148,11 +1187,18 @@ impl View {
         self.project_inner(model, false, false)
     }
     fn project_inner(&self, model: &Model, lit: bool, sort_by_depth: bool) -> Vec<Projected> {
-        let mut faces = Vec::with_capacity(model.faces.len());
+        self.project_into(model, lit, sort_by_depth, Vec::new())
+    }
+    pub(super) fn project_into(&self, model: &Model, lit: bool, sort_by_depth: bool, mut faces: Vec<Projected>) -> Vec<Projected> {
+        faces.clear();
+        faces.reserve(model.faces.len());
         let rotation = self.rot();
         let light = vec3(-0.4, 0.7, 0.8).normalize();
         let half = (light + Vec3::Z).normalize();
+        #[cfg(not(ani_dx12))]
         let rotated: Vec<_> = model.unique.iter().map(|&p| rotation * p).collect();
+        #[cfg(ani_dx12)]
+        let rotated = model.view_vertices(rotation);
         for (i, f) in model.faces.iter().enumerate() {
             let [a, b, c] = match model.indexed.get(i) {
                 Some(ids) if ids[0] != u32::MAX => ids.map(|j| rotated[j as usize]),

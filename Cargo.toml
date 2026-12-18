@@ -70,3 +70,6 @@ windows-sys = { version="0.61", features=["Win32_UI_WindowsAndMessaging","Win32_
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version="0.3", default-features=false, features=["std","NSView","NSWindow"], optional=true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(ani_dx12)'] }

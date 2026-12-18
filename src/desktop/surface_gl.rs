@@ -1,10 +1,14 @@
 //! Shading data for the desktop GL pass. All images use glTF's upper-left UV origin.
+#[cfg(not(ani_dx12))]
 use eframe::{egui,glow::{self,HasContext}};
+#[cfg(ani_dx12)]
+use eframe::egui;
 use glam::{Mat4,Quat,Vec2,Vec3};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashMap,path::Path,sync::{Arc,Mutex,Weak}};
 use super::{scene::{Model,Projected,View},rig::decode_image};
+#[cfg(not(ani_dx12))]
 #[path="surface_post.rs"]
 mod post;
 
@@ -1382,8 +1386,10 @@ const BACKDROP_SHADE:f32=0.30;
 const WALL_DISTANCE:f32=0.50;
 /// The wall keeps this clearance from the furthest point of the body, metres.
 const WALL_CLEARANCE:f32=0.12;
+#[cfg(not(ani_dx12))]
 /// A quad over the view and the two planes the fragment stage shades, in view space.
 struct Catcher {start:i32,count:i32,wall:[f32;4],floor:[f32;4],unit:[f32;2],span:f32,metre:f32,contacts:[[f32;4];2]}
+#[cfg(not(ani_dx12))]
 #[derive(Clone, Copy, PartialEq)]
 struct VertexAttributes {
     material: usize,
@@ -1393,6 +1399,7 @@ struct VertexAttributes {
     color: egui::Color32,
     skin: bool,
 }
+#[cfg(not(ani_dx12))]
 pub(super) struct Geometry {
     blush:f32,metre:f32,shadow_direction:Vec3,
     light: Light,
@@ -1408,8 +1415,10 @@ pub(super) struct Geometry {
     nylon_masks:HashMap<usize,Arc<super::nylon::Mask>>,
     catcher:Option<Catcher>,
 }
+#[cfg(not(ani_dx12))]
 const FLOATS_PER_VERTEX:usize=24;
 
+#[cfg(not(ani_dx12))]
 #[cfg(test)]
 #[test]
 fn indexed_geometry_reuses_equal_corners_and_preserves_a_normal_seam() {
@@ -1452,6 +1461,7 @@ fn indexed_geometry_reuses_equal_corners_and_preserves_a_normal_seam() {
     assert_ne!(corner(1)[3..6], corner(3)[3..6]);
 }
 
+#[cfg(not(ani_dx12))]
 impl Geometry{
     pub fn new(model:&Model,faces:&[Projected],assets:&Assets,view:View,rect:egui::Rect,lighting:crate::profile::LightingSettings)->Self{
         let mut solid=Vec::with_capacity(faces.len());let mut blend=Vec::new();
@@ -1663,10 +1673,15 @@ impl Geometry{
     }
 }
 
+#[cfg(not(ani_dx12))]
 struct Resident {owner:Arc<Assets>,textures:HashMap<usize,glow::Texture>}
+#[cfg(not(ani_dx12))]
 struct NylonTexture { texture:glow::Texture, source:Weak<super::nylon::Mask> }
+#[cfg(not(ani_dx12))]
 const SHADOW_SIZE:i32=1024;
+#[cfg(not(ani_dx12))]
 struct Shadow {fbo:glow::Framebuffer,depth:glow::Texture,size:[i32;2]}
+#[cfg(not(ani_dx12))]
 impl Shadow{
     unsafe fn new(gl:&glow::Context)->Result<Self,String>{Self::sized(gl,[SHADOW_SIZE;2])}
     unsafe fn sized(gl:&glow::Context,size:[i32;2])->Result<Self,String>{
@@ -1693,6 +1708,7 @@ impl Shadow{
         Ok(Self{fbo,depth,size})
     }
 }
+#[cfg(not(ani_dx12))]
 pub(super) struct Renderer {
     program:glow::Program,vao:glow::VertexArray,buffer:glow::Buffer,
     index_buffer: glow::Buffer,
@@ -1706,6 +1722,7 @@ pub(super) struct Renderer {
     camera_depth:Mutex<Shadow>,
     post:Option<post::Post>,
 }
+#[cfg(not(ani_dx12))]
 impl Renderer{
     pub unsafe fn new(gl:&glow::Context)->Result<Self,String>{
         let header=if gl.version().is_embedded{"#version 300 es\nprecision highp float;\nprecision highp int;\n"}else{"#version 330 core\n"};
@@ -2059,3 +2076,6 @@ impl Renderer{
         gl.cull_face(glow::BACK);gl.enable(glow::BLEND);gl.bind_vertex_array(None);gl.use_program(None);
     }
 }
+
+#[cfg(ani_dx12)]
+include!("dx12/geometry.rs");

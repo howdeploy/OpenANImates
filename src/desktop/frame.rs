@@ -34,6 +34,8 @@ impl IdleKey {
 }
 
 pub(super) struct Prepared {
+    #[cfg(ani_dx12)]
+    reusable: std::cell::RefCell<Option<super::surface_gl::Geometry>>,
     geometry: std::cell::RefCell<Option<(crate::profile::LightingSettings, Rect, Arc<super::surface_gl::Geometry>)>>,
     pub input: std::cell::OnceCell<std::sync::Arc<[Rect]>>,
     pub model: Model,
@@ -64,6 +66,11 @@ impl Prepared {
             match reuse {
                 Some(g) => g,
                 None => {
+                    #[cfg(ani_dx12)]
+                    let g = Arc::new(super::surface_gl::Geometry::with_buffers(
+                        &self.model, &self.faces, assets, view, rect, lighting,self.reusable.take(),
+                    ));
+                    #[cfg(not(ani_dx12))]
                     let g = Arc::new(super::surface_gl::Geometry::new(
                         &self.model, &self.faces, assets, view, rect, lighting,
                     ));
@@ -231,16 +238,27 @@ impl FrameCache {
         );
         let mut times = [Duration::ZERO; 4];
         if key.is_none() || self.key != key || self.prev.is_none() {
+            #[cfg(ani_dx12)]
+            let (batches,recycled,projected_faces,previous_gpu)=self.prev.take()
+                .map(|p|{
+                    // Reuse only after the renderer releases the previous paint callback.
+                    let geometry=p.geometry.into_inner().and_then(|(_,_,g)|Arc::try_unwrap(g).ok());
+                    (p.meshes,p.model.recycle(),p.faces,geometry)
+                }).unwrap_or_default();
+            #[cfg(not(ani_dx12))]
             let batches = self.prev.take().map(|p| p.meshes).unwrap_or_default();
+            #[cfg(not(ani_dx12))]
+            let recycled = Model::default();
             let mut model = if let Some(nylon) = nylon {
                 self.grab.set(super::rig::grab::Input {
                     rotation: view.rot(),
                     pixels: rig.pixels(view.scale),
                     now_ms: state.now(),
                 });
-                rig.frame_interactive(clip, state, reach, sample, nylon, &mut self.skirt, &mut self.grab)
+                self.skirt.begin(state.now());
+                rig.evaluate_into(clip,state,reach,sample,None,false,Some(nylon),Some(&mut self.skirt),Some(&mut self.grab),recycled)
             } else {
-                rig.frame_motion(clip, state, reach, sample)
+                rig.evaluate_into(clip,state,reach,sample,None,false,None,None,None,recycled)
             };
             model.dancing = state.activity() == crate::Activity::Dance;
             let posed = Instant::now();
@@ -248,6 +266,18 @@ impl FrameCache {
             let cast = model.ground.is_some() && rig.fragments.as_ref().is_some_and(|assets| assets.lit());
             let shadow = if cast || model.hide_shadow { Arc::default() } else { Arc::new(view.shadow_mesh(&model)) };
             let shaded = Instant::now();
+            #[cfg(ani_dx12)]
+            let faces = {
+            let software=rig.fragments.is_none();
+            if !software {
+                let rotation=view.rot();
+                model.rotated.clear();
+                model.rotated.extend(model.unique.iter().map(|&p|rotation*p));
+                model.projected_rotation=Some(rotation);
+            }
+            view.project_into(&model,software,software,projected_faces)
+            };
+            #[cfg(not(ani_dx12))]
             let faces = if rig.fragments.is_some() {
                 view.project_gl(&model)
             } else {
@@ -258,6 +288,8 @@ impl FrameCache {
             let masks = view.censor_rects(&model);
             let hit = super::input_mask::pick(&faces, &model, rig, cursor,view);
             self.prev = Some(Prepared {
+                #[cfg(ani_dx12)]
+                reusable:std::cell::RefCell::new(previous_gpu),
                 geometry:Default::default(),
                 input: Default::default(),
                 model,

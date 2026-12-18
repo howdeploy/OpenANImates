@@ -160,6 +160,8 @@ fn lookup_exact(ru: &str) -> Option<&'static str> {
         "Портрет" => "Portrait",
         "Физика" => "Physics",
         "Настройка тела" => "Body Sliders",
+        "Рендеринг" => "Rendering",
+        "Активен OpenGL. Компоненты DirectX 12 не установлены." => "OpenGL is active. DirectX 12 components are missing.",
         "Освещение" => "Lighting",
         "Прочее" => "Misc",
         "Плагины" => "Plugins",
@@ -254,6 +256,14 @@ fn lookup_exact(ru: &str) -> Option<&'static str> {
         "Сбросить по умолчанию" => "Reset to Defaults",
 
         // Engine -> Lighting
+        "Активен DirectX 12" => "Active renderer: DirectX 12",
+        "Активен OpenGL" => "Active renderer: OpenGL",
+        "Рендерер Windows" => "Windows renderer",
+        "Качество DirectX 12" => "DirectX 12 quality",
+        "Смена рендерера вступит в силу после перезапуска." => "Restart to switch renderers.",
+        "Высокое · 1,5× MSAA 4×" => "High · 1.5× MSAA 4×",
+        "Среднее · MSAA 4×" => "Medium · MSAA 4×",
+        "Низкое · MSAA 2×" => "Low · MSAA 2×",
         "Шейдерная сборка и стиль рендера" => "Shader Pipeline & Render Style",
         "Родной шейдер модели (Auto / MToon)" => "Model Native Shader (Auto / MToon)",
         "Мягкий аниме-градиент (Soft Toon + SSS Rim)" => "Soft Anime Gradient (Soft Toon + SSS Rim)",

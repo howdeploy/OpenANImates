@@ -221,6 +221,10 @@ pub enum ShaderPreset {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LightingSettings {
+    #[cfg(target_os = "windows")]
+    pub directx12: bool,
+    #[cfg(target_os = "windows")]
+    pub render_quality: u8,
     pub custom: bool,
     /// Visual shader & lighting preset applied on the fly.
     pub shader_preset: ShaderPreset,
@@ -247,6 +251,8 @@ impl LightingSettings {
     pub fn normalized(mut self) -> Self {
         let def = Self::default();
         let norm = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        #[cfg(target_os = "windows")]
+        if self.render_quality > 2 { self.render_quality = def.render_quality; }
         self.azimuth = norm(self.azimuth, -180.0, 180.0, def.azimuth);
         self.elevation = norm(self.elevation, -45.0, 85.0, def.elevation);
         self.intensity = norm(self.intensity, 0.25, 2.0, def.intensity);
@@ -262,6 +268,10 @@ impl Default for LightingSettings {
     fn default() -> Self {
         Self {
             custom: false,
+            #[cfg(target_os = "windows")]
+            directx12: false,
+            #[cfg(target_os = "windows")]
+            render_quality: 1,
             shader_preset: ShaderPreset::Model,
             azimuth: 30.0,
             elevation: 33.0,
