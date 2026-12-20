@@ -53,6 +53,33 @@ Desktop live asset reloads require rebuilding to appear in the headset.
 The PC HUD, desktop player body and hands are excluded. Configured avatar
 masks are rendered as solid bars projected separately for each eye.
 
+## Apartment locomotion
+
+- Center both sticks after entering VR. Walk with the left stick in the
+  horizontal direction of your gaze, up to 1.6 m/s. Diagonal input has the
+  same speed limit. Walking pauses within ten degrees of straight up or down and while
+  upside down. Turning and physical head tracking remain active.
+- Deflect the right stick horizontally to turn 30 degrees. Return it to
+  center before turning again. To use continuous turning up to 90 degrees
+  per second, set `$env:OPENANIMATES_XR_TURN = "smooth"` in PowerShell
+  before launching. Use `"snap"` to restore the default.
+- The worker moves both eyes and hands together. Virtual steps slide along
+  obstacles using the current apartment snapshot. Physical head motion
+  remains unrestricted. If a lean wedges the headset between obstacles,
+  steer back toward your last clear position. The stick can retrace the
+  overlap without entering a new obstacle. If that path is blocked, recenter.
+  Doors can still be opened from the desktop.
+- When the runtime recenters, the worker waits for tracking and tries the
+  last clear position. If blocked, it uses the start position if clear.
+  If both are occupied, it retains the last known clear location and allows
+  steps that reduce overlap. Restart XR with F9 to reset to the desktop.
+- In the headset, try a turn after a small physical step. Verify the scene
+  rotates around your head and both hands stay aligned. Walk diagonally
+  into a wall, then try a door before and after opening it on the desktop.
+  Hold a stick while opening and closing the system overlay. Movement must
+  wait for neutral. Check the same behavior after controller reconnection.
+  Optical hands and the diagnostic grid do not drive locomotion.
+
 ## Apartment hands
 
 Leave `OPENANIMATES_XR_GRID` and `OPENANIMATES_XR_COLORS` unset. Start VR
@@ -75,10 +102,15 @@ display time. The hands use the room depth buffer before water and mist.
   down. The PC runtime must expose `XR_EXT_hand_tracking` for the connected
   headset. Check individual finger movement, thumb position and wrist rotation
   on the translucent hands. Move a hand out of view, then pick up a controller.
-- With `XR_EXT_hand_tracking_data_source`, a confirmed unobstructed hand takes
-  precedence over a stale controller grip. Without source information a valid
-  grip takes priority. Each side can switch independently. Without valid joints
-  or a grip, the corresponding hand is hidden.
+- With `XR_EXT_hand_tracking_data_source`, a confirmed unobstructed hand
+  takes priority over a resting controller. Without source information,
+  optical tracking can take over when no controller grip is available.
+- Move one hand and then both hands out of view. Each missing or incomplete
+  hand should disappear even if the runtime still reports a parked controller.
+  Bring the hands back into view to restore them. To switch back to a controller,
+  pick it up, let its controls rest, then squeeze the grip or press a button.
+  Each side switches independently. A held input across tracking or focus
+  loss must be released before a new press can reclaim control.
 - Verify that hands stay aligned after recentering and F9 off/on, disappear
   behind room objects, and leave the desktop camera and desktop hands unchanged.
 

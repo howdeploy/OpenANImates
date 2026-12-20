@@ -6,6 +6,7 @@ use xr::sys::HandTrackingDataSourceEXT as Source;
 #[derive(Default)]
 pub(in super::super) struct Optical {
     trackers: [Option<Tracker<xr::HandTracker>>; 2],
+    sources: [HandSource; 2],
 }
 
 // Only trackers created with a source request may query the source on locate.
@@ -64,30 +65,37 @@ impl Optical {
         };
         Ok(Self {
             trackers: [create(xr::Hand::LEFT)?, create(xr::Hand::RIGHT)?],
+            sources: Default::default(),
         })
     }
 
+    pub(super) fn suspend(&mut self) {
+        for source in &mut self.sources {
+            source.armed.fill(false);
+        }
+    }
+
     pub(in super::super) fn sample(
-        &self,
+        &mut self,
         base: &xr::Space,
         time: xr::Time,
         hands: &mut [Hand; 2],
     ) -> xr::Result<()> {
-        for (hand, tracker) in hands.iter_mut().zip(&self.trackers) {
-            hand.joints = None;
+        for ((hand, tracker), source) in hands.iter_mut().zip(&self.trackers).zip(&mut self.sources)
+        {
             let Some(tracker) = tracker else { continue };
             let locations = match tracker {
                 Tracker::WithSource(sensor) => {
                     optional(base.locate_hand_joints_with_data_source(sensor, time))?
                         .flatten()
-                        .and_then(|(joints, source)| accepts(hand, Some(source)).then_some(joints))
+                        .and_then(|(joints, kind)| accepts(hand, Some(kind)).then_some(joints))
                 }
                 Tracker::Legacy(sensor) if accepts(hand, None) => {
                     optional(base.locate_hand_joints(sensor, time))?.flatten()
                 }
                 Tracker::Legacy(_) => None,
             };
-            hand.joints = locations.as_ref().and_then(positions);
+            source.resolve(hand, locations.as_ref());
         }
         Ok(())
     }
@@ -99,6 +107,64 @@ fn accepts(hand: &Hand, source: Option<Source>) -> bool {
     match source {
         Some(source) => source == Source::UNOBSTRUCTED,
         None => hand.grip.is_none(),
+    }
+}
+
+// Link can keep reporting a resting controller indefinitely. Once optical
+// tracking takes over, only a new physical action can reclaim this side.
+// Store input edges, never joint poses or controller transforms.
+#[derive(Default)]
+pub(in super::super) struct HandSource {
+    optical: bool,
+    armed: [bool; 7],
+}
+
+impl HandSource {
+    pub(in super::super) fn resolve(
+        &mut self,
+        hand: &mut Hand,
+        optical: Option<&xr::HandJointLocations>,
+    ) {
+        // Missing data is not a release. Require a neutral sample before
+        // accepting a new press, with separate thresholds for analogue noise.
+        let actions = [
+            (hand.trigger, 0.12, 0.25),
+            (hand.squeeze, 0.12, 0.25),
+            (
+                hand.stick.map(|v| v.length_squared()),
+                0.18 * 0.18,
+                0.5 * 0.5,
+            ),
+        ];
+        let buttons = [hand.primary, hand.secondary, hand.stick_click, hand.menu];
+        let samples = actions
+            .into_iter()
+            .chain(buttons.map(|v| (v.map(|b| u8::from(b) as f32), 0., 1.)));
+        let mut pressed = false;
+        for (armed, (value, low, high)) in self.armed.iter_mut().zip(samples) {
+            match value {
+                None => *armed = false,
+                Some(v) if v <= low => *armed = true,
+                Some(v) if v >= high => {
+                    pressed |= *armed;
+                    *armed = false;
+                }
+                _ => {}
+            }
+        }
+        if optical.is_some() {
+            self.optical = true;
+        } else if hand.grip.is_some() && pressed {
+            self.optical = false;
+        }
+        if self.optical {
+            // Clear grip/aim and actions even for a partial skeleton, so
+            // neither rendering nor locomotion can fall back to a parked grip.
+            *hand = Hand {
+                joints: optical.and_then(positions),
+                ..Default::default()
+            };
+        }
     }
 }
 
@@ -151,6 +217,103 @@ mod tests {
         assert!(accepts(&hand, Some(Source::UNOBSTRUCTED)));
         assert!(!accepts(&hand, Some(Source::CONTROLLER)));
         assert!(!accepts(&hand, None));
+    }
+
+    fn parked() -> Hand {
+        Hand {
+            grip: Some(glam::Mat4::IDENTITY),
+            aim: Some(glam::Mat4::IDENTITY),
+            stick: Some(glam::Vec2::ZERO),
+            stick_profile: Some(xr::Path::from_raw(1)),
+            ..Default::default()
+        }
+    }
+
+    fn skeleton() -> xr::HandJointLocations {
+        let mut joints = [xr::HandJointLocation::default(); xr::HAND_JOINT_COUNT];
+        for joint in &mut joints {
+            joint.location_flags = xr::SpaceLocationFlags::POSITION_VALID;
+        }
+        joints
+    }
+
+    #[test]
+    fn losing_one_or_both_hands_never_shows_parked_grips() {
+        let mut sources = [HandSource::default(), HandSource::default()];
+        let full = skeleton();
+        let mut partial = full;
+        partial[14] = Default::default();
+        for i in 0..600 {
+            let mut hands = [parked(); 2];
+            let left = match i {
+                0 | 599 => Some(&full),
+                1 => Some(&partial),
+                _ => None,
+            };
+            let right = (i < 100).then_some(&full);
+            sources[0].resolve(&mut hands[0], left);
+            sources[1].resolve(&mut hands[1], right);
+            for (hand, visible) in hands.iter().zip([i == 0 || i == 599, i < 100]) {
+                assert_eq!(hand.joints.is_some(), visible);
+                assert_eq!(
+                    Hand {
+                        joints: None,
+                        ..*hand
+                    },
+                    Hand::default()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_fresh_action_reclaims_the_affected_side() {
+        let mut source = HandSource::default();
+        let held = Hand {
+            trigger: Some(1.),
+            ..parked()
+        };
+        let mut frame = |mut raw: Hand, optical| {
+            source.resolve(&mut raw, optical);
+            raw
+        };
+        let full = skeleton();
+        assert_eq!(frame(parked(), None), parked());
+        assert!(frame(held, Some(&full)).joints.is_some());
+        assert_eq!(frame(held, None), Hand::default());
+        assert_eq!(frame(parked(), None), Hand::default());
+        assert_eq!(frame(held, None), Hand::default());
+        let mut resting = parked();
+        resting.trigger = Some(0.);
+        resting.touch.trigger = Some(true);
+        assert_eq!(frame(resting, None), Hand::default());
+        assert_eq!(frame(held, None), held);
+        assert_eq!(frame(parked(), None), parked());
+    }
+
+    #[test]
+    fn focus_loss_keeps_optical_ownership_and_disarms_buttons() {
+        let mut tracker = Optical::default();
+        let released = Hand {
+            primary: Some(false),
+            ..parked()
+        };
+        let pressed = Hand {
+            primary: Some(true),
+            ..parked()
+        };
+        let mut raw = released;
+        tracker.sources[0].resolve(&mut raw, Some(&skeleton()));
+        tracker.suspend();
+        for (input, expected) in [
+            (pressed, Hand::default()),
+            (released, Hand::default()),
+            (pressed, pressed),
+        ] {
+            raw = input;
+            tracker.sources[0].resolve(&mut raw, None);
+            assert_eq!(raw, expected);
+        }
     }
 
     #[test]

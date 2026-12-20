@@ -11,6 +11,23 @@ use super::{
 use glam::{Mat4, Quat, Vec3};
 use std::{io::Write, sync::Arc};
 
+use super::{
+    super::walkability::{self, Obstacles, Walker},
+    player_rig::Floor,
+};
+
+impl Floor for Obstacles {
+    fn is_clear(&self, point: Vec3) -> bool {
+        walkability::is_clear(point, self.0.iter().copied())
+    }
+    fn allows_step(&self, from: Vec3, to: Vec3) -> bool {
+        walkability::permits(from, to, self.0.iter().copied(), Walker::Vr)
+    }
+    fn allows_return(&self, from: Vec3, to: Vec3) -> bool {
+        walkability::permits(from, to, self.0.iter().copied(), Walker::Return)
+    }
+}
+
 enum Content {
     Apartment {
         renderer: Box<VrRenderer>,
@@ -82,6 +99,13 @@ impl Scene {
                 }))
             }
             Content::Check(_) => Some(Mat4::IDENTITY),
+        }
+    }
+
+    pub(super) fn navigation(&self) -> Option<&dyn Floor> {
+        match self.content.as_ref()? {
+            Content::Apartment { current, .. } => Some(&current.as_ref()?.obstacles),
+            Content::Check(_) => None,
         }
     }
 

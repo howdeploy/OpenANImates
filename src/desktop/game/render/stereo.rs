@@ -5,6 +5,7 @@ use super::{
 };
 
 use glam::Vec2;
+use super::super::walkability::Obstacles;
 
 pub(super) struct Masks {
     anchors: [Vec3; 2],
@@ -84,6 +85,7 @@ pub(in crate::ui::game) struct VrSnapshot {
     pub(super) masks: Option<Masks>,
     pub(super) frame: Arc<Frame>,
     pub(super) actor: Option<(Arc<surface_gl::Geometry>, Arc<surface_gl::Assets>)>,
+    pub(in crate::ui::game) obstacles: Obstacles,
     pub(super) spawn: (Vec3, f32),
     pub(super) mist: bool,
     pub(super) visible_wings: u8,

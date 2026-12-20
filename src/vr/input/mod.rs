@@ -1,7 +1,7 @@
 //! Controller state belongs to one predicted frame on the session worker.
 mod actions;
 mod bindings;
-mod optical;
+pub(super) mod optical;
 pub(super) use optical::Optical;
 #[cfg(test)]
 mod tests;
@@ -37,6 +37,7 @@ pub(super) struct Hand {
     pub(super) trigger: Option<f32>,
     pub(super) squeeze: Option<f32>,
     pub(super) stick: Option<Vec2>,
+    pub(super) stick_profile: Option<xr::Path>,
     pub(super) stick_click: Option<bool>,
     pub(super) primary: Option<bool>,
     pub(super) secondary: Option<bool>,
@@ -179,10 +180,16 @@ impl State {
             self.reset_feedback();
             return Ok(Default::default());
         }
-        let hands = read()?.map(Hand::validated);
+        let mut hands = read()?.map(Hand::validated);
         if let Some(feedback) = &mut self.feedback {
             // A profile change caused by sync may only be polled next frame.
             feedback.update(&hands, profiles()?, pulse)?;
+        } else if hands.iter().any(|h| h.stick.is_some()) {
+            for (hand, profile) in hands.iter_mut().zip(profiles()?) {
+                hand.stick_profile = hand
+                    .stick
+                    .and((profile != xr::Path::NULL).then_some(profile));
+            }
         }
         Ok(hands)
     }
@@ -217,6 +224,9 @@ impl Controllers {
         };
         if !focused {
             self.state.reset_feedback();
+            if let Some(optical) = &mut self.optical {
+                optical.suspend();
+            }
         }
     }
 
@@ -244,9 +254,11 @@ impl Controllers {
             [Hand::default(); 2]
         };
         // Optical tracking does not require a supported controller profile.
-        if render && self.state.focus == Focus::Focused {
-            if let Some(optical) = &mut self.optical {
+        if let Some(optical) = &mut self.optical {
+            if render && self.state.focus == Focus::Focused {
                 optical.sample(base, time, &mut hands)?;
+            } else {
+                optical.suspend();
             }
         }
         Ok(hands)

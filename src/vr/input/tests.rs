@@ -315,3 +315,26 @@ fn haptic_failure_is_reported_once_and_session_loss_propagates() {
         );
     }
 }
+
+#[test]
+fn active_apartment_sticks_receive_only_valid_profiles() {
+    let mut state = State {
+        focus: Focus::Focused,
+        ..Default::default()
+    };
+    let hands = [Hand {
+        stick: Some(Vec2::ZERO),
+        ..hand(0.)
+    }; 2];
+    let result = state
+        .sample(
+            true,
+            || Ok(()),
+            || Ok(hands),
+            || Ok([profile_a(), xr::Path::NULL]),
+            |_| panic!(),
+        )
+        .unwrap();
+    assert_eq!(result[0].stick_profile, Some(profile_a()));
+    assert_eq!(result[1].stick_profile, None);
+}

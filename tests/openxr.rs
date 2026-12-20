@@ -226,6 +226,14 @@ mod target;
 mod camera;
 
 #[cfg(all(windows, feature = "vr"))]
+#[path = "../src/vr/locomotion.rs"]
+mod locomotion;
+
+#[cfg(all(windows, feature = "vr"))]
+#[path = "../src/vr/player_rig.rs"]
+mod player_rig;
+
+#[cfg(all(windows, feature = "vr"))]
 #[path = "../src/vr/input/mod.rs"]
 mod input;
 
@@ -522,10 +530,22 @@ fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
             );
         }
     }
-    let right = input::Hand {
-        joints: Some(points),
+    let mut source = input::optical::HandSource::default();
+    let mut joints = [xr::HandJointLocation::default(); xr::HAND_JOINT_COUNT];
+    for (joint, p) in joints[1..].iter_mut().zip(points) {
+        joint.location_flags = xr::SpaceLocationFlags::POSITION_VALID;
+        joint.pose.position = xr::Vector3f {
+            x: p.x,
+            y: p.y,
+            z: p.z,
+        };
+    }
+    let parked = input::Hand {
+        grip: Some(Mat4::from_translation(vec3(0.15, 0., -0.52)) * Mat4::from_rotation_x(0.9)),
         ..Default::default()
     };
+    let mut right = parked;
+    source.resolve(&mut right, Some(&joints));
     models.prepare(&[left, right], xr::Time::from_nanos(1));
     unsafe {
         let mut texture = 0;
@@ -621,7 +641,15 @@ fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
             assert!(counts.iter().all(|n| *n > 50), "eye {eye}: {counts:?}");
             assert_eq!(render(&models, eye, 0.), [0, 0]);
         }
-        models.prepare(&Default::default(), xr::Time::from_nanos(2));
+        let mut lost = parked;
+        source.resolve(&mut lost, None);
+        models.prepare(&[left, lost], xr::Time::from_nanos(2));
+        for eye in 0..2 {
+            let counts = render(&models, eye, 1.);
+            assert!(counts[0] > 50);
+            assert_eq!(counts[1], 0);
+        }
+        models.prepare(&Default::default(), xr::Time::from_nanos(3));
         assert_eq!(render(&models, 0, 1.), [0, 0]);
         glDeleteTextures(1, &texture);
         models.destroy(target.gl());

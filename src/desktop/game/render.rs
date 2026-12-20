@@ -287,6 +287,7 @@ impl Renderer {
                 room.xr_publish(Arc::new(VrSnapshot {
                     frame: frame.clone(),
                     spawn: (room.eye, room.yaw),
+                    obstacles: super::walkability::Obstacles(room.volumes().collect()),
                     masks: stereo::Masks::new(model, transform),
                     actor: actor.as_ref().map(|(_, assets, geo)| (geo.clone(), assets.clone())),
                     mist,

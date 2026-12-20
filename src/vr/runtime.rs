@@ -4,6 +4,8 @@ use super::{
     graphics::Graphics,
     input::{Controllers, Hand, Optical},
     lifecycle::{Backend, Event},
+    locomotion::Turn,
+    player_rig::Navigation,
     scene::Scene,
     swapchain::Stereo,
     tracking::{HeadPose, Tracking},
@@ -18,6 +20,7 @@ pub(super) struct Runtime {
     waiter: xr::FrameWaiter,
     stream: xr::FrameStream<xr::OpenGL>,
     camera: Camera,
+    turn: Turn,
     scene: Scene,
     stereo: Stereo,
     tracking: Tracking,
@@ -92,6 +95,7 @@ impl Runtime {
             waiter,
             stream,
             camera: Camera::default(),
+            turn: Turn::configured(),
             scene,
             stereo,
             tracking,
@@ -120,6 +124,9 @@ impl Backend for Runtime {
                 xr::Event::SessionStateChanged(e) => {
                     use std::io::Write;
                     let _ = writeln!(std::io::stderr(), "OpenXR: {:?}", e.state());
+                    if e.state() != S::FOCUSED {
+                        self.camera.suspend();
+                    }
                     self.controllers.focus(e.state() == S::FOCUSED);
                     match e.state() {
                         S::READY => return Ok(Some(Event::Ready)),
@@ -140,6 +147,7 @@ impl Backend for Runtime {
         self.session.end().map(|_| ())
     }
     fn request_exit(&mut self) -> std::result::Result<(), Self::Error> {
+        self.camera.suspend();
         self.controllers.shutdown();
         self.session.request_exit()
     }
@@ -182,7 +190,14 @@ impl FrameTarget for Runtime {
         };
         let floor = self.tracking.origin() == xr::ReferenceSpaceType::STAGE;
         let (pair, world) = if self.scene.uses_camera() {
-            let Some(vp) = self.camera.eyes(&views, time, floor, spawn) else {
+            use xr::ViewStateFlags as F;
+            let navigation = self.scene.navigation().map(|floor| Navigation {
+                hands: &hands,
+                mode: self.turn,
+                tracked: flags.contains(F::POSITION_TRACKED | F::ORIENTATION_TRACKED),
+                floor,
+            });
+            let Some(vp) = self.camera.eyes(&views, time, floor, spawn, navigation) else {
                 return Ok(None);
             };
             vp
@@ -206,6 +221,7 @@ impl FrameTarget for Runtime {
 
     fn end_frame(&mut self, time: xr::Time, views: Option<[xr::View; 2]>) -> xr::Result<()> {
         let Some(views) = views else {
+            self.camera.suspend();
             return self.stream.end(time, self.blend, &[]);
         };
         let eyes = self.stereo.layers(&views);

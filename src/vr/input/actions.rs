@@ -154,6 +154,7 @@ impl Actions {
                 trigger: read(&c.trigger, session, path)?,
                 squeeze: read(&c.squeeze, session, path)?,
                 stick: read(&c.stick, session, path)?.map(|v| Vec2::new(v.x, v.y)),
+                stick_profile: None,
                 stick_click: read(&c.stick_click, session, path)?,
                 primary: read(&c.primary, session, path)?,
                 secondary: read(&c.secondary, session, path)?,
