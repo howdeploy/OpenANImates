@@ -3,7 +3,7 @@
 use super::{
     super::render::{VrRenderer, VrSnapshot},
     camera::EyeCamera,
-    hands::Hands,
+    hands::{Hands, Pass},
     input::Hand,
     target::{Diagnostic, Target},
     xr, FrameReader, Result,
@@ -127,7 +127,8 @@ impl Scene {
                             eye.position,
                             [extent.width, extent.height],
                             index,
-                            || models.draw(gl, eye),
+                            || models.draw(gl, eye, Pass::Solid),
+                            || models.draw(gl, eye, Pass::Optical),
                         )
                     }
                     .map_err(|msg| {

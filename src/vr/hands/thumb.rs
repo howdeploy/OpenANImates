@@ -56,47 +56,37 @@ impl Surface {
 pub(super) struct Motion {
     pub(super) active: Option<Surface>,
     contact: Option<Surface>,
-    pending: Option<(Surface, i64)>,
-    previous: [bool; 4],
+    since: [Option<i64>; 4],
     last_contact: i64,
 }
 
 impl Motion {
     pub(super) fn sample(&mut self, hand: &Hand, now: i64) -> Vec4 {
         let pressed = Surface::ALL.into_iter().find(|s| s.pressed(hand));
-        let rising = Surface::ALL
-            .into_iter()
-            .zip(self.previous)
-            .find_map(|(s, was)| {
-                (!was && self.contact != Some(s) && s.touching(hand)).then_some(s)
-            });
-        self.previous = Surface::ALL.map(|s| s.touching(hand));
-
-        // Keep a newly touched surface eligible while the old sensor overlaps.
-        if self.contact.is_some_and(|s| s.touching(hand)) {
-            self.last_contact = now;
-        } else if now.saturating_sub(self.last_contact) >= 40_000_000 {
-            self.contact = None;
-        }
-        let candidate = rising
-            .or_else(|| self.pending.map(|(s, _)| s).filter(|s| s.touching(hand)))
-            .or_else(|| self.contact.filter(|s| s.touching(hand)))
-            .or_else(|| Surface::ALL.into_iter().find(|s| s.touching(hand)));
-
-        // Debounce even the first contact. Clicks override the displayed
-        // target immediately without discarding changes under the thumb.
-        match candidate.filter(|s| Some(*s) != self.contact) {
-            Some(s) => match self.pending {
-                Some((p, since)) if p == s => {
-                    if now.saturating_sub(since) >= 16_000_000 {
-                        self.contact = Some(s);
-                        self.last_contact = now;
-                        self.pending = None;
-                    }
+        // Each capacitive sensor has its own confirmation window. Noise on
+        // a neighbouring button must not restart a continuous touch.
+        let mut newest = None;
+        let mut next = None;
+        for (s, since) in Surface::ALL.into_iter().zip(&mut self.since) {
+            let touching = s.touching(hand);
+            let held = self.contact == Some(s);
+            if !touching {
+                // Preserve the original timestamp through brief gaps, so a
+                // returning contact cannot steal priority from a newer one.
+                if !held || now.saturating_sub(self.last_contact) >= 40_000_000 {
+                    *since = None;
+                    continue;
                 }
-                _ => self.pending = Some((s, now)),
-            },
-            None => self.pending = None,
+            }
+            let start = *since.get_or_insert(now);
+            if now.saturating_sub(start) >= 16_000_000 && Some(start) > newest {
+                newest = Some(start);
+                next = Some(s);
+            }
+        }
+        self.contact = next;
+        if next.is_some_and(|s| s.touching(hand)) {
+            self.last_contact = now;
         }
         self.active = pressed.or(self.contact);
         match self.active {
@@ -120,6 +110,20 @@ pub(super) fn rotations(a: Vec4) -> [Mat4; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn neighbouring_noise_cannot_starve_continuous_contact() {
+        let mut h = Hand::default();
+        let mut motion = Motion::default();
+        h.touch.primary = Some(true);
+        for frame in 0..12 {
+            h.touch.rest = Some(frame % 2 == 1);
+            motion.sample(&h, frame * 11_000_000);
+            if frame >= 2 {
+                assert_eq!(motion.active, Some(Surface::Primary));
+            }
+        }
+    }
+
     #[test]
     fn idle_noise_and_alternating_contacts_cannot_hold_an_absent_surface() {
         let mut h = Hand::default();

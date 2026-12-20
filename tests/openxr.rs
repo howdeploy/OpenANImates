@@ -551,6 +551,7 @@ fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
                 position,
             };
             let mut pixels = vec![[0u8; 4]; 256 * 256];
+            let mut solid_counts = [0; 2];
             target
                 .render(
                     index,
@@ -564,7 +565,23 @@ fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
                         glClearColor(0., 0., 0., 0.);
                         glClearDepth(depth);
                         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-                        models.draw(gl, eye);
+                        models.draw(gl, eye, hands::Pass::Solid);
+                        // At the glass pass only the left (controller) hand may be present.
+                        glReadPixels(
+                            0,
+                            0,
+                            256,
+                            256,
+                            GL_RGBA,
+                            GL_UNSIGNED_BYTE,
+                            pixels.as_mut_ptr().cast(),
+                        );
+                        for (i, p) in pixels.iter().enumerate() {
+                            if p[2] > 20 {
+                                solid_counts[(i % 256) / 128] += 1;
+                            }
+                        }
+                        models.draw(gl, eye, hands::Pass::Optical);
                         glReadPixels(
                             0,
                             0,
@@ -596,6 +613,7 @@ fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
                 translucent * 2 >= counts[1],
                 "optical hand lost transparency"
             );
+            assert_eq!(solid_counts, [counts[0], 0]);
             counts
         };
         for eye in 0..2 {

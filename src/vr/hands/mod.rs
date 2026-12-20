@@ -90,6 +90,12 @@ struct Trace {
     reported: [Option<ThumbSample>; 2],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pass {
+    Solid,
+    Optical,
+}
+
 pub(super) struct Hands {
     program: glow::Program,
     vp: glow::UniformLocation,
@@ -212,8 +218,13 @@ impl Hands {
         }
     }
 
-    pub(super) unsafe fn draw(&self, gl: &glow::Context, eye: EyeCamera) {
-        if self.poses.iter().all(Option::is_none) {
+    pub(super) unsafe fn draw(&self, gl: &glow::Context, eye: EyeCamera, pass: Pass) {
+        if !self
+            .poses
+            .iter()
+            .flatten()
+            .any(|p| p.solid == (pass == Pass::Solid))
+        {
             return;
         }
         gl.use_program(Some(self.program));
@@ -226,10 +237,10 @@ impl Hands {
         gl.depth_mask(true);
         gl.color_mask(true, true, true, true);
 
-        // Controller hands are opaque. Resolve the nearest optical surface
-        // across BOTH hands before tinting it, preserving the room depth.
-        self.draw_meshes(gl, true);
-        if self.poses.iter().flatten().any(|pose| !pose.solid) {
+        if pass == Pass::Solid {
+            self.draw_meshes(gl, true);
+        } else {
+            // Resolve the nearest optical surface across both hands before tinting.
             gl.color_mask(false, false, false, false);
             self.draw_meshes(gl, false);
             gl.color_mask(true, true, true, true);

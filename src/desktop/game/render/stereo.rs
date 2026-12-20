@@ -130,7 +130,8 @@ impl VrRenderer {
         eye: Vec3,
         [width, height]: [i32; 2],
         index: usize,
-        draw_hands: impl FnOnce(),
+        draw_solid: impl Fn(),
+        draw_optical: impl FnOnce(),
     ) -> Result<(), String> {
         let prepared = match index {
             0 => None,
@@ -151,7 +152,9 @@ impl VrRenderer {
         gl.clear_color(112. / 255., 160. / 255., 197. / 255., 1.);
         gl.clear(glow::COLOR_BUFFER_BIT);
         let mut draw_room = |depth| {
-            let atlas = self.pipe.draw(gl, frame, camera, depth, prepared);
+            let atlas =
+                self.pipe
+                    .draw_layers(gl, frame, camera, depth, prepared, Some(&draw_solid));
             if index == 0 {
                 self.prepared = Some(PreparedRoom { atlas });
             }
@@ -173,9 +176,9 @@ impl VrRenderer {
         } else {
             draw_room(None);
         }
-        // Draw tracked hands against the room depth before translucent effects.
+        // Translucent hands need the completed room and avatar behind them.
         gl.viewport(0, 0, width, height);
-        draw_hands();
+        draw_optical();
         // Keep water and smoke over the actor without drawing desktop body geometry.
         if wet || snapshot.mist {
             gl.viewport(0, 0, width, height);
