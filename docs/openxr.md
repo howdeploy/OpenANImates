@@ -66,6 +66,9 @@ display time. The hands use the room depth buffer before water and mist.
 - On Touch controllers, rest the thumb on the thumb rest, stick, X/Y or A/B
   without pressing. Verify that the thumb changes pose. Rest the index on
   the trigger, then pull it. Contact alone must never click or vibrate.
+  Move from A to B or X to Y and back to the thumb rest. The two thumb
+  hinges should bend further on press. Overlapping contacts switch to the
+  new surface after 16 ms. Gaps shorter than 40 ms retain the last surface.
   With `XR_META_touch_controller_plus`, check thumb and index proximity
   and index curl if supplied by the PC runtime. Optical poses take priority.
 - For free hands, enable hand tracking on the headset and put the controllers
@@ -126,6 +129,14 @@ Enter the apartment and press F9 with the headset and controllers connected.
    press again, then toggle F9 off and on. Also try starting without controllers.
 
 ## Diagnostics
+
+Set `OPENANIMATES_XR_TRACE_TOUCH=1` for apartment diagnostics. After each
+stereo frame, stderr shows changes to thumb contact, clicks (primary,
+secondary, stick), proximity and the selected surface for each hand.
+`rest: None` means the runtime did not supply the action, while
+`rest: Some(false)` means it was active without contact. The controller
+flag is true for a controller pose, false for optical joints, and absent
+when the hand is hidden.
 
 Set `OPENANIMATES_XR_GRID=1` before launch to replace the apartment with the
 calibration scene. Looking straight up or down defers initial alignment. The

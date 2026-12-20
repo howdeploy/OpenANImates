@@ -1,5 +1,5 @@
-use super::super::input::Hand;
-use glam::{vec3, Mat4, Quat, Vec3};
+use super::{super::input::Hand, thumb};
+use glam::{vec3, Mat4, Quat, Vec3, Vec4};
 
 const N: usize = 25;
 type Joints = [Vec3; N];
@@ -45,8 +45,7 @@ fn joint(name: &str) -> Option<usize> {
 // independent in the input snapshot (including when a sensor is absent).
 #[derive(Clone, Copy)]
 struct Fingers {
-    thumb: f32,
-    opposition: f32,
+    thumb: Vec4,
     index: f32,
     grasp: f32,
 }
@@ -54,22 +53,26 @@ struct Fingers {
 #[derive(Default)]
 pub(super) struct FingerMotion {
     previous: Option<(i64, Fingers)>,
+    pub(super) thumb: thumb::Motion,
 }
 
 impl FingerMotion {
     fn sample(&mut self, hand: &Hand, time_ns: i64) -> Fingers {
-        let mut target = controller_fingers(hand);
+        if self
+            .previous
+            .is_some_and(|(last, _)| !(1..100_000_000).contains(&time_ns.saturating_sub(last)))
+        {
+            *self = Self::default();
+        }
+        let mut target = controller_fingers(hand, self.thumb.sample(hand, time_ns));
         if let Some((last, previous)) = self.previous {
             let dt = time_ns.saturating_sub(last);
-            if (1..100_000_000).contains(&dt) {
-                // Ease discrete sensor transitions over a few frames. Keep
-                // mechanical trigger travel, grip and wrist motion immediate.
-                let blend = 1. - (-(dt as f32) / 30_000_000.).exp();
-                let ease = |a: f32, b: f32| a + blend * (b - a);
-                target.thumb = ease(previous.thumb, target.thumb);
-                target.opposition = ease(previous.opposition, target.opposition);
-                target.index = ease(previous.index, target.index);
-            }
+
+            // Ease discrete sensor transitions over a few frames. Keep
+            // mechanical trigger travel, grip and wrist motion immediate.
+            let blend = 1. - (-(dt as f32) / 30_000_000.).exp();
+            target.thumb = previous.thumb.lerp(target.thumb, blend);
+            target.index = previous.index + blend * (target.index - previous.index);
         }
         self.previous = Some((time_ns, target));
         target.index += (1. - target.index) * hand.trigger.unwrap_or_default();
@@ -77,29 +80,9 @@ impl FingerMotion {
     }
 }
 
-fn controller_fingers(hand: &Hand) -> Fingers {
+fn controller_fingers(hand: &Hand, thumb: Vec4) -> Fingers {
     let touch = hand.touch;
     let squeeze = hand.squeeze.unwrap_or_default();
-    let (thumb, opposition) = if hand.primary == Some(true) {
-        (0.87, 0.08)
-    } else if hand.secondary == Some(true) {
-        (0.87, -0.08)
-    } else if hand.stick_click == Some(true) {
-        (0.78, -0.18)
-    } else if touch.primary == Some(true) {
-        (0.66, 0.08)
-    } else if touch.secondary == Some(true) {
-        (0.62, -0.08)
-    } else if touch.stick == Some(true) {
-        (0.52, -0.18)
-    } else if touch.rest == Some(true) {
-        (0.38, 0.14)
-    } else if touch.thumb_near == Some(true) {
-        (0.23, 0.)
-    } else {
-        (0.10 * squeeze, 0.)
-    };
-
     // Touch Plus curl reaches 1 with the finger resting flat on the trigger.
     // The remaining bend comes from mechanical travel.
     let index = if touch.trigger == Some(true) {
@@ -111,7 +94,6 @@ fn controller_fingers(hand: &Hand) -> Fingers {
     };
     Fingers {
         thumb,
-        opposition,
         index,
         grasp: 0.055 + 0.945 * squeeze,
     }
@@ -198,7 +180,10 @@ impl Rig {
     // The shader applies these matrices directly to the neutral mesh.
     #[cfg(test)]
     fn pose(&self, hand: &Hand) -> Option<Skin> {
-        self.pose_at(hand, &mut FingerMotion::default(), 0)
+        // Measure the settled pose after confirming discrete contact.
+        let mut motion = FingerMotion::default();
+        motion.thumb.sample(hand, 0);
+        self.pose_at(hand, &mut motion, 20_000_000)
     }
 
     pub(super) fn pose_at(
@@ -207,11 +192,9 @@ impl Rig {
         motion: &mut FingerMotion,
         time_ns: i64,
     ) -> Option<Skin> {
-        if hand.grip.is_none() || hand.joints.is_some() {
-            motion.previous = None;
-        }
         if let Some(points) = &hand.joints {
             if let Some(base) = self.palm(points) {
+                *motion = FingerMotion::default();
                 return Some(Skin {
                     bones: self.tracked(base, points),
                     solid: false,
@@ -219,7 +202,10 @@ impl Rig {
             }
         }
 
-        let grip = hand.grip?;
+        let Some(grip) = hand.grip else {
+            *motion = FingerMotion::default();
+            return None;
+        };
         let wrist = hand.aim.unwrap_or(grip).z_axis.truncate().try_normalize()?;
         let normal = grip.x_axis.truncate() * self.side;
         let x = normal.cross(wrist).try_normalize()?;
@@ -254,14 +240,12 @@ impl Rig {
 
     fn controller(&self, base: Mat4, fingers: Fingers) -> Bones {
         let mut bones = [base; N];
+        let thumb = thumb::rotations(fingers.thumb);
         for (finger, (first, end)) in CHAINS.into_iter().enumerate() {
             let mut transform = base;
             for k in first..end {
                 let rotation = if finger == 0 {
-                    let amount = fingers.thumb;
-                    let offset = if k == first { fingers.opposition } else { 0. };
-                    Mat4::from_rotation_y(-[0.60, 0.27, 0.30][k - first] * amount - offset)
-                        * Mat4::from_rotation_x(-[0.34, 0.17, 0.10][k - first] * amount)
+                    thumb[k - first]
                 } else {
                     let amount = if finger == 1 {
                         fingers.index
@@ -359,10 +343,13 @@ mod tests {
             let near = tip(&hand, 4);
             hand.touch.rest = Some(true);
             let rest = tip(&hand, 4);
+            hand.touch.rest = None;
             hand.touch.stick = Some(true);
             let stick = tip(&hand, 4);
+            hand.touch.stick = None;
             hand.touch.secondary = Some(true);
             let secondary = tip(&hand, 4);
+            hand.touch.secondary = None;
             hand.touch.primary = Some(true);
             let primary = tip(&hand, 4);
             hand.primary = Some(true);
@@ -401,6 +388,51 @@ mod tests {
     }
 
     #[test]
+    fn thumb_flexes_at_both_hinges_and_reaches_distinct_surfaces() {
+        for side in 0..2 {
+            let rig = Rig::load(side).unwrap();
+            let mut hand = Hand {
+                grip: Some(Mat4::IDENTITY),
+                ..Default::default()
+            };
+            let measure = |h: &Hand| {
+                let bones = rig.pose(h).unwrap().bones;
+                let [a, b, c, tip] = [1, 2, 3, 4].map(|i| bones[i].transform_point3(rig.rest[i]));
+                let mcp = (b - a).angle_between(c - b).to_degrees();
+                let ip = (c - b).angle_between(tip - c).to_degrees();
+                (tip, mcp, ip)
+            };
+            let open = measure(&hand);
+            hand.touch.rest = Some(true);
+            let shelf = measure(&hand);
+            hand.touch.rest = None;
+            let [primary, secondary] = [true, false].map(|first| {
+                hand.touch.primary = Some(first);
+                hand.touch.secondary = Some(!first);
+                let contact = measure(&hand);
+                hand.primary = Some(first);
+                hand.secondary = Some(!first);
+                let click = measure(&hand);
+                hand.primary = None;
+                hand.secondary = None;
+                assert!(
+                    contact.1 > open.1 && contact.2 > open.2 + 12.,
+                    "{contact:?}"
+                );
+                assert!(
+                    click.1 > contact.1 + 3. && click.2 > contact.2 + 5.,
+                    "{click:?}"
+                );
+                assert!(click.0.distance(contact.0) > 0.005);
+                assert!(shelf.0.distance(contact.0) > 0.014);
+                contact
+            });
+            assert!(primary.0.distance(secondary.0) > 0.010);
+            assert!(shelf.0.distance(open.0) > 0.040);
+        }
+    }
+
+    #[test]
     fn touch_eases_without_delaying_trigger_or_carrying_across_tracking_loss() {
         let rig = Rig::load(0).unwrap();
         let mut motion = FingerMotion::default();
@@ -413,9 +445,11 @@ mod tests {
         hand.touch.rest = Some(true);
         let step = motion.sample(&hand, 11_000_000);
         assert!(step.index > 0. && step.index < 0.28);
-        assert!(step.thumb > 0. && step.thumb < 0.38);
+        assert_eq!(step.thumb.w, 0.);
+        let settled = motion.sample(&hand, 28_000_000);
+        assert!(settled.thumb.w > 0. && settled.thumb.w < 0.98);
         hand.trigger = Some(1.);
-        assert_eq!(motion.sample(&hand, 22_000_000).index, 1.);
+        assert_eq!(motion.sample(&hand, 30_000_000).index, 1.);
         assert!(rig
             .pose_at(&Hand::default(), &mut motion, 33_000_000)
             .is_none());

@@ -147,6 +147,7 @@ impl Backend for Runtime {
         let frame = self.waiter.wait()?;
         let result = self.submit_frame(frame.predicted_display_time, frame.should_render);
         self.controllers.report_feedback_errors();
+        self.scene.report_touch();
         result
     }
 }

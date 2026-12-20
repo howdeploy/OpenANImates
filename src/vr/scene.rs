@@ -85,6 +85,12 @@ impl Scene {
         }
     }
 
+    pub(super) fn report_touch(&mut self) {
+        if let Some(Content::Apartment { models, .. }) = &mut self.content {
+            models.report_touch();
+        }
+    }
+
     pub(super) fn prepare_hands(&mut self, hands: &[Hand; 2], time: xr::Time) {
         if let Some(Content::Apartment { models, .. }) = &mut self.content {
             models.prepare(hands, time);

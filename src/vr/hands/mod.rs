@@ -1,5 +1,6 @@
 //! Skinned hands live entirely on the XR worker. Prepare one pose per stereo pair.
 mod rig;
+mod thumb;
 
 use super::{camera::EyeCamera, input::Hand, Result};
 use eframe::glow::{self, HasContext};
@@ -70,6 +71,25 @@ struct Pose {
     solid: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct ThumbSample {
+    controller: Option<bool>,
+    rest: Option<bool>,
+    stick: Option<bool>,
+    primary: Option<bool>,
+    secondary: Option<bool>,
+    clicks: [Option<bool>; 3],
+    near: Option<bool>,
+    selected: Option<thumb::Surface>,
+}
+
+#[derive(Default)]
+struct Trace {
+    time_ns: i64,
+    current: [Option<ThumbSample>; 2],
+    reported: [Option<ThumbSample>; 2],
+}
+
 pub(super) struct Hands {
     program: glow::Program,
     vp: glow::UniformLocation,
@@ -79,6 +99,7 @@ pub(super) struct Hands {
     meshes: [Mesh; 2],
     rigs: [Rig; 2],
     motion: [rig::FingerMotion; 2],
+    trace: Option<Trace>,
     poses: [Option<Pose>; 2],
 }
 
@@ -137,6 +158,8 @@ impl Hands {
                 meshes: [left, right],
                 rigs,
                 motion: Default::default(),
+                trace: (std::env::var("OPENANIMATES_XR_TRACE_TOUCH").as_deref() == Ok("1"))
+                    .then(Trace::default),
                 poses: [None, None],
             })
         };
@@ -153,6 +176,40 @@ impl Hands {
                     solid: skin.solid,
                 })
         });
+        if let Some(trace) = &mut self.trace {
+            trace.time_ns = time.as_nanos();
+            for (i, h) in hands.iter().enumerate() {
+                trace.current[i] = Some(ThumbSample {
+                    controller: self.poses[i].as_ref().map(|p| p.solid),
+                    rest: h.touch.rest,
+                    stick: h.touch.stick,
+                    primary: h.touch.primary,
+                    secondary: h.touch.secondary,
+                    clicks: [h.primary, h.secondary, h.stick_click],
+                    near: h.touch.thumb_near,
+                    selected: self.motion[i].thumb.active,
+                });
+            }
+        }
+    }
+
+    // Only changed sensor states, after the stereo frame is submitted.
+    pub(super) fn report_touch(&mut self) {
+        use std::io::Write;
+        if let Some(trace) = &mut self.trace {
+            for (i, side) in ["left", "right"].iter().enumerate() {
+                if trace.current[i] != trace.reported[i] {
+                    trace.reported[i] = trace.current[i];
+                    if let Some(sample) = trace.current[i] {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "OpenXR: {} ns {side} {sample:?}",
+                            trace.time_ns
+                        );
+                    }
+                }
+            }
+        }
     }
 
     pub(super) unsafe fn draw(&self, gl: &glow::Context, eye: EyeCamera) {

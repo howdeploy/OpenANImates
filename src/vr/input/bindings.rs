@@ -172,7 +172,16 @@ impl Profile {
 
 pub(super) fn suggest(instance: &xr::Instance, controls: &Controls) -> xr::Result<()> {
     try_profiles(controls.plus.is_some(), |profile| {
-        profile.suggest(instance, controls)
+        profile.suggest(instance, controls)?;
+        if std::env::var("OPENANIMATES_XR_TRACE_TOUCH").as_deref() == Ok("1") {
+            let _ = writeln!(
+                std::io::stderr(),
+                "OpenXR: accepted {} sensors={:?}",
+                profile.path,
+                profile.sensors
+            );
+        }
+        Ok(())
     })
 }
 
