@@ -1,5 +1,6 @@
 //! Suggested bindings are immutable after the action set is attached.
 use super::{actions::Controls, xr};
+use std::io::Write;
 
 pub(super) const HANDS: [&str; 2] = ["/user/hand/left", "/user/hand/right"];
 
@@ -126,7 +127,11 @@ fn try_profiles(mut bind: impl FnMut(&Profile) -> xr::Result<()>) -> xr::Result<
         match bind(profile) {
             Ok(()) => accepted = true,
             Err(xr::sys::Result::ERROR_PATH_UNSUPPORTED) => {
-                eprintln!("OpenXR: unsupported bindings for {}", profile.path);
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "OpenXR: unsupported bindings for {}",
+                    profile.path
+                );
             }
             Err(error) => return Err(error),
         }
@@ -144,6 +149,15 @@ mod tests {
     #[test]
     fn only_supported_buttons_and_axes_per_hand() {
         use Control::*;
+        assert_eq!(
+            PROFILES.each_ref().map(|p| p.path),
+            [
+                "/interaction_profiles/oculus/touch_controller",
+                "/interaction_profiles/khr/simple_controller",
+                "/interaction_profiles/valve/index_controller",
+                "/interaction_profiles/htc/vive_controller",
+            ]
+        );
         let [touch, simple, index, vive] = PROFILES.each_ref().map(|p| {
             let mut paths = std::collections::HashMap::new();
             p.paths(|action, path| {

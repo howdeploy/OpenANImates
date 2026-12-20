@@ -59,15 +59,21 @@ impl Hand {
 // trigger must never start feedback just because tracking has resumed.
 #[derive(Default)]
 struct PulseGate {
-    armed: bool,
+    armed: Option<xr::Path>,
 }
 
 impl PulseGate {
-    fn update(&mut self, trigger: Option<f32>) -> bool {
+    fn update(&mut self, profile: xr::Path, trigger: Option<f32>) -> bool {
+        if self.armed != Some(profile) {
+            self.armed = None;
+        }
+        if profile == xr::Path::NULL {
+            return false;
+        }
         match trigger {
-            None => self.armed = false,
-            Some(t) if t <= 0.25 => self.armed = true,
-            Some(t) if t >= 0.75 => return std::mem::take(&mut self.armed),
+            None => self.armed = None,
+            Some(t) if t <= 0.25 => self.armed = Some(profile),
+            Some(t) if t >= 0.75 => return self.armed.take().is_some(),
             _ => {}
         }
         false
@@ -88,6 +94,7 @@ impl Feedback {
     fn update(
         &mut self,
         hands: &[Hand; 2],
+        profiles: [xr::Path; 2],
         mut pulse: impl FnMut(usize) -> xr::Result<()>,
     ) -> xr::Result<()> {
         use xr::sys::Result as E;
@@ -95,7 +102,7 @@ impl Feedback {
             let trigger = hand
                 .trigger
                 .filter(|_| hand.grip.is_some() || hand.aim.is_some());
-            if !feedback.gate.update(trigger) {
+            if !feedback.gate.update(profiles[i], trigger) {
                 continue;
             }
             match pulse(i) {
@@ -111,9 +118,17 @@ impl Feedback {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Focus {
+    #[default]
+    Unfocused,
+    Focused,
+    Stopping,
+}
+
 #[derive(Default)]
 struct State {
-    focused: bool,
+    focus: Focus,
     // Only the diagnostic grid drives trigger feedback.
     feedback: Option<Feedback>,
 }
@@ -132,9 +147,10 @@ impl State {
         render: bool,
         sync: impl FnOnce() -> xr::Result<()>,
         read: impl FnOnce() -> xr::Result<[Hand; 2]>,
+        profiles: impl FnOnce() -> xr::Result<[xr::Path; 2]>,
         pulse: impl FnMut(usize) -> xr::Result<()>,
     ) -> xr::Result<[Hand; 2]> {
-        if !self.focused {
+        if self.focus != Focus::Focused {
             return Ok(Default::default());
         }
         sync()?;
@@ -144,7 +160,8 @@ impl State {
         }
         let hands = read()?.map(Hand::validated);
         if let Some(feedback) = &mut self.feedback {
-            feedback.update(&hands, pulse)?;
+            // A profile change caused by sync may only be polled next frame.
+            feedback.update(&hands, profiles()?, pulse)?;
         }
         Ok(hands)
     }
@@ -160,20 +177,28 @@ impl Controllers {
         Ok(Self {
             actions: Actions::new(session)?,
             state: State {
-                focused: false,
+                focus: Focus::Unfocused,
                 feedback: grid.then(Feedback::default),
             },
         })
     }
 
     pub(super) fn focus(&mut self, focused: bool) {
-        self.state.focused = focused;
+        if self.state.focus == Focus::Stopping {
+            return;
+        }
+        self.state.focus = if focused {
+            Focus::Focused
+        } else {
+            Focus::Unfocused
+        };
         if !focused {
             self.state.reset_feedback();
         }
     }
 
-    pub(super) fn profile_changed(&mut self) {
+    pub(super) fn shutdown(&mut self) {
+        self.state.focus = Focus::Stopping;
         self.state.reset_feedback();
     }
 
@@ -191,6 +216,7 @@ impl Controllers {
             render,
             || actions.sync(session),
             || actions.sample(session, base, time),
+            || actions.profiles(session),
             |i| actions.pulse(session, i),
         )
     }

@@ -77,6 +77,14 @@ impl Actions {
         session.sync_actions(&[(&self.set).into()])
     }
 
+    pub(super) fn profiles(&self, session: &Session) -> xr::Result<[xr::Path; 2]> {
+        let [left, right] = &self.hands;
+        Ok([
+            session.current_interaction_profile(left.path)?,
+            session.current_interaction_profile(right.path)?,
+        ])
+    }
+
     pub(super) fn sample(
         &self,
         session: &Session,

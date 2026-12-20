@@ -17,15 +17,14 @@ fn markers(hand: &Hand, base: Vec3, mut emit: impl FnMut(Mat4, Vec3)) {
             )
         };
         marker(Vec3::ZERO, vec3(0.07, 0.05, 0.12), color);
-        if let Some(stick) = hand.stick {
+        // A runtime can bind the click independently of the two axes.
+        let clicked = hand.stick_click == Some(true);
+        if hand.stick.is_some() || clicked {
+            let stick = hand.stick.unwrap_or_default();
             marker(
                 vec3(stick.x * 0.024, 0.031, -stick.y * 0.024),
                 Vec3::splat(0.016),
-                if hand.stick_click == Some(true) {
-                    Vec3::Y
-                } else {
-                    Vec3::ONE
-                },
+                if clicked { Vec3::Y } else { Vec3::ONE },
             );
         }
         // Three lights across the back edge, from left to right.
@@ -188,6 +187,15 @@ mod tests {
         assert_eq!(active.len(), 4);
         assert_ne!(idle[0].1, active[0].1);
         assert_ne!(idle[1].1, active[1].1);
+        hand.stick = None;
+        let click_only = collect(hand);
+        assert_eq!(click_only[1].1, Vec3::Y);
+        assert!(click_only[1]
+            .0
+            .transform_point3(Vec3::ZERO)
+            .abs_diff_eq(vec3(1., 0.031, 0.), 1e-5));
+        hand.stick_click = Some(false);
+        assert_eq!(collect(hand).len(), 3);
         hand.grip = None;
         assert!(collect(hand).is_empty());
     }

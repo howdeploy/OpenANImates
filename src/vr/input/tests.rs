@@ -2,6 +2,13 @@ use super::*;
 use glam::{vec3, Vec3};
 use xr::sys::Result as E;
 
+fn profile_a() -> xr::Path {
+    xr::Path::from_raw(1)
+}
+fn profile_b() -> xr::Path {
+    xr::Path::from_raw(2)
+}
+
 fn hand(trigger: f32) -> Hand {
     Hand {
         grip: Some(Mat4::IDENTITY),
@@ -53,6 +60,13 @@ fn grip_and_aim_require_valid_components_and_share_the_world_transform() {
     };
     let world =
         Mat4::from_translation(Vec3::Y) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let grip = Mat4::from_translation(Vec3::X);
+    let valid = Hand {
+        grip: Some(grip),
+        ..raw
+    }
+    .in_world(world);
+    assert_eq!(valid.grip, Some(world * grip));
     let h = raw.in_world(world);
     assert_eq!(h.grip, None);
     assert!(h
@@ -81,7 +95,7 @@ fn independent_hysteresis_and_reconnect_while_held() {
         [Hand::default(), hand(0.)],
         [hand(1.), hand(1.)],
     ] {
-        f.update(&pair, |i| {
+        f.update(&pair, [profile_a(); 2], |i| {
             pulses.push(i);
             Ok(())
         })
@@ -90,76 +104,114 @@ fn independent_hysteresis_and_reconnect_while_held() {
     assert_eq!(pulses, [1, 0, 1]);
 }
 
-#[test]
-fn focus_profile_and_skipped_frames_disarm_both_hands() {
-    let mut c = Controllers {
+fn grid() -> Controllers {
+    Controllers {
         actions: None,
         state: State {
-            focused: true,
+            focus: Focus::Focused,
             feedback: Some(Feedback::default()),
         },
-    };
-    let empty = [Hand::default(); 2];
-    #[derive(Debug)]
-    enum Interrupt {
-        Focus,
-        Profile,
-        SkippedFrame,
     }
-    for reason in [
-        Interrupt::Focus,
-        Interrupt::Profile,
-        Interrupt::SkippedFrame,
-    ] {
-        let unexpected = |_| panic!("unexpected pulse after {reason:?}");
+}
+
+fn grid_frame(c: &mut Controllers, hands: [Hand; 2], profiles: [xr::Path; 2]) -> Vec<usize> {
+    let mut pulses = Vec::new();
+    let synced = std::cell::Cell::new(false);
+    let result = c
+        .state
+        .sample(
+            true,
+            || {
+                synced.set(true);
+                Ok(())
+            },
+            || Ok(hands),
+            || {
+                assert!(synced.get());
+                Ok(profiles)
+            },
+            |i| {
+                pulses.push(i);
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(result, hands);
+    pulses
+}
+
+fn assert_inactive(c: &mut Controllers) {
+    assert_eq!(
         c.state
-            .sample(true, || Ok(()), || Ok([hand(0.); 2]), unexpected)
-            .unwrap();
-        match reason {
-            Interrupt::Focus => {
-                c.focus(false);
-                assert_eq!(
-                    c.state
-                        .sample(true, || panic!(), || panic!(), unexpected)
-                        .unwrap(),
-                    empty
-                );
-                c.focus(true);
-            }
-            Interrupt::Profile => c.profile_changed(),
-            Interrupt::SkippedFrame => {
-                let mut synced = false;
-                assert_eq!(
-                    c.state
-                        .sample(
-                            false,
-                            || {
-                                synced = true;
-                                Ok(())
-                            },
-                            || panic!(),
-                            unexpected
-                        )
-                        .unwrap(),
-                    empty
-                );
-                assert!(synced);
-            }
-        }
+            .sample(true, || panic!(), || panic!(), || panic!(), |_| panic!())
+            .unwrap(),
+        [Hand::default(); 2]
+    );
+}
+
+#[test]
+fn late_focus_cannot_resume_input_after_shutdown() {
+    let mut c = grid();
+    c.shutdown();
+    c.focus(false);
+    c.focus(true);
+    assert_inactive(&mut c);
+}
+
+#[test]
+fn profile_change_disarms_only_the_replaced_hand_before_feedback() {
+    let mut c = grid();
+    let held = [hand(1.); 2];
+    let released = [hand(0.); 2];
+    assert!(grid_frame(&mut c, released, [profile_a(), profile_a()]).is_empty());
+    assert_eq!(grid_frame(&mut c, held, [profile_b(), profile_a()]), [1]);
+    assert!(grid_frame(&mut c, released, [profile_b(), xr::Path::NULL]).is_empty());
+    assert_eq!(grid_frame(&mut c, held, [profile_b(), xr::Path::NULL]), [0]);
+    assert!(grid_frame(&mut c, released, [profile_a(), profile_a()]).is_empty());
+    assert!(grid_frame(&mut c, [hand(0.5); 2], [profile_b(), xr::Path::NULL]).is_empty());
+    assert!(grid_frame(&mut c, held, [profile_a(), profile_a()]).is_empty());
+}
+
+#[test]
+fn focus_loss_and_skipped_frames_require_a_fresh_press() {
+    for skip in [false, true] {
+        let mut c = grid();
         let held = [hand(1.); 2];
-        assert_eq!(
-            c.state
-                .sample(true, || Ok(()), || Ok(held), unexpected)
-                .unwrap(),
-            held
-        );
+        let released = [hand(0.); 2];
+        assert!(grid_frame(&mut c, released, [profile_a(); 2]).is_empty());
+        if skip {
+            let mut synced = false;
+            assert_eq!(
+                c.state
+                    .sample(
+                        false,
+                        || {
+                            synced = true;
+                            Ok(())
+                        },
+                        || panic!(),
+                        || panic!(),
+                        |_| panic!()
+                    )
+                    .unwrap(),
+                [Hand::default(); 2]
+            );
+            assert!(synced);
+        } else {
+            c.focus(false);
+            assert_inactive(&mut c);
+            c.focus(true);
+        }
+        assert!(grid_frame(&mut c, held, [profile_a(); 2]).is_empty());
+        assert!(grid_frame(&mut c, released, [profile_a(); 2]).is_empty());
+        assert_eq!(grid_frame(&mut c, held, [profile_a(); 2]), [0, 1]);
     }
 }
 
 #[test]
 fn apartment_reads_both_hands_once_without_pulses() {
     let mut state = State {
-        focused: true,
+        focus: Focus::Focused,
         ..Default::default()
     };
     let synced = std::cell::Cell::new(false);
@@ -176,6 +228,7 @@ fn apartment_reads_both_hands_once_without_pulses() {
                     assert!(synced.replace(false));
                     Ok(hands)
                 },
+                || panic!(),
                 |_| panic!(),
             )
             .unwrap();
@@ -185,6 +238,7 @@ fn apartment_reads_both_hands_once_without_pulses() {
         state.sample(
             true,
             || Err(E::ERROR_SESSION_LOST),
+            || panic!(),
             || panic!(),
             |_| panic!()
         ),
@@ -196,10 +250,12 @@ fn apartment_reads_both_hands_once_without_pulses() {
 fn haptic_failure_is_reported_once_and_session_loss_propagates() {
     let mut feedback = Feedback::default();
     for attempt in 0..2 {
-        feedback.update(&[hand(0.); 2], |_| panic!()).unwrap();
+        feedback
+            .update(&[hand(0.); 2], [profile_a(); 2], |_| panic!())
+            .unwrap();
         let mut calls = Vec::new();
         feedback
-            .update(&[hand(1.); 2], |i| {
+            .update(&[hand(1.); 2], [profile_a(); 2], |i| {
                 calls.push(i);
                 Err(E::ERROR_RUNTIME_FAILURE)
             })
@@ -213,7 +269,12 @@ fn haptic_failure_is_reported_once_and_session_loss_propagates() {
         }
     }
     for error in [E::ERROR_SESSION_LOST, E::ERROR_INSTANCE_LOST] {
-        feedback.update(&[hand(0.); 2], |_| panic!()).unwrap();
-        assert_eq!(feedback.update(&[hand(1.); 2], |_| Err(error)), Err(error));
+        feedback
+            .update(&[hand(0.); 2], [profile_a(); 2], |_| panic!())
+            .unwrap();
+        assert_eq!(
+            feedback.update(&[hand(1.); 2], [profile_a(); 2], |_| Err(error)),
+            Err(error)
+        );
     }
 }

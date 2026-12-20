@@ -83,9 +83,12 @@ Enter the apartment and press F9 with the headset and controllers connected.
    controller and recenter. Check alignment in both eyes.
 2. Release the trigger, then press it. The grip and ray turn yellow. Crossing
    75% produces one 35 ms pulse on that hand where supported. Release to
-   25% or below to rearm. Only the grid requests feedback.
+   25% or below to rearm. Only the grid requests feedback. It checks each
+   hand's profile after sync and requires a fresh release on a new profile.
+   Requesting exit disables input even if a late focus event arrives.
 3. Move the stick or trackpad and press it. The white marker follows the
-   input and turns green on click. Squeeze widens a white strip. Primary,
+   input and turns green on click. A click without axis data appears
+   at the centre. Squeeze widens a white strip. Primary,
    secondary and menu light up the three rear indicators from left to right.
 4. Disconnect one controller, open the system overlay and restore focus.
    Check that a held trigger on return does not cause a pulse. Release,

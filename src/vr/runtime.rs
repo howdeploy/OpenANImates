@@ -107,10 +107,10 @@ impl Backend for Runtime {
                 {
                     self.camera.recenter(e.change_time())
                 }
-                xr::Event::InteractionProfileChanged(_) => self.controllers.profile_changed(),
                 xr::Event::InstanceLossPending(_) => return Ok(Some(Event::Lost)),
                 xr::Event::SessionStateChanged(e) => {
-                    eprintln!("OpenXR: {:?}", e.state());
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr(), "OpenXR: {:?}", e.state());
                     self.controllers.focus(e.state() == S::FOCUSED);
                     match e.state() {
                         S::READY => return Ok(Some(Event::Ready)),
@@ -131,7 +131,7 @@ impl Backend for Runtime {
         self.session.end().map(|_| ())
     }
     fn request_exit(&mut self) -> std::result::Result<(), Self::Error> {
-        self.controllers.focus(false);
+        self.controllers.shutdown();
         self.session.request_exit()
     }
     fn frame(&mut self) -> std::result::Result<(), Self::Error> {
