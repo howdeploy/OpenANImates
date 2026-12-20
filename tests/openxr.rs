@@ -226,6 +226,10 @@ mod target;
 mod camera;
 
 #[cfg(all(windows, feature = "vr"))]
+#[path = "../src/vr/input/mod.rs"]
+mod input;
+
+#[cfg(all(windows, feature = "vr"))]
 #[path = "../src/vr/grid.rs"]
 mod grid;
 
@@ -296,7 +300,7 @@ fn stereo_clear_writes_distinct_pixels_and_reuses_framebuffer() {
                         xr::Extent2Di { width, height: 1 },
                         format == SRGB8_ALPHA8,
                         |gl| {
-                            diagnostic.draw(gl, eye, glam::Mat4::IDENTITY);
+                            diagnostic.draw(gl, eye, glam::Mat4::IDENTITY, &Default::default());
                             Ok(())
                         },
                     )
@@ -389,6 +393,7 @@ fn grid_draws_three_cubes_with_stereo_parallax() {
         .matrices(&views, xr::Time::from_nanos(1), true)
         .unwrap();
     let mut centers = [0.; 2];
+    let mut marker_centers = [0.; 2];
     unsafe {
         let mut id = 0;
         glGenTextures(1, &mut id);
@@ -406,32 +411,36 @@ fn grid_draws_three_cubes_with_stereo_parallax() {
                 std::ptr::null(),
             );
             for eye in 0..2 {
-                glBindTexture(GL_TEXTURE_2D, 0);
-                renderer
-                    .render(
-                        eye,
-                        id,
-                        xr::Extent2Di {
-                            width: size,
-                            height: size,
-                        },
-                        false,
-                        |gl| {
-                            diagnostic.draw(gl, eye, vp[eye]);
-                            Ok(())
-                        },
-                    )
-                    .unwrap();
-                glBindTexture(GL_TEXTURE_2D, id);
-                let mut pixels = vec![[0u8; 4]; (size * size) as usize];
-                glGetTexImage(
-                    GL_TEXTURE_2D,
-                    0,
-                    GL_RGBA,
-                    GL_UNSIGNED_BYTE,
-                    pixels.as_mut_ptr().cast(),
-                );
-                assert_eq!(glGetError(), GL_NO_ERROR);
+                let mut render = |hands: &[input::Hand; 2]| {
+                    glBindTexture(GL_TEXTURE_2D, 0);
+                    renderer
+                        .render(
+                            eye,
+                            id,
+                            xr::Extent2Di {
+                                width: size,
+                                height: size,
+                            },
+                            false,
+                            |gl| {
+                                diagnostic.draw(gl, eye, vp[eye], hands);
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    glBindTexture(GL_TEXTURE_2D, id);
+                    let mut pixels = vec![[0u8; 4]; (size * size) as usize];
+                    glGetTexImage(
+                        GL_TEXTURE_2D,
+                        0,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        pixels.as_mut_ptr().cast(),
+                    );
+                    assert_eq!(glGetError(), GL_NO_ERROR);
+                    pixels
+                };
+                let pixels = render(&Default::default());
                 let (mut amber, mut teal, mut blue, mut sum) = (0, 0, 0, 0);
                 for (i, &[r, g, b, _]) in pixels.iter().enumerate() {
                     if r > 100 && g < 100 {
@@ -450,8 +459,32 @@ fn grid_draws_three_cubes_with_stereo_parallax() {
                     "{amber} {teal} {blue}"
                 );
                 centers[eye] = sum as f32 / teal as f32;
+
+                // Place a pressed controller at eye level. Its yellow body must
+                // have stereo disparity and vanish on the next empty frame.
+                let marker = input::Hand {
+                    grip: Some(glam::Mat4::from_translation(glam::vec3(0., 1.55, -0.5))),
+                    trigger: Some(1.),
+                    ..Default::default()
+                };
+                let marked = render(&[marker, input::Hand::default()]);
+                let mut count = 0;
+                let mut x = 0;
+                for (i, &[r, g, b, _]) in marked.iter().enumerate() {
+                    if r > 140 && g > 120 && b < 30 {
+                        count += 1;
+                        x += i % size as usize;
+                    }
+                }
+                assert!(count > 20, "eye {eye}: no trigger marker");
+                marker_centers[eye] = x as f32 / count as f32;
+                assert!(
+                    render(&Default::default()) == pixels,
+                    "stale controller in eye {eye}"
+                );
             }
             assert!(centers[0] > centers[1], "{centers:?}");
+            assert!(marker_centers[0] > marker_centers[1], "{marker_centers:?}");
         }
         glDeleteTextures(1, &id);
         diagnostic.destroy(renderer.gl());

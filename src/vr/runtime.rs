@@ -2,6 +2,7 @@ use super::{
     camera::{Camera, EyeCamera},
     frame::FrameTarget,
     graphics::Graphics,
+    input::{Controllers, Hand},
     lifecycle::{Backend, Event},
     scene::Scene,
     swapchain::Stereo,
@@ -20,6 +21,7 @@ pub(super) struct Runtime {
     scene: Scene,
     stereo: Stereo,
     tracking: Tracking,
+    controllers: Controllers,
     session: xr::Session<xr::OpenGL>,
     instance: xr::Instance,
     // Rust drops fields in declaration order. Keep WGL alive through xrDestroySession.
@@ -74,6 +76,7 @@ impl Runtime {
         let stereo = Stereo::new(&session, &config)?;
         let tracking = Tracking::new(&session)?;
         let scene = Scene::new(frames, colors)?;
+        let controllers = Controllers::new(&session, scene.is_grid())?;
         Ok(Self {
             blend,
             submitted_stereo: false,
@@ -83,6 +86,7 @@ impl Runtime {
             scene,
             stereo,
             tracking,
+            controllers,
             session,
             instance,
             graphics,
@@ -103,9 +107,11 @@ impl Backend for Runtime {
                 {
                     self.camera.recenter(e.change_time())
                 }
+                xr::Event::InteractionProfileChanged(_) => self.controllers.profile_changed(),
                 xr::Event::InstanceLossPending(_) => return Ok(Some(Event::Lost)),
                 xr::Event::SessionStateChanged(e) => {
                     eprintln!("OpenXR: {:?}", e.state());
+                    self.controllers.focus(e.state() == S::FOCUSED);
                     match e.state() {
                         S::READY => return Ok(Some(Event::Ready)),
                         S::STOPPING => return Ok(Some(Event::Stopping)),
@@ -125,11 +131,14 @@ impl Backend for Runtime {
         self.session.end().map(|_| ())
     }
     fn request_exit(&mut self) -> std::result::Result<(), Self::Error> {
+        self.controllers.focus(false);
         self.session.request_exit()
     }
     fn frame(&mut self) -> std::result::Result<(), Self::Error> {
         let frame = self.waiter.wait()?;
-        self.submit_frame(frame.predicted_display_time, frame.should_render)
+        let result = self.submit_frame(frame.predicted_display_time, frame.should_render);
+        self.controllers.report_feedback_errors();
+        result
     }
 }
 
@@ -138,11 +147,20 @@ impl FrameTarget for Runtime {
         self.stream.begin()
     }
 
+    fn sample_input(&mut self, time: xr::Time, render: bool) -> xr::Result<[Hand; 2]> {
+        self.controllers
+            .sample(&self.session, self.tracking.base(), time, render)
+    }
+
     fn sample_head(&mut self, time: xr::Time) -> xr::Result<Option<HeadPose>> {
         self.tracking.sample(time)
     }
 
-    fn draw_views(&mut self, time: xr::Time) -> xr::Result<Option<[xr::View; 2]>> {
+    fn draw_views(
+        &mut self,
+        time: xr::Time,
+        hands: [Hand; 2],
+    ) -> xr::Result<Option<[xr::View; 2]>> {
         let Some(spawn) = self.scene.prepare() else {
             return Ok(None);
         };
@@ -153,19 +171,24 @@ impl FrameTarget for Runtime {
             return Ok(None);
         };
         let floor = self.tracking.origin() == xr::ReferenceSpaceType::STAGE;
-        let pair = if self.scene.uses_camera() {
+        let (pair, world) = if self.scene.uses_camera() {
             let Some(vp) = self.camera.eyes(&views, time, floor, spawn) else {
                 return Ok(None);
             };
             vp
         } else {
-            [EyeCamera {
-                vp: glam::Mat4::IDENTITY,
-                position: glam::Vec3::ZERO,
-            }; 2]
+            (
+                [EyeCamera {
+                    vp: glam::Mat4::IDENTITY,
+                    position: glam::Vec3::ZERO,
+                }; 2],
+                glam::Mat4::IDENTITY,
+            )
         };
+        let hands = hands.map(|hand| hand.in_world(world));
         self.stereo.draw(|eye, texture, extent, srgb| {
-            self.scene.draw(eye, texture, extent, srgb, pair[eye])
+            self.scene
+                .draw(eye, texture, extent, srgb, pair[eye], &hands)
         })?;
         Ok(Some(views))
     }

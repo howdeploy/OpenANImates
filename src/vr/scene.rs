@@ -3,6 +3,7 @@
 use super::{
     super::render::{VrRenderer, VrSnapshot},
     camera::EyeCamera,
+    input::Hand,
     target::{Diagnostic, Target},
     xr, FrameReader, Result,
 };
@@ -46,6 +47,10 @@ impl Scene {
         })
     }
 
+    pub(super) fn is_grid(&self) -> bool {
+        matches!(self.content, Some(Content::Check(Diagnostic::Grid(_))))
+    }
+
     pub(super) fn uses_camera(&self) -> bool {
         !matches!(self.content, Some(Content::Check(Diagnostic::Colors)))
     }
@@ -77,6 +82,7 @@ impl Scene {
         extent: xr::Extent2Di,
         srgb: bool,
         eye: EyeCamera,
+        hands: &[Hand; 2],
     ) -> xr::Result<()> {
         let error = xr::sys::Result::ERROR_RUNTIME_FAILURE;
         let content = self.content.as_mut().ok_or(error)?;
@@ -103,7 +109,7 @@ impl Scene {
                         error
                     })?;
                 }
-                Content::Check(diagnostic) => diagnostic.draw(gl, index, eye.vp),
+                Content::Check(diagnostic) => diagnostic.draw(gl, index, eye.vp, hands),
             }
             Ok(())
         })

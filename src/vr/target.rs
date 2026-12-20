@@ -1,5 +1,5 @@
 //! Stereo render target on the worker's private, current WGL context.
-use super::{grid::Grid, xr, Result};
+use super::{grid::Grid, input::Hand, xr, Result};
 use eframe::glow::{self, HasContext};
 use std::{io::Write, num::NonZeroU32, ptr};
 use windows_sys::{
@@ -176,10 +176,10 @@ impl Diagnostic {
             Ok(Self::Colors)
         }
     }
-    pub(super) fn draw(&self, gl: &glow::Context, eye: usize, vp: glam::Mat4) {
+    pub(super) fn draw(&self, gl: &glow::Context, eye: usize, vp: glam::Mat4, hands: &[Hand; 2]) {
         unsafe {
             match self {
-                Self::Grid(grid) => grid.draw(gl, vp),
+                Self::Grid(grid) => grid.draw(gl, vp, hands),
                 Self::Colors => {
                     if eye == 0 {
                         gl.clear_color(0.02, 0.12, 0.24, 1.0)

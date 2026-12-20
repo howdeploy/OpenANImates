@@ -2,7 +2,7 @@
 use super::xr;
 use glam::{vec3, Mat4, Quat, Vec4};
 
-fn pose(p: xr::Posef) -> Option<Mat4> {
+pub(super) fn pose(p: xr::Posef) -> Option<Mat4> {
     let q = p.orientation;
     let rotation = Quat::from_xyzw(q.x, q.y, q.z, q.w);
     let position = vec3(p.position.x, p.position.y, p.position.z);
@@ -57,7 +57,7 @@ impl Camera {
         floor: bool,
     ) -> Option<[Mat4; 2]> {
         self.eyes(views, time, floor, Mat4::IDENTITY)
-            .map(|pair| pair.map(|eye| eye.vp))
+            .map(|(pair, _)| pair.map(|eye| eye.vp))
     }
 
     pub(super) fn eyes(
@@ -66,7 +66,7 @@ impl Camera {
         time: xr::Time,
         floor: bool,
         spawn: Mat4,
-    ) -> Option<[EyeCamera; 2]> {
+    ) -> Option<([EyeCamera; 2], Mat4)> {
         let pending = self.resets.len();
         self.resets.retain(|&t| t > time.as_nanos());
         if self.resets.len() != pending {
@@ -95,8 +95,9 @@ impl Camera {
                 Mat4::from_rotation_y(forward.x.atan2(-forward.z)) * Mat4::from_translation(-center)
             }
         };
+        let tracking_to_world = spawn * world;
         let pair = std::array::from_fn(|i| {
-            let camera = spawn * world * eyes[i];
+            let camera = tracking_to_world * eyes[i];
             EyeCamera {
                 vp: projections[i] * camera.inverse(),
                 position: camera.w_axis.truncate(),
@@ -109,7 +110,7 @@ impl Camera {
             return None;
         }
         self.world = Some(world);
-        Some(pair)
+        Some((pair, tracking_to_world))
     }
 }
 
@@ -254,9 +255,12 @@ mod tests {
         for n in 1..=2 {
             let time = xr::Time::from_nanos(n);
             c.recenter(time);
-            let eyes = c
+            let (eyes, tracking_to_world) = c
                 .eyes(&pair(n as f32, 1.52, 0.), time, true, spawn)
                 .unwrap();
+            assert!(tracking_to_world
+                .transform_point3(vec3(n as f32, 1.52, 0.))
+                .abs_diff_eq((eyes[0].position + eyes[1].position) * 0.5, 1e-5));
             let middle = (eyes[0].position + eyes[1].position) * 0.5;
             assert!(middle.abs_diff_eq(vec3(3., 1.52, 5.), 1e-5));
             assert!((eyes[1].position - eyes[0].position).abs_diff_eq(vec3(0., 0., -0.064), 1e-5));
