@@ -234,6 +234,10 @@ mod input;
 mod grid;
 
 #[cfg(all(windows, feature = "vr"))]
+#[path = "../src/vr/hands/mod.rs"]
+mod hands;
+
+#[cfg(all(windows, feature = "vr"))]
 #[path = "../src/vr/swapchain.rs"]
 mod swapchain;
 
@@ -488,5 +492,120 @@ fn grid_draws_three_cubes_with_stereo_parallax() {
         }
         glDeleteTextures(1, &id);
         diagnostic.destroy(renderer.gl());
+    }
+}
+
+#[cfg(all(windows, feature = "vr"))]
+#[test]
+#[ignore = "requires a Windows OpenGL driver"]
+fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
+    use glam::{vec3, Mat4, Vec3};
+    use windows_sys::Win32::Graphics::OpenGL::*;
+    let _context = graphics::Graphics::new(xr::Version::new(3, 3, 0)).unwrap();
+    let mut target = target::Target::new().unwrap();
+    let mut models = unsafe { hands::Hands::new(target.gl()) }.unwrap();
+    let left = input::Hand {
+        grip: Some(Mat4::from_translation(vec3(-0.15, 0., -0.52)) * Mat4::from_rotation_x(0.9)),
+        ..Default::default()
+    };
+    // Right palm facing the camera, with five separate chains.
+    let mut points = [vec3(0.15, -0.09, -0.52); 25];
+    for (finger, range) in [1..5, 5..10, 10..15, 15..20, 20..25]
+        .into_iter()
+        .enumerate()
+    {
+        for (joint, index) in range.enumerate() {
+            points[index] += vec3(
+                (finger as f32 - 2.5) * 0.024,
+                0.036 + joint as f32 * 0.031,
+                0.,
+            );
+        }
+    }
+    let right = input::Hand {
+        joints: Some(points),
+        ..Default::default()
+    };
+    models.prepare(&[left, right]);
+    unsafe {
+        let mut texture = 0;
+        glGenTextures(1, &mut texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA8 as i32,
+            256,
+            256,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            std::ptr::null(),
+        );
+        glBindTexture(GL_TEXTURE_2D, 0);
+        let mut render = |models: &hands::Hands, index: usize, depth: f64| {
+            let position = Vec3::X * [-0.032, 0.032][index];
+            let eye = camera::EyeCamera {
+                vp: Mat4::perspective_rh_gl(1.45, 1., 0.025, 80.)
+                    * Mat4::from_translation(-position),
+                position,
+            };
+            let mut pixels = vec![[0u8; 4]; 256 * 256];
+            target
+                .render(
+                    index,
+                    texture,
+                    xr::Extent2Di {
+                        width: 256,
+                        height: 256,
+                    },
+                    false,
+                    |gl| {
+                        glClearColor(0., 0., 0., 0.);
+                        glClearDepth(depth);
+                        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                        models.draw(gl, eye);
+                        glReadPixels(
+                            0,
+                            0,
+                            256,
+                            256,
+                            GL_RGBA,
+                            GL_UNSIGNED_BYTE,
+                            pixels.as_mut_ptr().cast(),
+                        );
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(glGetError(), GL_NO_ERROR);
+            let mut counts = [0; 2];
+            let mut translucent = 0;
+            for (i, pixel) in pixels.iter().enumerate() {
+                if pixel[2] > 20 {
+                    let side = (i % 256) / 128;
+                    counts[side] += 1;
+                    if side == 0 {
+                        assert_eq!(pixel[3], 255, "controller hand must be opaque");
+                    } else if (1..255).contains(&pixel[3]) {
+                        translucent += 1;
+                    }
+                }
+            }
+            assert!(
+                translucent * 2 >= counts[1],
+                "optical hand lost transparency"
+            );
+            counts
+        };
+        for eye in 0..2 {
+            let counts = render(&models, eye, 1.);
+            assert!(counts.iter().all(|n| *n > 50), "eye {eye}: {counts:?}");
+            assert_eq!(render(&models, eye, 0.), [0, 0]);
+        }
+        models.prepare(&Default::default());
+        assert_eq!(render(&models, 0, 1.), [0, 0]);
+        glDeleteTextures(1, &texture);
+        models.destroy(target.gl());
     }
 }

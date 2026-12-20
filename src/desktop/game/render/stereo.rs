@@ -130,6 +130,7 @@ impl VrRenderer {
         eye: Vec3,
         [width, height]: [i32; 2],
         index: usize,
+        draw_hands: impl FnOnce(),
     ) -> Result<(), String> {
         let prepared = match index {
             0 => None,
@@ -172,6 +173,9 @@ impl VrRenderer {
         } else {
             draw_room(None);
         }
+        // Draw tracked hands against the room depth before translucent effects.
+        gl.viewport(0, 0, width, height);
+        draw_hands();
         // Keep water and smoke over the actor without drawing desktop body geometry.
         if wet || snapshot.mist {
             gl.viewport(0, 0, width, height);

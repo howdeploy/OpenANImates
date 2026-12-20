@@ -103,6 +103,7 @@ impl Actions {
                     }
                 };
             Ok(Hand {
+                joints: None,
                 grip: locate(&c.grip, &hand.grip)?,
                 aim: locate(&c.aim, &hand.aim)?,
                 trigger: read(&c.trigger, session, path)?,

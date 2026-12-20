@@ -1,6 +1,8 @@
 //! Controller state belongs to one predicted frame on the session worker.
 mod actions;
 mod bindings;
+mod optical;
+pub(super) use optical::Optical;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +17,7 @@ type Session = xr::Session<xr::OpenGL>;
 // Inactive actions must be distinguishable from active buttons at rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Hand {
+    pub(super) joints: Option<[glam::Vec3; 25]>,
     pub(super) grip: Option<Mat4>,
     pub(super) aim: Option<Mat4>,
     pub(super) trigger: Option<f32>,
@@ -49,6 +52,9 @@ impl Hand {
     }
 
     pub(super) fn in_world(mut self, world: Mat4) -> Self {
+        self.joints = self
+            .joints
+            .map(|points| points.map(|p| world.transform_point3(p)));
         self.grip = self.grip.map(|p| world * p);
         self.aim = self.aim.map(|p| world * p);
         self
@@ -169,13 +175,15 @@ impl State {
 
 pub(super) struct Controllers {
     actions: Option<Actions>,
+    optical: Option<Optical>,
     state: State,
 }
 
 impl Controllers {
-    pub(super) fn new(session: &Session, grid: bool) -> xr::Result<Self> {
+    pub(super) fn new(session: &Session, grid: bool, optical: Option<Optical>) -> xr::Result<Self> {
         Ok(Self {
             actions: Actions::new(session)?,
+            optical,
             state: State {
                 focus: Focus::Unfocused,
                 feedback: grid.then(Feedback::default),
@@ -209,16 +217,24 @@ impl Controllers {
         time: xr::Time,
         render: bool,
     ) -> xr::Result<[Hand; 2]> {
-        let Some(actions) = &self.actions else {
-            return Ok(Default::default());
+        let mut hands = if let Some(actions) = &self.actions {
+            self.state.sample(
+                render,
+                || actions.sync(session),
+                || actions.sample(session, base, time),
+                || actions.profiles(session),
+                |i| actions.pulse(session, i),
+            )?
+        } else {
+            [Hand::default(); 2]
         };
-        self.state.sample(
-            render,
-            || actions.sync(session),
-            || actions.sample(session, base, time),
-            || actions.profiles(session),
-            |i| actions.pulse(session, i),
-        )
+        // Optical tracking does not require a supported controller profile.
+        if render && self.state.focus == Focus::Focused {
+            if let Some(optical) = &mut self.optical {
+                optical.sample(base, time, &mut hands)?;
+            }
+        }
+        Ok(hands)
     }
 
     // Keep diagnostic I/O outside the begin/end frame interval.

@@ -3,6 +3,7 @@
 use super::{
     super::render::{VrRenderer, VrSnapshot},
     camera::EyeCamera,
+    hands::Hands,
     input::Hand,
     target::{Diagnostic, Target},
     xr, FrameReader, Result,
@@ -13,6 +14,7 @@ use std::{io::Write, sync::Arc};
 enum Content {
     Apartment {
         renderer: Box<VrRenderer>,
+        models: Box<Hands>,
         frames: FrameReader,
         current: Option<Arc<VrSnapshot>>,
     },
@@ -31,7 +33,15 @@ impl Scene {
         let target = Target::new()?;
         let content = if frames.enabled() {
             let renderer = unsafe { VrRenderer::new(target.gl())? };
+            let models = match unsafe { Hands::new(target.gl()) } {
+                Ok(models) => models,
+                Err(error) => {
+                    unsafe { renderer.destroy(target.gl()) };
+                    return Err(error);
+                }
+            };
             Content::Apartment {
+                models: Box::new(models),
                 renderer: Box::new(renderer),
                 frames,
                 current: None,
@@ -75,6 +85,12 @@ impl Scene {
         }
     }
 
+    pub(super) fn prepare_hands(&mut self, hands: &[Hand; 2]) {
+        if let Some(Content::Apartment { models, .. }) = &mut self.content {
+            models.prepare(hands);
+        }
+    }
+
     pub(super) fn draw(
         &mut self,
         index: usize,
@@ -91,7 +107,10 @@ impl Scene {
         self.target.render(index, texture, extent, encode, |gl| {
             match content {
                 Content::Apartment {
-                    renderer, current, ..
+                    renderer,
+                    models,
+                    current,
+                    ..
                 } => {
                     let snapshot = current.as_ref().ok_or(error)?;
                     unsafe {
@@ -102,6 +121,7 @@ impl Scene {
                             eye.position,
                             [extent.width, extent.height],
                             index,
+                            || models.draw(gl, eye),
                         )
                     }
                     .map_err(|msg| {
@@ -121,7 +141,12 @@ impl Drop for Scene {
         let gl = self.target.gl();
         // Runtime drops Scene before the chains, session and WGL context.
         match self.content.take() {
-            Some(Content::Apartment { renderer, .. }) => unsafe { renderer.destroy(gl) },
+            Some(Content::Apartment {
+                renderer, models, ..
+            }) => unsafe {
+                models.destroy(gl);
+                renderer.destroy(gl)
+            },
             Some(Content::Check(diagnostic)) => diagnostic.destroy(gl),
             None => {}
         }

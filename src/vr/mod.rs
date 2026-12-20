@@ -9,6 +9,7 @@ mod driver;
 mod frame;
 mod graphics;
 mod grid;
+mod hands;
 mod input;
 mod lifecycle;
 mod runtime;

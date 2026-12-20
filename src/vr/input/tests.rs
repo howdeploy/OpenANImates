@@ -54,6 +54,7 @@ fn grip_and_aim_require_valid_components_and_share_the_world_transform() {
     let aim = pose(loc);
     loc.pose.position.x = f32::NAN;
     let raw = Hand {
+        joints: Some([Vec3::NEG_Z; 25]),
         grip: pose(loc),
         aim,
         ..hand(0.7)
@@ -69,6 +70,11 @@ fn grip_and_aim_require_valid_components_and_share_the_world_transform() {
     assert_eq!(valid.grip, Some(world * grip));
     let h = raw.in_world(world);
     assert_eq!(h.grip, None);
+    assert!(h
+        .joints
+        .unwrap()
+        .iter()
+        .all(|p| p.abs_diff_eq(vec3(-1., 1., 0.), 1e-5)));
     assert!(h
         .aim
         .unwrap()
@@ -107,6 +113,7 @@ fn independent_hysteresis_and_reconnect_while_held() {
 fn grid() -> Controllers {
     Controllers {
         actions: None,
+        optical: None,
         state: State {
             focus: Focus::Focused,
             feedback: Some(Feedback::default()),

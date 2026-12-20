@@ -2,9 +2,9 @@
 
 This stage exercises headset discovery, session lifetime and stereo presentation.
 The headset draws the same apartment and companion as the desktop. The
-desktop camera and controls remain independent. This stage supports physical
-head motion and samples controllers. The calibration grid visualizes input.
-Apartment interaction, hand tracking and in-headset menus are out of scope.
+desktop camera and controls remain independent. The headset shows tracked hands in the apartment by default. The optional
+calibration grid visualizes controller input. Object interaction, gesture
+commands and in-headset menus are outside this stage.
 
 ## Build and run
 
@@ -52,6 +52,27 @@ The worker uses compiled room assets even with the room-dev feature.
 Desktop live asset reloads require rebuilding to appear in the headset.
 The PC HUD, desktop player body and hands are excluded. Configured avatar
 masks are rendered as solid bars projected separately for each eye.
+
+## Apartment hands
+
+Leave `OPENANIMATES_XR_GRID` and `OPENANIMATES_XR_COLORS` unset. Start VR
+with F9 or `OPENANIMATES_VR=1`. The headset uses two [WebXR hand meshes](../src/vr/assets/README.md)
+with 25 joints each. Both eyes share a single pose sampled for the predicted
+display time. The hands use the room depth buffer before water and mist.
+
+- With controllers, check that the solid hands follow grip position and aim
+  direction. Trigger curls the index finger, squeeze curls the other three,
+  and a face button or stick click bends the thumb.
+- For free hands, enable hand tracking on the headset and put the controllers
+  down. The PC runtime must expose `XR_EXT_hand_tracking` for the connected
+  headset. Check individual finger movement, thumb position and wrist rotation
+  on the translucent hands. Move a hand out of view, then pick up a controller.
+- With `XR_EXT_hand_tracking_data_source`, a confirmed unobstructed hand takes
+  precedence over a stale controller grip. Without source information a valid
+  grip takes priority. Each side can switch independently. Without valid joints
+  or a grip, the corresponding hand is hidden.
+- Verify that hands stay aligned after recentering and F9 off/on, disappear
+  behind room objects, and leave the desktop camera and desktop hands unchanged.
 
 ## Controller input
 

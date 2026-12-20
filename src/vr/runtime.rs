@@ -2,7 +2,7 @@ use super::{
     camera::{Camera, EyeCamera},
     frame::FrameTarget,
     graphics::Graphics,
-    input::{Controllers, Hand},
+    input::{Controllers, Hand, Optical},
     lifecycle::{Backend, Event},
     scene::Scene,
     swapchain::Stereo,
@@ -31,11 +31,16 @@ pub(super) struct Runtime {
 impl Runtime {
     pub(super) fn new(frames: FrameReader) -> Result<Self> {
         let entry = xr::Entry::linked(&())?;
-        if !entry.enumerate_extensions()?.khr_opengl_enable {
+        let supported = entry.enumerate_extensions()?;
+        if !supported.khr_opengl_enable {
             return Err("Runtime lacks XR_KHR_opengl_enable".into());
         }
         let mut extensions = xr::ExtensionSet::default();
         extensions.khr_opengl_enable = true;
+        let apartment = frames.enabled();
+        if apartment {
+            Optical::enable(&supported, &mut extensions);
+        }
         let instance = entry.create_instance(
             &xr::ApplicationInfo {
                 application_name: "OpenANImates",
@@ -76,7 +81,10 @@ impl Runtime {
         let stereo = Stereo::new(&session, &config)?;
         let tracking = Tracking::new(&session)?;
         let scene = Scene::new(frames, colors)?;
-        let controllers = Controllers::new(&session, scene.is_grid())?;
+        let optical = apartment
+            .then(|| Optical::new(&session, system, &extensions))
+            .transpose()?;
+        let controllers = Controllers::new(&session, scene.is_grid(), optical)?;
         Ok(Self {
             blend,
             submitted_stereo: false,
@@ -186,6 +194,7 @@ impl FrameTarget for Runtime {
             )
         };
         let hands = hands.map(|hand| hand.in_world(world));
+        self.scene.prepare_hands(&hands);
         self.stereo.draw(|eye, texture, extent, srgb| {
             self.scene
                 .draw(eye, texture, extent, srgb, pair[eye], &hands)
