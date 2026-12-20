@@ -433,6 +433,47 @@ mod tests {
     }
 
     #[test]
+    fn thumb_stays_close_to_the_palm_and_clear_of_the_trigger_finger() {
+        for side in 0..2 {
+            let rig = Rig::load(side).unwrap();
+            for surface in 0..4 {
+                let mut h = Hand {
+                    grip: Some(Mat4::IDENTITY),
+                    ..Default::default()
+                };
+                h.touch.rest = Some(surface == 0);
+                h.touch.stick = Some(surface == 1);
+                h.touch.primary = Some(surface == 2);
+                h.touch.secondary = Some(surface == 3);
+                for pressed in [false, true] {
+                    h.stick_click = Some(pressed && surface == 1);
+                    h.primary = Some(pressed && surface == 2);
+                    h.secondary = Some(pressed && surface == 3);
+                    for step in 0..=40 {
+                        h.trigger = Some(step as f32 / 40.);
+                        let bones = rig.pose(&h).unwrap().bones;
+                        let point = |j: usize| bones[j].transform_point3(rig.rest[j]);
+                        // With a neutral grip, world X measures lateral reach.
+                        let tip = point(4);
+                        assert!(
+                            tip.x.abs() < 0.073,
+                            "side {side}, surface {surface}: {tip:?}"
+                        );
+                        for j in 6..9 {
+                            let a = point(j);
+                            let axis = point(j + 1) - a;
+                            let t = (tip - a).dot(axis) / axis.length_squared();
+                            let closest = a + axis * t.clamp(0., 1.);
+                            assert!(tip.distance(closest) > 0.018,
+                                "side {side}, surface {surface}, trigger step {step}, click {pressed}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn touch_eases_without_delaying_trigger_or_carrying_across_tracking_loss() {
         let rig = Rig::load(0).unwrap();
         let mut motion = FingerMotion::default();

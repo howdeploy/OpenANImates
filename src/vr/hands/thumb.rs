@@ -35,12 +35,14 @@ impl Surface {
 
     // Radians: base sweep, base opposition, MCP bend, IP bend. Move the
     // thumb back towards the wrist for the shelf and forward for B/Y.
+    // Keep the base close to the palm and curl the two hinges to reach
+    // the controls. Excess base opposition pushes the whole finger sideways.
     fn angles(self, pressed: bool) -> Vec4 {
         let contact = match self {
-            Self::Rest => vec4(-0.12, 0.73, 0.75, 0.98),
-            Self::Stick => vec4(-0.09, 0.24, 0.34, 0.45),
-            Self::Primary => vec4(0.10, 0.53, 0.58, 0.77),
-            Self::Secondary => vec4(0.13, 0.37, 0.48, 0.64),
+            Self::Rest => vec4(-0.37, 0.32, 0.92, 1.04),
+            Self::Stick => vec4(-0.12, 0.08, 0.36, 0.48),
+            Self::Primary => vec4(-0.20, 0.09, 0.70, 0.80),
+            Self::Secondary => vec4(-0.10, -0.10, 0.55, 0.65),
         };
         if pressed {
             contact + vec4(0.01, 0.05, 0.11, 0.15)
