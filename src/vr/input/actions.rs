@@ -1,5 +1,5 @@
 //! Session-owned actions. The worker syncs once before reading either hand.
-use super::{bindings, pose, xr, Hand, Session};
+use super::{bindings, pose, xr, Hand, Session, Touch};
 use glam::{Mat4, Vec2};
 
 pub(super) struct Actions {
@@ -18,7 +18,20 @@ pub(super) struct Controls {
     pub(super) primary: xr::Action<bool>,
     pub(super) secondary: xr::Action<bool>,
     pub(super) menu: xr::Action<bool>,
+    pub(super) primary_touch: xr::Action<bool>,
+    pub(super) secondary_touch: xr::Action<bool>,
+    pub(super) stick_touch: xr::Action<bool>,
+    pub(super) rest_touch: xr::Action<bool>,
+    pub(super) trigger_touch: xr::Action<bool>,
+    pub(super) plus: Option<Plus>,
+
     pub(super) haptic: [xr::Action<xr::Haptic>; 2],
+}
+
+pub(super) struct Plus {
+    pub(super) thumb_near: xr::Action<bool>,
+    pub(super) index_near: xr::Action<bool>,
+    pub(super) index_curl: xr::Action<f32>,
 }
 
 struct Spaces {
@@ -43,6 +56,24 @@ impl Actions {
             primary: set.create_action("primary", "Primary button", &paths)?,
             secondary: set.create_action("secondary", "Secondary button", &paths)?,
             menu: set.create_action("menu", "Menu", &paths)?,
+            primary_touch: set.create_action("primary_touch", "Primary button touch", &paths)?,
+            secondary_touch: set.create_action(
+                "secondary_touch",
+                "Secondary button touch",
+                &paths,
+            )?,
+            stick_touch: set.create_action("stick_touch", "Thumbstick touch", &paths)?,
+            rest_touch: set.create_action("rest_touch", "Thumb rest touch", &paths)?,
+            trigger_touch: set.create_action("trigger_touch", "Trigger touch", &paths)?,
+            plus: if instance.exts().meta_touch_controller_plus.is_some() {
+                Some(Plus {
+                    thumb_near: set.create_action("thumb_near", "Thumb proximity", &paths)?,
+                    index_near: set.create_action("index_near", "Trigger proximity", &paths)?,
+                    index_curl: set.create_action("index_curl", "Index finger curl", &paths)?,
+                })
+            } else {
+                None
+            },
             // A new event can cancel an unfinished pulse on the same action.
             haptic: [
                 set.create_action("left_haptic", "Left haptic feedback", &paths[..1])?,
@@ -102,7 +133,21 @@ impl Actions {
                         Ok(None)
                     }
                 };
+            let mut touch = Touch {
+                primary: read(&c.primary_touch, session, path)?,
+                secondary: read(&c.secondary_touch, session, path)?,
+                stick: read(&c.stick_touch, session, path)?,
+                rest: read(&c.rest_touch, session, path)?,
+                trigger: read(&c.trigger_touch, session, path)?,
+                ..Default::default()
+            };
+            if let Some(plus) = &c.plus {
+                touch.thumb_near = read(&plus.thumb_near, session, path)?;
+                touch.index_near = read(&plus.index_near, session, path)?;
+                touch.index_curl = read(&plus.index_curl, session, path)?;
+            }
             Ok(Hand {
+                touch,
                 joints: None,
                 grip: locate(&c.grip, &hand.grip)?,
                 aim: locate(&c.aim, &hand.aim)?,

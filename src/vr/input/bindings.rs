@@ -4,7 +4,16 @@ use std::io::Write;
 
 pub(super) const HANDS: [&str; 2] = ["/user/hand/left", "/user/hand/right"];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sensors {
+    None,
+    Touch,
+    Plus,
+}
+
+#[derive(Clone, Copy)]
 struct Profile {
+    sensors: Sensors,
     path: &'static str,
     trigger: &'static str,
     squeeze: Option<&'static str>,
@@ -16,6 +25,7 @@ struct Profile {
 
 const PROFILES: [Profile; 4] = [
     Profile {
+        sensors: Sensors::Touch,
         path: "/interaction_profiles/oculus/touch_controller",
         trigger: "trigger/value",
         squeeze: Some("squeeze/value"),
@@ -24,6 +34,7 @@ const PROFILES: [Profile; 4] = [
         menu: [true, false],
     },
     Profile {
+        sensors: Sensors::None,
         path: "/interaction_profiles/khr/simple_controller",
         trigger: "select/click",
         squeeze: None,
@@ -32,6 +43,7 @@ const PROFILES: [Profile; 4] = [
         menu: [true; 2],
     },
     Profile {
+        sensors: Sensors::None,
         path: "/interaction_profiles/valve/index_controller",
         trigger: "trigger/value",
         squeeze: Some("squeeze/value"),
@@ -40,6 +52,7 @@ const PROFILES: [Profile; 4] = [
         menu: [false; 2],
     },
     Profile {
+        sensors: Sensors::None,
         path: "/interaction_profiles/htc/vive_controller",
         trigger: "trigger/value",
         squeeze: Some("squeeze/click"),
@@ -48,6 +61,13 @@ const PROFILES: [Profile; 4] = [
         menu: [true; 2],
     },
 ];
+
+// XR_META_touch_controller_plus extends the standard Oculus Touch paths.
+const TOUCH_PLUS: Profile = Profile {
+    path: "/interaction_profiles/meta/touch_controller_plus",
+    sensors: Sensors::Plus,
+    ..PROFILES[0]
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Control {
@@ -61,6 +81,14 @@ enum Control {
     Primary,
     Secondary,
     Menu,
+    PrimaryTouch,
+    SecondaryTouch,
+    TriggerTouch,
+    StickTouch,
+    RestTouch,
+    ThumbNear,
+    IndexNear,
+    IndexCurl,
 }
 
 impl Profile {
@@ -85,6 +113,18 @@ impl Profile {
                 let [primary, secondary] = buttons[i];
                 input(Primary, &format!("{primary}/click"))?;
                 input(Secondary, &format!("{secondary}/click"))?;
+                if self.sensors != Sensors::None {
+                    input(PrimaryTouch, &format!("{primary}/touch"))?;
+                    input(SecondaryTouch, &format!("{secondary}/touch"))?;
+                    input(TriggerTouch, "trigger/touch")?;
+                    input(StickTouch, "thumbstick/touch")?;
+                    input(RestTouch, "thumbrest/touch")?;
+                }
+                if self.sensors == Sensors::Plus {
+                    input(ThumbNear, "thumb_meta/proximity_meta")?;
+                    input(IndexNear, "trigger/proximity_meta")?;
+                    input(IndexCurl, "trigger/curl_meta")?;
+                }
             }
             if self.menu[i] {
                 input(Menu, "menu/click")?;
@@ -96,6 +136,11 @@ impl Profile {
     fn suggest(&self, instance: &xr::Instance, c: &Controls) -> xr::Result<()> {
         use Control::*;
         let mut bindings = Vec::new();
+        let plus = || {
+            c.plus
+                .as_ref()
+                .ok_or(xr::sys::Result::ERROR_PATH_UNSUPPORTED)
+        };
         self.paths(|control, path| {
             let path = instance.string_to_path(&path)?;
             bindings.push(match control {
@@ -109,6 +154,14 @@ impl Profile {
                 Primary => xr::Binding::new(&c.primary, path),
                 Secondary => xr::Binding::new(&c.secondary, path),
                 Menu => xr::Binding::new(&c.menu, path),
+                PrimaryTouch => xr::Binding::new(&c.primary_touch, path),
+                SecondaryTouch => xr::Binding::new(&c.secondary_touch, path),
+                TriggerTouch => xr::Binding::new(&c.trigger_touch, path),
+                StickTouch => xr::Binding::new(&c.stick_touch, path),
+                RestTouch => xr::Binding::new(&c.rest_touch, path),
+                ThumbNear => xr::Binding::new(&plus()?.thumb_near, path),
+                IndexNear => xr::Binding::new(&plus()?.index_near, path),
+                IndexCurl => xr::Binding::new(&plus()?.index_curl, path),
             });
             Ok(())
         })?;
@@ -118,13 +171,25 @@ impl Profile {
 }
 
 pub(super) fn suggest(instance: &xr::Instance, controls: &Controls) -> xr::Result<()> {
-    try_profiles(|profile| profile.suggest(instance, controls))
+    try_profiles(controls.plus.is_some(), |profile| {
+        profile.suggest(instance, controls)
+    })
 }
 
-fn try_profiles(mut bind: impl FnMut(&Profile) -> xr::Result<()>) -> xr::Result<()> {
+fn try_profiles(plus: bool, mut bind: impl FnMut(&Profile) -> xr::Result<()>) -> xr::Result<()> {
     let mut accepted = false;
-    for profile in &PROFILES {
-        match bind(profile) {
+    for mut profile in PROFILES.into_iter().chain(plus.then_some(TOUCH_PLUS)) {
+        // Retry only unsupported paths. Some bridges omit capacitive inputs.
+        let mut result = bind(&profile);
+        while result == Err(xr::sys::Result::ERROR_PATH_UNSUPPORTED) {
+            profile.sensors = match profile.sensors {
+                Sensors::Plus => Sensors::Touch,
+                Sensors::Touch => Sensors::None,
+                Sensors::None => break,
+            };
+            result = bind(&profile);
+        }
+        match result {
             Ok(()) => accepted = true,
             Err(xr::sys::Result::ERROR_PATH_UNSUPPORTED) => {
                 let _ = writeln!(
@@ -167,7 +232,7 @@ mod tests {
             .unwrap();
             paths
         });
-        assert_eq!(touch.len(), 19);
+        assert_eq!(touch.len(), 29);
         assert_eq!(simple.len(), 10);
         assert_eq!(index.len(), 18);
         assert_eq!(vive.len(), 16);
@@ -181,6 +246,11 @@ mod tests {
                 assert_eq!(paths[&format!("{hand}/input/aim/pose")], Aim);
             }
             let key = |s: &str| format!("{hand}/input/{s}");
+            assert_eq!(touch[&key(&format!("{a}/touch"))], PrimaryTouch);
+            assert_eq!(touch[&key(&format!("{b}/touch"))], SecondaryTouch);
+            assert_eq!(touch[&key("thumbrest/touch")], RestTouch);
+            assert_eq!(touch[&key("thumbstick/touch")], StickTouch);
+            assert_eq!(touch[&key("trigger/touch")], TriggerTouch);
             assert_eq!(simple[&key("select/click")], Trigger);
             assert_eq!(simple[&key("menu/click")], Menu);
             assert_eq!(touch[&key(&format!("{a}/click"))], Primary);
@@ -203,13 +273,51 @@ mod tests {
     }
 
     #[test]
+    fn plus_is_optional_and_unsupported_sensors_keep_basic_controls() {
+        use Control::*;
+        let mut seen = Vec::new();
+        try_profiles(true, |p| {
+            let mut paths = std::collections::HashMap::new();
+            p.paths(|control, path| {
+                assert!(paths.insert(path, control).is_none());
+                Ok(())
+            })?;
+            if p.path == "/interaction_profiles/meta/touch_controller_plus" {
+                seen.push(p.sensors);
+                for hand in HANDS {
+                    let key = |s: &str| format!("{hand}/input/{s}");
+                    assert_eq!(paths[&key("trigger/value")], Trigger);
+                    assert_eq!(
+                        paths.contains_key(&key("trigger/touch")),
+                        p.sensors != Sensors::None
+                    );
+                    if p.sensors == Sensors::Plus {
+                        assert_eq!(paths[&key("thumb_meta/proximity_meta")], ThumbNear);
+                        assert_eq!(paths[&key("trigger/proximity_meta")], IndexNear);
+                        assert_eq!(paths[&key("trigger/curl_meta")], IndexCurl);
+                    } else {
+                        assert!(!paths.contains_key(&key("trigger/curl_meta")));
+                    }
+                }
+            }
+            if p.sensors == Sensors::None {
+                Ok(())
+            } else {
+                Err(Error::ERROR_PATH_UNSUPPORTED)
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, [Sensors::Plus, Sensors::Touch, Sensors::None]);
+    }
+
+    #[test]
     fn unsupported_profiles_do_not_mask_other_errors() {
         assert_eq!(
-            try_profiles(|_| Err(Error::ERROR_PATH_UNSUPPORTED)),
+            try_profiles(false, |_| Err(Error::ERROR_PATH_UNSUPPORTED)),
             Err(Error::ERROR_PATH_UNSUPPORTED)
         );
         let mut seen = Vec::new();
-        try_profiles(|p| {
+        try_profiles(false, |p| {
             seen.push(p.path);
             if p.path == "/interaction_profiles/khr/simple_controller" {
                 Ok(())
@@ -218,9 +326,18 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(seen.len(), 4);
+        assert_eq!(
+            seen,
+            [
+                PROFILES[0].path,
+                PROFILES[0].path,
+                PROFILES[1].path,
+                PROFILES[2].path,
+                PROFILES[3].path
+            ]
+        );
         let mut calls = 0;
-        let result = try_profiles(|_| {
+        let result = try_profiles(false, |_| {
             calls += 1;
             if calls == 2 {
                 Err(Error::ERROR_RUNTIME_FAILURE)

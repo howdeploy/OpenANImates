@@ -13,10 +13,24 @@ use std::io::Write;
 
 type Session = xr::Session<xr::OpenGL>;
 
+// Contact and proximity describe finger posture only. Never synthesize clicks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Touch {
+    pub(super) primary: Option<bool>,
+    pub(super) secondary: Option<bool>,
+    pub(super) stick: Option<bool>,
+    pub(super) rest: Option<bool>,
+    pub(super) trigger: Option<bool>,
+    pub(super) thumb_near: Option<bool>,
+    pub(super) index_near: Option<bool>,
+    pub(super) index_curl: Option<f32>,
+}
+
 // Local to the tracking base until transformed once for the stereo pair.
 // Inactive actions must be distinguishable from active buttons at rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Hand {
+    pub(super) touch: Touch,
     pub(super) joints: Option<[glam::Vec3; 25]>,
     pub(super) grip: Option<Mat4>,
     pub(super) aim: Option<Mat4>,
@@ -43,6 +57,7 @@ impl Hand {
     fn validated(mut self) -> Self {
         let axis = |value: f32| value.is_finite().then(|| value.clamp(0., 1.));
         self.trigger = self.trigger.and_then(axis);
+        self.touch.index_curl = self.touch.index_curl.and_then(axis);
         self.squeeze = self.squeeze.and_then(axis);
         self.stick = self
             .stick

@@ -20,6 +20,10 @@ fn hand(trigger: f32) -> Hand {
 #[test]
 fn active_zero_is_distinct_from_inactive_or_invalid() {
     let bad = Hand {
+        touch: Touch {
+            index_curl: Some(f32::INFINITY),
+            ..Default::default()
+        },
         trigger: Some(f32::NAN),
         squeeze: Some(-1.),
         stick: Some(Vec2::new(0., f32::INFINITY)),
@@ -27,16 +31,22 @@ fn active_zero_is_distinct_from_inactive_or_invalid() {
         ..Default::default()
     }
     .validated();
+    assert_eq!(bad.touch.index_curl, None);
     assert_eq!(bad.trigger, None);
     assert_eq!(bad.squeeze, Some(0.));
     assert_eq!(bad.stick, None);
     assert_eq!(bad.primary, Some(false));
     assert_eq!(bad.secondary, None);
     let clamped = Hand {
+        touch: Touch {
+            index_curl: Some(1.2),
+            ..Default::default()
+        },
         stick: Some(Vec2::new(-2., 0.6)),
         ..hand(2.)
     }
     .validated();
+    assert_eq!(clamped.touch.index_curl, Some(1.));
     assert_eq!(clamped.trigger, Some(1.));
     assert_eq!(clamped.stick, Some(Vec2::new(-1., 0.6)));
 }
@@ -81,6 +91,26 @@ fn grip_and_aim_require_valid_components_and_share_the_world_transform() {
         .transform_point3(Vec3::ZERO)
         .abs_diff_eq(vec3(-1., 1., 0.), 1e-5));
     assert_eq!(h.trigger, raw.trigger);
+}
+
+#[test]
+fn finger_contact_neither_clicks_nor_consumes_the_next_pulse() {
+    let mut c = grid();
+    let mut h = hand(0.);
+    assert!(grid_frame(&mut c, [h; 2], [profile_a(); 2]).is_empty());
+    h.touch = Touch {
+        primary: Some(true),
+        secondary: Some(true),
+        stick: Some(true),
+        rest: Some(true),
+        trigger: Some(true),
+        thumb_near: Some(true),
+        index_near: Some(true),
+        index_curl: Some(1.),
+    };
+    assert!(grid_frame(&mut c, [h; 2], [profile_a(); 2]).is_empty());
+    h.trigger = Some(1.);
+    assert_eq!(grid_frame(&mut c, [h; 2], [profile_a(); 2]), [0, 1]);
 }
 
 #[test]

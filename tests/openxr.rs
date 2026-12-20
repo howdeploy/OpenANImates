@@ -526,7 +526,7 @@ fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
         joints: Some(points),
         ..Default::default()
     };
-    models.prepare(&[left, right]);
+    models.prepare(&[left, right], xr::Time::from_nanos(1));
     unsafe {
         let mut texture = 0;
         glGenTextures(1, &mut texture);
@@ -603,7 +603,7 @@ fn mixed_hands_respect_depth_and_disappear_on_tracking_loss() {
             assert!(counts.iter().all(|n| *n > 50), "eye {eye}: {counts:?}");
             assert_eq!(render(&models, eye, 0.), [0, 0]);
         }
-        models.prepare(&Default::default());
+        models.prepare(&Default::default(), xr::Time::from_nanos(2));
         assert_eq!(render(&models, 0, 1.), [0, 0]);
         glDeleteTextures(1, &texture);
         models.destroy(target.gl());

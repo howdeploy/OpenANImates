@@ -37,6 +37,7 @@ impl Runtime {
         }
         let mut extensions = xr::ExtensionSet::default();
         extensions.khr_opengl_enable = true;
+        extensions.meta_touch_controller_plus = supported.meta_touch_controller_plus;
         let apartment = frames.enabled();
         if apartment {
             Optical::enable(&supported, &mut extensions);
@@ -194,7 +195,7 @@ impl FrameTarget for Runtime {
             )
         };
         let hands = hands.map(|hand| hand.in_world(world));
-        self.scene.prepare_hands(&hands);
+        self.scene.prepare_hands(&hands, time);
         self.stereo.draw(|eye, texture, extent, srgb| {
             self.scene
                 .draw(eye, texture, extent, srgb, pair[eye], &hands)

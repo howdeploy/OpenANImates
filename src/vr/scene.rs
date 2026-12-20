@@ -85,9 +85,9 @@ impl Scene {
         }
     }
 
-    pub(super) fn prepare_hands(&mut self, hands: &[Hand; 2]) {
+    pub(super) fn prepare_hands(&mut self, hands: &[Hand; 2], time: xr::Time) {
         if let Some(Content::Apartment { models, .. }) = &mut self.content {
-            models.prepare(hands);
+            models.prepare(hands, time);
         }
     }
 

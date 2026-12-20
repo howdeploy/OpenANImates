@@ -78,6 +78,7 @@ pub(super) struct Hands {
     solid: glow::UniformLocation,
     meshes: [Mesh; 2],
     rigs: [Rig; 2],
+    motion: [rig::FingerMotion; 2],
     poses: [Option<Pose>; 2],
 }
 
@@ -135,19 +136,22 @@ impl Hands {
                 solid,
                 meshes: [left, right],
                 rigs,
+                motion: Default::default(),
                 poses: [None, None],
             })
         };
         build().inspect_err(|_| gl.delete_program(program))
     }
 
-    pub(super) fn prepare(&mut self, hands: &[Hand; 2]) {
+    pub(super) fn prepare(&mut self, hands: &[Hand; 2], time: super::xr::Time) {
         self.poses = std::array::from_fn(|i| {
             let hand = &hands[i];
-            self.rigs[i].pose(hand).map(|skin| Pose {
-                bones: skin.bones.map(|matrix| matrix.to_cols_array()),
-                solid: skin.solid,
-            })
+            self.rigs[i]
+                .pose_at(hand, &mut self.motion[i], time.as_nanos())
+                .map(|skin| Pose {
+                    bones: skin.bones.map(|matrix| matrix.to_cols_array()),
+                    solid: skin.solid,
+                })
         });
     }
 

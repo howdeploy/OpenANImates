@@ -63,6 +63,11 @@ display time. The hands use the room depth buffer before water and mist.
 - With controllers, check that the solid hands follow grip position and aim
   direction. Trigger curls the index finger, squeeze curls the other three,
   and a face button or stick click bends the thumb.
+- On Touch controllers, rest the thumb on the thumb rest, stick, X/Y or A/B
+  without pressing. Verify that the thumb changes pose. Rest the index on
+  the trigger, then pull it. Contact alone must never click or vibrate.
+  With `XR_META_touch_controller_plus`, check thumb and index proximity
+  and index curl if supplied by the PC runtime. Optical poses take priority.
 - For free hands, enable hand tracking on the headset and put the controllers
   down. The PC runtime must expose `XR_EXT_hand_tracking` for the connected
   headset. Check individual finger movement, thumb position and wrist rotation
@@ -83,10 +88,15 @@ unsupported, head tracking and stereo rendering remain available.
 
 | Profile | Primary / secondary | Trigger / squeeze | Directional input | Menu |
 | --- | --- | --- | --- | --- |
-| Touch | X/Y left, A/B right | analog / analog | thumbstick and click | left |
+| Touch / Touch Plus | X/Y left, A/B right | analog / analog | thumbstick and click | left |
 | Simple | unavailable | select / unavailable | unavailable | both |
 | Index | A/B per hand | analog / analog | thumbstick and click | unavailable |
 | Vive | unavailable | analog / grip click | trackpad and click | both |
+
+The [Oculus Touch profile](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/semantic_paths.adoc#semantic-paths-oculus-touch-controller-profile)
+provides contact independently of click. The optional [Touch Plus extension](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/meta/meta_touch_controller_plus.adoc)
+adds proximity and curl. Unsupported sensor paths fall back to simpler
+bindings before the action set is attached.
 
 Each focused frame syncs both hands together. Grip and aim use the same
 base space and predicted display time as the eyes. Valid inferred poses
