@@ -259,7 +259,11 @@ impl Catalog {
             }
             if self.rows.is_empty() && self.pending.is_none() && self.status.is_empty() { self.refresh(key); }
             let mut chosen = None;
-            egui::ScrollArea::vertical().id_salt("catalog entries").max_height(235.).show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("catalog entries")
+                .max_height(380.)
+                .min_scrolled_height(if self.rows.len() > 4 { 260. } else { 120. })
+                .show(ui, |ui| {
                 for model in &self.rows {
                     let text = if model.name.is_empty() { &model.id } else { &model.name };
                     if theme::choice(ui, text, model.id == *current).on_hover_text(&model.id).clicked() {

@@ -567,6 +567,18 @@ fn lookup_exact(ru: &str) -> Option<&'static str> {
         "Выберите папку Markdown-вики агента." => "Choose a folder for the agent Markdown wiki.",
         "Каталог runtime DSH" => "DSH runtime directory",
         "Комплект рядом с приложением" => "Bundled alongside the app",
+        "Подключить GHOSTMETAL" => "Connect GHOSTMETAL",
+        "Использовать GHOSTMETAL" => "Use GHOSTMETAL",
+        "GHOSTMETAL подключён" => "GHOSTMETAL connected",
+        "Пополнить" => "Top up",
+        "Открыть браузер" => "Open browser",
+        "Отмена" => "Cancel",
+        "Запрашиваем код подключения GHOSTMETAL…" => "Requesting GHOSTMETAL sign-in code…",
+        "Добро пожаловать в OpenANImates" => "Welcome to OpenANImates",
+        "Сначала подключите языковую модель, чтобы общаться с компаньоном. Быстрый старт через GHOSTMETAL (DeepSeek) или свой API / локальная модель." => "Connect an LLM first to chat with your companion. Quick start with GHOSTMETAL (DeepSeek), or configure your own API / local model.",
+        "Свой API / локальная модель" => "Own API / local model",
+        "Позже" => "Skip for now",
+        "Подключение GHOSTMETAL запущено ниже — завершите вход в браузере." => "GHOSTMETAL sign-in started below - finish in your browser.",
         _ => return None,
     })
 }

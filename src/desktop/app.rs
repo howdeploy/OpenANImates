@@ -901,6 +901,9 @@ struct App {
     dsh_probe: Option<(String, std::sync::mpsc::Receiver<Result<String, String>>)>,
     #[cfg(not(target_os = "android"))]
     dsh_probe_result: Option<(String, Result<String, String>)>,
+    ghostmetal_flow: Option<crate::ghostmetal::DeviceFlow>,
+    ghostmetal_email: String,
+    welcome_llm_dismissed: bool,
     #[cfg(feature = "desktop")]
     live_error: Option<String>,
     #[cfg(feature = "desktop")]
@@ -1039,6 +1042,9 @@ impl Default for App {
             dsh_probe: None,
             #[cfg(not(target_os = "android"))]
             dsh_probe_result: None,
+            ghostmetal_flow: None,
+            ghostmetal_email: String::new(),
+            welcome_llm_dismissed: false,
             #[cfg(feature = "desktop")]
             live_error: None,
             #[cfg(feature = "desktop")]
@@ -2282,6 +2288,22 @@ impl App {
         }
     }
 
+    fn needs_llm_setup(&self) -> bool {
+        if self.welcome_llm_dismissed {
+            return false;
+        }
+        let dsh_ready = !cfg!(target_os = "android") && self.chat.dsh.selection().is_ok();
+        if self.state.harness == "dsh" && dsh_ready {
+            crate::ghostmetal::is_ghostmetal_url(&self.chat.dsh.base_url)
+                && self.chat.dsh.api_key.trim().is_empty()
+        } else if self.state.harness == "http" {
+            crate::ghostmetal::is_ghostmetal_url(&self.chat.endpoint)
+                && self.chat.api_key.trim().is_empty()
+        } else {
+            false
+        }
+    }
+
     fn harness_fingerprint(&self) -> String {
         format!(
             "{}|{:?}|{}|{}|{}|{}|{}",
@@ -3430,7 +3452,7 @@ impl App {
                                     }
                                     if !this.notice.is_empty() {
                                         ui.add_space(6.);
-                                        theme::alert(ui, &this.notice);
+                                        theme::notice(ui, &this.notice);
                                     }
                                 }
                                 Engine => {
@@ -4056,7 +4078,7 @@ impl App {
 
                                     if !this.notice.is_empty() {
                                         ui.add_space(6.);
-                                        theme::alert(ui, &this.notice);
+                                        theme::notice(ui, &this.notice);
                                     }
                                 }
                                 ModelFiles | PackageFiles => {
@@ -4068,7 +4090,7 @@ impl App {
                                     });
                                     if !this.notice.is_empty() {
                                         ui.add_space(6.);
-                                        theme::alert(ui, &this.notice);
+                                        theme::notice(ui, &this.notice);
                                     }
                                 }
                                 Dances => {
@@ -4136,7 +4158,7 @@ impl App {
                                     });
                                     if !this.notice.is_empty() {
                                         ui.add_space(6.);
-                                        theme::alert(ui, &this.notice);
+                                        theme::notice(ui, &this.notice);
                                     }
                                 }
                                 Dialog => {
@@ -4169,6 +4191,38 @@ impl App {
                                     match this.harness_tab {
                                         HarnessSubtab::Providers => {
                                             use crate::dsh::Route;
+                                            if this.needs_llm_setup() {
+                                                theme::card_title(ui, "Добро пожаловать в OpenANImates");
+                                                theme::card(ui, |ui| {
+                                                    theme::note(
+                                                        ui,
+                                                        "Сначала подключите языковую модель, чтобы общаться с компаньоном. Быстрый старт через GHOSTMETAL (DeepSeek) или свой API / локальная модель.",
+                                                    );
+                                                    ui.add_space(6.);
+                                                    if this.ghostmetal_flow.is_none() {
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            if theme::button(ui, "Подключить GHOSTMETAL").clicked() {
+                                                                match crate::ghostmetal::DeviceFlow::start() {
+                                                                    Ok(flow) => this.ghostmetal_flow = Some(flow),
+                                                                    Err(e) => this.notice = e,
+                                                                }
+                                                            }
+                                                            if theme::button(ui, "Свой API / локальная модель").clicked() {
+                                                                this.welcome_llm_dismissed = true;
+                                                            }
+                                                            if theme::button(ui, "Позже").clicked() {
+                                                                this.welcome_llm_dismissed = true;
+                                                                if this.mesh.is_none() {
+                                                                    this.settings_page = SettingsPage::Avatar;
+                                                                }
+                                                            }
+                                                        });
+                                                    } else {
+                                                        theme::note(ui, "Подключение GHOSTMETAL запущено ниже — завершите вход в браузере.");
+                                                    }
+                                                });
+                                                ui.add_space(6.);
+                                            }
                                             theme::card_title(ui, "Подключение и провайдер");
                                             theme::card(ui, |ui| {
                                                 let dsh_ready = !cfg!(target_os = "android") && this.chat.dsh.selection().is_ok();
@@ -4224,14 +4278,14 @@ impl App {
                                                             if dsh_ready && this.state.harness == "dsh" {
                                                                 this.chat.dsh.route = Route::Compatible;
                                                                 if !local_services::is_cloud_url(&this.chat.dsh.base_url) {
-                                                                    this.chat.dsh.base_url.clear();
-                                                                    this.chat.dsh.api_key.clear();
+                                                                    this.chat.dsh.base_url = crate::ghostmetal::API_BASE.into();
+                                                                    this.chat.dsh.api_key = crate::ghostmetal::load_saved_key().unwrap_or_default();
                                                                 }
                                                             } else {
                                                                 this.state.harness = "http".into();
                                                                 if !local_services::is_cloud_url(&this.chat.endpoint) {
-                                                                    this.chat.endpoint.clear();
-                                                                    this.chat.api_key.clear();
+                                                                    this.chat.endpoint = crate::ghostmetal::CHAT_ENDPOINT.into();
+                                                                    this.chat.api_key = crate::ghostmetal::load_saved_key().unwrap_or_default();
                                                                 }
                                                             }
                                                         }
@@ -4315,6 +4369,111 @@ impl App {
                                                         }
                                                     }
                                                     ProviderMode::Cloud => {
+                                                        // Poll active GHOSTMETAL device-link flow if running.
+                                                        let gm_status = this.ghostmetal_flow.as_ref().map(|f| f.status());
+                                                        if let Some(st) = gm_status {
+                                                            match st {
+                                                                crate::ghostmetal::DeviceStatus::Starting
+                                                                | crate::ghostmetal::DeviceStatus::Waiting { .. } => {
+                                                                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                                                                }
+                                                                crate::ghostmetal::DeviceStatus::Connected { api_key, email } => {
+                                                                    this.chat.endpoint = crate::ghostmetal::CHAT_ENDPOINT.into();
+                                                                    this.chat.dsh.base_url = crate::ghostmetal::API_BASE.into();
+                                                                    this.chat.api_key = api_key.clone();
+                                                                    this.chat.dsh.api_key = api_key;
+                                                                    if this.state.model.trim().is_empty() {
+                                                                        this.state.model = crate::ghostmetal::DEFAULT_MODEL.into();
+                                                                    }
+                                                                    this.ghostmetal_email = email;
+                                                                    this.ghostmetal_flow = None;
+                                                                    let was_welcome = !this.welcome_llm_dismissed;
+                                                                    this.welcome_llm_dismissed = true;
+                                                                    this.notice = "GHOSTMETAL подключён".into();
+                                                                    if was_welcome && this.mesh.is_none() {
+                                                                        this.settings_page = SettingsPage::Avatar;
+                                                                    }
+                                                                }
+                                                                crate::ghostmetal::DeviceStatus::Error(err) => {
+                                                                    this.notice = err;
+                                                                    this.ghostmetal_flow = None;
+                                                                }
+                                                            }
+                                                        }
+
+                                                        let is_gm = if this.state.harness == "dsh" && dsh_ready {
+                                                            crate::ghostmetal::is_ghostmetal_url(&this.chat.dsh.base_url)
+                                                        } else {
+                                                            crate::ghostmetal::is_ghostmetal_url(&this.chat.endpoint)
+                                                        };
+                                                        let active_key_empty = if this.state.harness == "dsh" && dsh_ready {
+                                                            this.chat.dsh.api_key.trim().is_empty()
+                                                        } else {
+                                                            this.chat.api_key.trim().is_empty()
+                                                        };
+
+                                                        if let Some(flow) = &this.ghostmetal_flow {
+                                                            match flow.status() {
+                                                                crate::ghostmetal::DeviceStatus::Starting => {
+                                                                    theme::note(ui, "Запрашиваем код подключения GHOSTMETAL…");
+                                                                }
+                                                                crate::ghostmetal::DeviceStatus::Waiting { user_code, url } => {
+                                                                    theme::note(ui, &format!("Код подтверждения: {user_code}. Завершите вход в браузере."));
+                                                                    ui.add_space(4.);
+                                                                    ui.horizontal_wrapped(|ui| {
+                                                                        if theme::button(ui, "Открыть браузер").clicked() {
+                                                                            crate::ghostmetal::open_browser(&url);
+                                                                        }
+                                                                        if theme::button(ui, "Отмена").clicked() {
+                                                                            this.ghostmetal_flow = None;
+                                                                        }
+                                                                    });
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                            theme::rule(ui);
+                                                        } else if is_gm && active_key_empty {
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                if theme::button(ui, "Подключить GHOSTMETAL").clicked() {
+                                                                    match crate::ghostmetal::DeviceFlow::start() {
+                                                                        Ok(flow) => this.ghostmetal_flow = Some(flow),
+                                                                        Err(e) => this.notice = e,
+                                                                    }
+                                                                }
+                                                            });
+                                                            theme::rule(ui);
+                                                        } else if is_gm {
+                                                            let label = if this.ghostmetal_email.is_empty() {
+                                                                "GHOSTMETAL подключён".to_owned()
+                                                            } else {
+                                                                format!("GHOSTMETAL · {}", this.ghostmetal_email)
+                                                            };
+                                                            theme::note(ui, &label);
+                                                            ui.add_space(4.);
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                if theme::button(ui, "Пополнить").clicked() {
+                                                                    crate::ghostmetal::open_browser(crate::ghostmetal::CREDITS_URL);
+                                                                }
+                                                                if theme::button(ui, "Отключить").clicked() {
+                                                                    this.chat.api_key.clear();
+                                                                    this.chat.dsh.api_key.clear();
+                                                                    this.ghostmetal_email.clear();
+                                                                    let _ = crate::ghostmetal::clear_saved_key();
+                                                                }
+                                                            });
+                                                            theme::rule(ui);
+                                                        } else {
+                                                            if theme::button(ui, "Использовать GHOSTMETAL").clicked() {
+                                                                this.chat.endpoint = crate::ghostmetal::CHAT_ENDPOINT.into();
+                                                                this.chat.dsh.base_url = crate::ghostmetal::API_BASE.into();
+                                                                let saved = crate::ghostmetal::load_saved_key().unwrap_or_default();
+                                                                this.chat.api_key = saved.clone();
+                                                                this.chat.dsh.api_key = saved;
+                                                                this.state.model = crate::ghostmetal::DEFAULT_MODEL.into();
+                                                            }
+                                                            theme::rule(ui);
+                                                        }
+
                                                         if this.state.harness == "dsh" && dsh_ready {
                                                             this.chat.dsh.route = Route::Compatible;
                                                             theme::caption(ui, "URL");
@@ -4322,7 +4481,11 @@ impl App {
                                                                 this.chat.dsh.api_key.clear();
                                                             }
                                                             theme::caption(ui, "API-ключ");
-                                                            theme::secret(ui, &mut this.chat.dsh.api_key);
+                                                            if theme::secret(ui, &mut this.chat.dsh.api_key).changed()
+                                                                && crate::ghostmetal::is_ghostmetal_url(&this.chat.dsh.base_url)
+                                                            {
+                                                                let _ = crate::ghostmetal::save_key(&this.chat.dsh.api_key);
+                                                            }
                                                             theme::value_row(ui, "Окно контекста, токены", |ui| {
                                                                 ui.add(egui::DragValue::new(&mut this.chat.dsh.context_window).range(1..=u32::MAX));
                                                             });
@@ -4333,7 +4496,11 @@ impl App {
                                                                 this.chat.api_key.clear();
                                                             }
                                                             theme::caption(ui, "API-ключ");
-                                                            theme::secret(ui, &mut this.chat.api_key);
+                                                            if theme::secret(ui, &mut this.chat.api_key).changed()
+                                                                && crate::ghostmetal::is_ghostmetal_url(&this.chat.endpoint)
+                                                            {
+                                                                let _ = crate::ghostmetal::save_key(&this.chat.api_key);
+                                                            }
                                                             theme::toggle(ui, &mut this.chat.streaming, "Потоковый ответ");
                                                         }
                                                         this.models.dialog(ui, &this.chat, &mut this.state);
@@ -4360,6 +4527,10 @@ impl App {
                                                                 }
                                                             }
                                                         }
+                                                        theme::rule(ui);
+                                                        ui.horizontal(|ui| {
+                                                            ui.hyperlink_to("Powered by GHOSTMETAL", crate::ghostmetal::REF_URL);
+                                                        });
                                                     }
                                                     ProviderMode::Dsh => {
                                                         this.state.harness = "dsh".into();
@@ -4853,7 +5024,7 @@ impl App {
                                     }
                                     if !this.notice.is_empty() {
                                         ui.add_space(6.);
-                                        theme::alert(ui, &this.notice);
+                                        theme::notice(ui, &this.notice);
                                     }
                                 }
                                 Voice => {
@@ -6660,7 +6831,11 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
             if let Err(e) = app.restore(&cc.egui_ctx, path) {
                 app.notice = e;
             }
-            if app.mesh.is_none() {
+            if app.needs_llm_setup() {
+                app.settings = true;
+                app.settings_page = SettingsPage::Harness;
+                app.harness_tab = HarnessSubtab::Providers;
+            } else if app.mesh.is_none() {
                 app.settings = true;
                 app.settings_page = SettingsPage::Avatar;
             }

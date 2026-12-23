@@ -489,11 +489,7 @@ impl Default for Profile {
             color: c.color,
             pose: c.pose,
             stepped_back: false,
-            model: if dsh_available {
-                String::new()
-            } else {
-                c.model
-            },
+            model: crate::ghostmetal::DEFAULT_MODEL.into(),
             harness: if dsh_available { "dsh" } else { "http" }.into(),
             endpoint: chat.endpoint.clone(),
             executable: chat.executable.clone(),
@@ -701,6 +697,14 @@ impl Profile {
         c.endpoint.clone_from(&self.endpoint);
         c.executable.clone_from(&self.executable);
         c.dsh.clone_from(&self.dsh);
+        if let Some(saved) = crate::ghostmetal::load_saved_key() {
+            if c.api_key.trim().is_empty() && crate::ghostmetal::is_ghostmetal_url(&c.endpoint) {
+                c.api_key = saved.clone();
+            }
+            if c.dsh.api_key.trim().is_empty() && crate::ghostmetal::is_ghostmetal_url(&c.dsh.base_url) {
+                c.dsh.api_key = saved;
+            }
+        }
         c.memory.clone_from(&self.memory);
         c.streaming = self.streaming;
     }
