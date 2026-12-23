@@ -114,8 +114,41 @@ fn chat_command(
         .map_or((line, ""), |(v, r)| (v, r.trim()));
     Some(match verb {
         "help" => Ok(format!(
-            "{HELP}\navatar load PATH | avatar reset | avatar status\nprovider ID | dsh-route registered|gpt | dsh-route compatible BASE_URL | endpoint URL | executable PATH | ask TEXT | wait | poll | cancel"
+            "{HELP}\navatar load PATH | avatar reset | avatar status\nlogin | provider ID | dsh-route registered|gpt | dsh-route compatible BASE_URL | endpoint URL | executable PATH | ask TEXT | wait | poll | cancel"
         )),
+        "login" if rest.is_empty() => match openanimates::ghostmetal::DeviceFlow::start() {
+            Err(e) => Err(e),
+            Ok(flow) => {
+                let mut printed = false;
+                loop {
+                    match flow.status() {
+                        openanimates::ghostmetal::DeviceStatus::Starting => {}
+                        openanimates::ghostmetal::DeviceStatus::Waiting { user_code, url } => {
+                            if !printed {
+                                eprintln!("Open in browser: {url}\nCode: {user_code}\nWaiting for approval...");
+                                printed = true;
+                            }
+                        }
+                        openanimates::ghostmetal::DeviceStatus::Connected { api_key, email } => {
+                            chat.endpoint = openanimates::ghostmetal::CHAT_ENDPOINT.into();
+                            chat.dsh.base_url = openanimates::ghostmetal::API_BASE.into();
+                            chat.api_key = api_key.clone();
+                            chat.dsh.api_key = api_key;
+                            if state.model.trim().is_empty() {
+                                state.model = openanimates::ghostmetal::DEFAULT_MODEL.into();
+                            }
+                            break Ok(if email.is_empty() {
+                                format!("Connected to GHOSTMETAL (model: {}).", state.model)
+                            } else {
+                                format!("Connected to GHOSTMETAL ({email}, model: {}).", state.model)
+                            });
+                        }
+                        openanimates::ghostmetal::DeviceStatus::Error(err) => break Err(err),
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
+        },
         "endpoint" if !rest.is_empty() => {
             chat.endpoint = rest.into();
             Ok("ok".into())
@@ -146,9 +179,23 @@ fn chat_command(
                 format!("DSH: {}",chat.dsh.provider_id())
             })
         }
-        "ask" => chat
-            .handle_phrase(state, rest)
-            .map(|pending| if pending { "pending" } else { "ok" }.into()),
+        "ask" => {
+            let needs_gm_key = if state.harness == "dsh" {
+                openanimates::ghostmetal::is_ghostmetal_url(&chat.dsh.base_url)
+                    && chat.dsh.api_key.trim().is_empty()
+            } else if state.harness == "http" {
+                openanimates::ghostmetal::is_ghostmetal_url(&chat.endpoint)
+                    && chat.api_key.trim().is_empty()
+            } else {
+                false
+            };
+            if needs_gm_key {
+                Err("GHOSTMETAL is not connected. Type 'login' for quick setup, or set your own API via 'endpoint URL' and OPENANIMATES_API_KEY.".into())
+            } else {
+                chat.handle_phrase(state, rest)
+                    .map(|pending| if pending { "pending" } else { "ok" }.into())
+            }
+        }
         "wait" | "poll" if rest.is_empty() => loop {
             chat.pump_profile_avatar(state,profile);
             if let Some(result)=chat.poll(){break result;}
@@ -497,8 +544,54 @@ fn run() -> io::Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
     }
+    #[cfg(feature = "chat")]
+    if args.as_slice() == ["ghostmetal-status"] {
+        let key = openanimates::ghostmetal::load_saved_key();
+        let masked = key
+            .as_deref()
+            .map(|k| format!("{}…", &k[..k.len().min(10)]))
+            .unwrap_or_else(|| "not connected".into());
+        writeln!(
+            out,
+            "api={} model={} key={}",
+            openanimates::ghostmetal::api_base(),
+            openanimates::ghostmetal::DEFAULT_MODEL,
+            masked
+        )?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    #[cfg(feature = "chat")]
+    if args.as_slice() == ["ghostmetal-login"] {
+        let flow = openanimates::ghostmetal::DeviceFlow::start().map_err(io::Error::other)?;
+        let mut printed = false;
+        loop {
+            match flow.status() {
+                openanimates::ghostmetal::DeviceStatus::Starting => {}
+                openanimates::ghostmetal::DeviceStatus::Waiting { user_code, url } => {
+                    if !printed {
+                        writeln!(out, "Open in browser: {url}\nCode: {user_code}\nWaiting for approval...")?;
+                        out.flush()?;
+                        printed = true;
+                    }
+                }
+                openanimates::ghostmetal::DeviceStatus::Connected { email, .. } => {
+                    if email.is_empty() {
+                        writeln!(out, "Connected to GHOSTMETAL. API key saved.")?;
+                    } else {
+                        writeln!(out, "Connected to GHOSTMETAL ({email}). API key saved.")?;
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
+                openanimates::ghostmetal::DeviceStatus::Error(err) => {
+                    eprintln!("{err}");
+                    return Ok(ExitCode::FAILURE);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    }
     if args == ["--help"] || args == ["-h"] {
-        writeln!(out, "openanimates [--preset ani]\nresolve-outfit [--profile FILE] PHRASE\noutfits --profile FILE\n\n{}", HELP)?;
+        writeln!(out, "openanimates [--preset ani]\nresolve-outfit [--profile FILE] PHRASE\noutfits --profile FILE\nghostmetal-login | ghostmetal-status\n\n{}", HELP)?;
         #[cfg(feature = "duplex")]
         writeln!(
             out,
@@ -576,6 +669,29 @@ fn run() -> io::Result<ExitCode> {
         p
     };
     let mut failed = false;
+    #[cfg(feature = "chat")]
+    {
+        let using_gm = openanimates::ghostmetal::is_ghostmetal_url(&chat.endpoint)
+            || openanimates::ghostmetal::is_ghostmetal_url(&chat.dsh.base_url);
+        let has_key = !chat.api_key.trim().is_empty() || !chat.dsh.api_key.trim().is_empty();
+        if using_gm && !has_key {
+            eprintln!(
+                "OpenANImates CLI (default model: {})\n\
+                 No LLM connected yet. Choose how to start:\n\
+                 - Quick start with GHOSTMETAL (DeepSeek): type 'login'\n\
+                 - Own OpenAI-compatible API / local model: use 'endpoint URL' + OPENANIMATES_API_KEY, or --profile FILE\n\
+                 Commands: ask <text> | wait | status | help | quit",
+                state.model
+            );
+        } else {
+            let provider = if using_gm { "GHOSTMETAL" } else { &state.harness };
+            eprintln!(
+                "OpenANImates CLI ready (provider: {provider}, model: {}).\n\
+                 Commands: ask <text> | wait | status | help | quit",
+                state.model
+            );
+        }
+    }
     #[cfg(feature="chat")]
     let input = {
         let (tx,rx)=std::sync::mpsc::sync_channel(1);

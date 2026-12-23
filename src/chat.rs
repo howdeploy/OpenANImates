@@ -85,8 +85,12 @@ impl Default for Chat {
             partial: String::new(),
             dance_names: vec![],
             requested_dance: None,
-            endpoint: "http://127.0.0.1:8080/v1/chat/completions".into(),
-            api_key: String::new(),
+            endpoint: crate::ghostmetal::CHAT_ENDPOINT.into(),
+            api_key: std::env::var("OPENANIMATES_API_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty())
+                .or_else(crate::ghostmetal::load_saved_key)
+                .unwrap_or_default(),
             executable: String::new(),
             dsh: Default::default(),
             memory: Default::default(),
