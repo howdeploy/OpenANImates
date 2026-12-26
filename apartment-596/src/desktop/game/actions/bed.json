@@ -1,0 +1,9 @@
+{
+  "target": "bed",
+  "actions": [
+    {"ru": "Присесть", "en": "Sit down", "steps": [{"motion": "rest", "seconds": 1.15}]},
+    {"ru": "Лечь вдвоём", "en": "Lie down together", "steps": [{"motion": "lie", "seconds": 1.72}]},
+    {"ru": "Лечь одному", "en": "Lie down alone", "steps": [{"motion": "lie_alone", "seconds": 1.72}]},
+    {"ru": "Встать", "en": "Stand", "steps": [{"motion": "stand", "seconds": 0.96}]}
+  ]
+}

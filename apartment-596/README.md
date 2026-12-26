@@ -1,0 +1,62 @@
+# Apartment 596 · Windows game-room review
+
+This is a source handoff of the **596 combined bathroom rollback point**. It is a separately buildable Cargo workspace so that the parent game's newer OpenXR and macOS changes remain intact. The root executable does not select this variant. Please review before considering integration.
+
+| Start here | What it answers |
+|---|---|
+| [Apartment walkthrough](CHANGES.md) | What changed for players, artists and gameplay code? |
+| [Engine and remaining work](PERFORMANCE.md) | Which routes were explored and where did optimization stop? |
+| [Timing evidence](TIMINGS.md) | What did real sessions and controlled replays measure? |
+| [File and symbol comparison](FILES.md) | Which files differ from each upstream reference? |
+| [Build history](HISTORY.md) and [bathroom checklist](BATH-247.md) | Which intermediate passes led here? |
+| [Credits](CREDITS.md) | Which assets were adapted and how? |
+
+## Run the review build
+
+Use **Windows x64**, Python 3.10+, Rust with the Windows GNU toolchain and LLVM MinGW. Start PowerShell in this directory. The original build used the GNU target, an x86_64 MinGW clang linker, llvm-ar and a locked Cargo dependency graph. First-time dependency resolution needs access to the crates in Cargo.lock. Do not copy an existing player profile into this directory.
+
+~~~powershell
+python restore_scene.py
+if ($LASTEXITCODE) { throw 'Scene verification failed' }
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = 'x86_64-w64-mingw32-clang.exe'
+$env:CC = 'x86_64-w64-mingw32-clang.exe'
+$env:CXX = $env:CC
+$env:AR = 'llvm-ar.exe'
+$env:RUSTFLAGS = '-C link-self-contained=yes'
+$env:CARGO_TARGET_DIR = Join-Path $PWD 'target'
+cargo +stable-x86_64-pc-windows-gnu build --locked --profile room-dev --features room-dev --bin openanimates-room-noclip
+if ($LASTEXITCODE) { throw 'Build failed' }
+$env:OPENANIMATES_ROOM_DIR = (Resolve-Path src/desktop/game).Path
+.\target\room-dev\openanimates-room-noclip.exe --game-room
+~~~
+
+The original GLB is 184,332,368 bytes, distributed in four compressed parts. The restoration script checks size and SHA-256 before placing it next to the other game assets. An existing nonmatching scene stops the script. The runtime vertex and fragment shaders come from the room actually loaded by the shortcut. The embedded source directory alone would have selected three different files.
+
+### Verification
+
+Run these from the same shell before starting the application.
+
+~~~powershell
+cargo +stable-x86_64-pc-windows-gnu test --locked --profile room-dev --features room-dev --lib ui::game::
+cargo +stable-x86_64-pc-windows-gnu test --locked --profile room-dev --features room-dev --lib parallel_assets377_native -- --ignored
+~~~
+
+- Windows GNU build passed with 103 library warnings, including unused code and compiler compatibility warnings. The restore test passed for a fresh scene and a second invocation. A mismatched local file was preserved and rejected.
+- Room suite reported **71 passed, 1 failed, 3 ignored**. The failing test is [Russian cookbook typography](src/desktop/game/recipe_hud.rs#L903). The input “5–7 минут” becomes “5-7 минут” with a regular space. The test expects U+00A0 before the unit, so the range and unit can still split across lines.
+- The ignored parallel asset test passed separately with the published texture and restored scene, comparing one, two and three workers. The borrowed GLB benchmark and ordered-corner geometry test were not run. The 163 unrelated tests outside the room filter were not run.
+- No fresh interactive playthrough, clean-machine runtime check, VR, macOS, Linux, Android, or sustained 144 Hz result is claimed for this package. External media and live avatar integration require their own fixtures.
+
+## Snapshot boundaries
+
+The upstream reference for the original apartment work is [1936f48](https://github.com/howdeploy/OpenANImates/commit/1936f48). The submission targets [game-room at e031ede](https://github.com/howdeploy/OpenANImates/commit/e031ede). Main has a different renderer history. This workspace does not port the new OpenXR or macOS fixes into the older Windows implementation. Keep those upstream changes when integrating.
+
+The source manifest had 408 verified entries. The handoff omits 20 backup or redundant files, substitutes the three live room assets, redirects local QA paths to inert placeholders, and adapts the asset check for a relative scene path. One generated drink texture uses the project's procedural wraps with public substitutes for bitmap stamps. See [credits](CREDITS.md). Local owners can reproduce the original art by providing their own original labels101.png before compilation. The public asset test pins the distributed variant.
+
+Original reference hashes for traceability
+
+- Windows shortcut executable · `F8EAF8DB52E5771E1EFAC4CA64E0C91121C403CACF362F2A012A6C6D484E34C6`
+- Source manifest · `CA5AA306EFFBDF896FBCDB8BD34405A5B20DAFA6CA1E0F89992E1346B8F9C49B`
+- Live studio.glb · `F2C27047F916E16A8C1FDC063D5D0D28DE763F29B2245F17979194F50C340BBD`
+
+These identify the private reference. A recompilation will have a different executable hash. Driver caches, machine-specific proof bundles, runtime accounts, saves, external media, user models and telemetry logs are excluded. The source retains guarded experiments. Without matching evidence those routes may fall back to the ordinary renderer. Do not disable their checks to force a benchmark result.
+

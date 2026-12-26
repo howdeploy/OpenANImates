@@ -1,0 +1,13 @@
+{
+  "target": "beanbag",
+  "actions": [
+    {
+      "ru": "Сесть", "en": "Sit", "icon": "armchair",
+      "steps": [{"motion": "sit", "seconds": 1.15, "sounds": [[0.71, "BagSit"]]}]
+    },
+    {
+      "ru": "Встать", "en": "Stand up", "icon": "get_up",
+      "steps": [{"motion": "stand", "seconds": 0.96, "sounds": [[0.09, "BagRise"]]}]
+    }
+  ]
+}

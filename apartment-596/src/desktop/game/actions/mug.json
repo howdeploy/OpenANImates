@@ -1,0 +1,23 @@
+{
+  "target": "mug",
+  "actions": [
+    {
+      "ru": "Отпить", "en": "Sip", "icon": "mug",
+      "steps": [
+        {"motion": "drink", "seconds": 2.45, "sounds": [[0.25, "MugPickUpDesk"], [1.02, "DrinkGulp"], [2.20, "MugSetDownDesk"]]}
+      ]
+    },
+    {
+      "ru": "Подвинуть", "en": "Move", "icon": "slide",
+      "steps": [{"motion": "move", "seconds": 1.24}]
+    },
+    {
+      "ru": "Отпить и подвинуть", "en": "Sip and move", "icon": "sip_move",
+      "steps": [
+        {"motion": "drink", "seconds": 2.45},
+        {"motion": "wait", "seconds": 0.32},
+        {"motion": "move", "seconds": 1.24}
+      ]
+    }
+  ]
+}

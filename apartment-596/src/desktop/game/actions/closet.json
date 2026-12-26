@@ -1,0 +1,7 @@
+{
+  "target": "closet",
+  "actions": [
+    {"ru": "Открыть", "en": "Open", "steps": [{"motion": "open", "seconds": 1.56}]},
+    {"ru": "Закрыть", "en": "Close", "steps": [{"motion": "close", "seconds": 1.56}]}
+  ]
+}

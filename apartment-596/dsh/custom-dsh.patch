@@ -1,0 +1,2832 @@
+diff --git a/packages/api/remotes/package.json b/packages/api/remotes/package.json
+index df5f433fae..baed969e40 100644
+--- a/packages/api/remotes/package.json
++++ b/packages/api/remotes/package.json
+@@ -60,6 +60,8 @@
+     "@deepseek-ai/dsh-scope": "workspace:*"
+   },
+   "devDependencies": {
++    "@deepseek-ai/dsh-agent-instructions": "workspace:*",
++    "@deepseek-ai/dsh-authorization": "workspace:*",
+     "@deepseek-ai/dsh-agent": "workspace:*",
+     "@deepseek-ai/dsh-agent-preset-registry": "workspace:*",
+     "@deepseek-ai/dsh-api-gateway": "workspace:*",
+diff --git a/packages/api/remotes/src/client/index.ts b/packages/api/remotes/src/client/index.ts
+index a3012bb69f..e13e5cf3ca 100644
+--- a/packages/api/remotes/src/client/index.ts
++++ b/packages/api/remotes/src/client/index.ts
+@@ -4,6 +4,9 @@ import type { Context } from '@deepseek-ai/cordis'
+ import productAnalyticsRemote from '@deepseek-ai/dsh-client-product-analytics/remote'
+ export type {} from '@deepseek-ai/dsh-client-product-analytics/remote'
+ import agentPresetsRemote from '@deepseek-ai/dsh-agent-preset-registry/remote'
++import agentInstructionsRemote from '@deepseek-ai/dsh-agent-instructions/remote'
++export type {} from '@deepseek-ai/dsh-agent-instructions/remote'
++export type { GlobalInstructionsDocument, GlobalInstructionsResult } from '@deepseek-ai/dsh-agent-instructions/types'
+ import userQuestionsRemote from '@deepseek-ai/dsh-user-questions/remote'
+ import commandsRemote from '@deepseek-ai/dsh-commands/remote'
+ import agentTeamsRemote from '@deepseek-ai/dsh-agent-team/remote'
+@@ -14,6 +17,8 @@ import officeToPdfRemote from '@deepseek-ai/dsh-office-to-pdf/remote'
+ import goalsRemote from '@deepseek-ai/dsh-goal/remote'
+ import scheduleRemote from '@deepseek-ai/dsh-schedule/remote'
+ import llmRemote from '@deepseek-ai/dsh-llm/remote'
++import authorizationRemote from '@deepseek-ai/dsh-authorization/remote'
++export type {} from '@deepseek-ai/dsh-authorization/remote'
+ import dynamicRemote from '@deepseek-ai/dsh-cordis-host-runner/remote'
+ import pluginManagerRemote from '@deepseek-ai/dsh-plugin-manager/remote'
+ import mcpManagerRemote from '@deepseek-ai/dsh-mcp-manager/remote'
+@@ -197,8 +202,8 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
+   const disposers: Array<() => Promise<void>> = []
+   try {
+     for (const contribution of [
+-      productAnalyticsRemote, agentPresetsRemote, commandsRemote, agentTeamsRemote, settingsControllerRemote, accountRemote,
+-      goalsRemote, llmRemote, dynamicRemote, scheduleRemote,
++      productAnalyticsRemote, agentPresetsRemote, agentInstructionsRemote, commandsRemote, agentTeamsRemote, settingsControllerRemote, accountRemote,
++      goalsRemote, llmRemote, authorizationRemote, dynamicRemote, scheduleRemote,
+       pluginInventoryRemote, pluginManagerRemote, mcpManagerRemote, pluginMarketRemote, pluginRegistryProbeRemote,
+       toolResultsRemote,
+       messageFeedbackRemote, sessionFeedbackRemote,
+diff --git a/packages/api/remotes/tsconfig.client.json b/packages/api/remotes/tsconfig.client.json
+index 858f7b7d7d..b1116d6da0 100644
+--- a/packages/api/remotes/tsconfig.client.json
++++ b/packages/api/remotes/tsconfig.client.json
+@@ -11,6 +11,8 @@
+     "src/types.ts"
+   ],
+   "references": [
++    { "path": "../../context/agent-instructions" },
++    { "path": "../../credentials/authorization" },
+     { "path": "../../team/agent-team" },
+     { "path": "../../client/product-analytics/tsconfig.client.json" },
+     {
+diff --git a/packages/client/ui-agent-preset/README.i18n.yaml b/packages/client/ui-agent-preset/README.i18n.yaml
+index df89d4bbcb..19373ed30c 100644
+--- a/packages/client/ui-agent-preset/README.i18n.yaml
++++ b/packages/client/ui-agent-preset/README.i18n.yaml
+@@ -9,8 +9,8 @@
+   en: e1743eaa8f8847d0
+   zh: 8cf1ba5beb7ad8ed
+ /deepseek-ai-dsh-client-ui-agent-preset/summary:
+-  en: 405fc7224ffd6c97
+-  zh: 4ff5930a4c5bc64a
++  en: 5d8098fe20e3ba5c
++  zh: 68978cbff074d651
+ /deepseek-ai-dsh-client-ui-agent-preset/table-of-contents:
+   en: d152484eb41ac6b4
+   zh: b3ad7867f23dad1c
+@@ -24,11 +24,11 @@
+   en: bbae8d79844bc481
+   zh: 4302107fd1f460e6
+ /deepseek-ai-dsh-client-ui-agent-preset/model-experience:
+-  en: ff77436515de40ff
+-  zh: 6c6a23f85ba318bc
++  en: 3e0dd3399db36649
++  zh: 79ee19d0ba8163f7
+ /deepseek-ai-dsh-client-ui-agent-preset/model-experience/kv-cache-effect:
+-  en: 713c6916c3dd7360
+-  zh: 9c582f94b926d51b
++  en: 3732919984ce3c6b
++  zh: 446b7f5c4a10433b
+ /deepseek-ai-dsh-client-ui-agent-preset/known-limitations-and-deferred-work:
+   en: 2c5e994e86b1ae4a
+   zh: 8bc5a90d3a2133ba
+diff --git a/packages/client/ui-agent-preset/README.md b/packages/client/ui-agent-preset/README.md
+index 28ed891c87..332e1c5df5 100644
+--- a/packages/client/ui-agent-preset/README.md
++++ b/packages/client/ui-agent-preset/README.md
+@@ -9,6 +9,8 @@ English | [中文](README.zh.md)
+ 
+ ## Summary
+ 
++Settings → **Agent** edits the global `$DSH_HOME/AGENTS.md` (normally `~/.dsh/AGENTS.md`) through the instruction loader’s owner-only file service. It shows the resolved path, creates a missing file on save, and keeps a draft across navigation and failed operations. Saves use an atomic replacement and reject stale file digests; **Discard edits and reread** explicitly replaces the draft with the current file. This section does not edit the preset persona or plugin system instructions. Start a new session after saving to reload the complete instruction chain; presets without the instruction loader, such as Minimal, do not consume the file.
++
+ Choose Agent presets and the new-task default in Web, read what each mode does and what it declares. Authoring is guided to Creator mode.
+ 
+ ## Table of Contents
+@@ -63,11 +65,11 @@ On Desktop, the optional [product analytics](../product-analytics/README.md) ser
+ <a id="model-experience"></a>
+ ## Model Experience
+ 
+-Indirectly, through the selected preset, whose plugins own model-visible capabilities.
++The selected preset owns model-visible capabilities. The Agent section edits global instruction text consumed by the existing [instruction loader](../../context/agent-instructions/README.md).
+ 
+ #### KV Cache effect
+ 
+-Selection changes affect only later tasks; existing plugins and prompts remain unchanged.
++Preset selection changes affect later tasks. Instruction edits change the context when the loader next includes the file and can invalidate the corresponding cached prefix.
+ 
+ ## Known Limitations and Deferred Work
+ 
+diff --git a/packages/client/ui-agent-preset/README.zh.md b/packages/client/ui-agent-preset/README.zh.md
+index a5b948e6a2..8b07553bfe 100644
+--- a/packages/client/ui-agent-preset/README.zh.md
++++ b/packages/client/ui-agent-preset/README.zh.md
+@@ -9,6 +9,8 @@ kind: "package-reference"
+ 
+ ## 概述
+ 
++设置 → **Agent** 通过指令加载器的仅限所有者访问的文件服务编辑全局 `$DSH_HOME/AGENTS.md`（通常为 `~/.dsh/AGENTS.md`）。此页显示解析后的路径，保存时创建不存在的文件，并在切换页面或操作失败时保留草稿。保存采用原子替换，并拒绝文件摘要已变化的旧版本；**放弃修改并重新读取** 会明确用当前文件替换草稿。此页不修改预设人格或插件系统指令。保存后请新建会话以重新加载完整指令链；极简模式等未启用指令加载器的预设不会使用此文件。
++
+ 在 Web 中选择 Agent preset 和新任务默认值，查看各模式的说明与声明的配置。创建与修改引导至创造模式。
+ 
+ ## 目录
+@@ -63,11 +65,11 @@ kind: "package-reference"
+ <a id="model-experience"></a>
+ ## 模型体验
+ 
+-通过选定的 preset 间接影响模型，其插件拥有模型可见能力。
++所选 preset 拥有模型可见能力。Agent 页面编辑由现有[指令加载器](../../context/agent-instructions/README.zh.md)使用的全局指令文本。
+ 
+ #### KV Cache effect
+ 
+-选择变更只影响之后的任务，已有插件与提示词保持不变。
++预设选择变更影响之后的任务。指令修改会在加载器下次纳入文件时改变上下文，并可能使对应的缓存前缀失效。
+ 
+ ## 已知限制与待办
+ 
+diff --git a/packages/client/ui-agent-preset/package.json b/packages/client/ui-agent-preset/package.json
+index e50cffbdda..54299ccba8 100644
+--- a/packages/client/ui-agent-preset/package.json
++++ b/packages/client/ui-agent-preset/package.json
+@@ -77,5 +77,7 @@
+     "lib/client.js",
+     "lib/types/**/*.d.ts"
+   ],
+-  "dependencies": {}
++  "dependencies": {
++    "@deepseek-ai/dsh-agent-instructions": "workspace:*"
++  }
+ }
+diff --git a/packages/client/ui-agent-preset/src/client/index.ts b/packages/client/ui-agent-preset/src/client/index.ts
+index b9e1363c6d..159cbe1c05 100644
+--- a/packages/client/ui-agent-preset/src/client/index.ts
++++ b/packages/client/ui-agent-preset/src/client/index.ts
+@@ -3,7 +3,8 @@
+  * a chip on the new-session screen for the session about to start, a
+  * read-only label in the session header, and a settings section that lists
+  * the roster (selection, the new-task default, a read-only view of each
+- * declared composition, and the way into Creator mode).
++ * declared composition, and the way into Creator mode). A separate Agent
++ * settings section edits the loader's global AGENTS.md.
+  *
+  * A running session keeps the composition it began with (the host switches a
+  * session's preset only before its first turn). That is what splits
+@@ -39,6 +40,9 @@ import type { AgentPresetLabelInjected } from './AgentPresetLabel.tsx'
+ import { AgentPresetSeat } from './AgentPresetSeat.tsx'
+ import type { AgentPresetSeatInjected } from './AgentPresetSeat.tsx'
+ import { AgentPresetSection } from './AgentPresetSection.tsx'
++import { AgentInstructionsSection } from './AgentInstructionsSection.tsx'
++import { InstructionEditorController } from './instructions-store.ts'
++import { instructionLocales, type AgentInstructionsKey } from './instructions-locales.ts'
+ import type { AgentPresetSectionInjected } from './AgentPresetSection.tsx'
+ import { AgentPresetSeatController, type AgentPresetStage } from './seat-store.ts'
+ import { AgentPresetSectionController } from './section-store.ts'
+@@ -50,6 +54,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
+   interface LocaleNamespaceMap {
+     /** Agent-preset surface copy. */
+     'settings.agentPreset': AgentPresetSettingsKey
++    /** Global AGENTS.md editor copy. */
++    'settings.agentInstructions': AgentInstructionsKey
+   }
+ }
+ 
+@@ -63,14 +69,37 @@ export { AGENT_PRESET_SETTINGS_NS, writeDefaultPreset } from './settings-store.t
+ 
+ /** Required services (cordis fiber inject). */
+ export const inject = [
+-  'slots', 'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'configForms',
++  'slots', 'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'remote.globalAgentInstructions', 'configForms',
+ ]
+ 
+ /**
+- * Mount the roster surfaces: hero chip, session-header label, settings section.
++ * Mount the global instruction editor and the preset roster surfaces.
+  * @param ctx - the browser plugin context.
+  */
+ export function apply(ctx: ClientContext): void {
++  const instructions = new InstructionEditorController({
++    read: async () => {
++      const result = await ctx.remote.globalAgentInstructions.read()
++      if (!result.ok) throw new Error(result.error.message)
++      return result.value
++    },
++    save: async (text, digest) => {
++      const result = await ctx.remote.globalAgentInstructions.save(text, digest)
++      if (!result.ok) throw new Error(result.error.message)
++      return result.value
++    },
++  })
++  ctx.effect(() => ctx.locale.register('settings.agentInstructions', instructionLocales), 'ui-agent-preset: instruction editor copy')
++  ctx.slots.inject('settings.section', () => ctx.slots.register({
++    name: 'settings.section', id: 'agent', order: 19,
++    label: () => ctx.locale.bind('settings.agentInstructions')('nav'),
++    locale: 'settings.agentInstructions',
++    inject: () => ({
++      hooks: { instructionEditor: instructions.store },
++      ensure: () => instructions.ensure(), reload: () => instructions.reload(),
++      save: () => instructions.save(), edit: (text: string) => { instructions.edit(text) },
++    }),
++  }, AgentInstructionsSection))
+   const toolsSettings = ctx.configForms.get<{ enabled: boolean }>('ui-settings')
+   const presetSettings = ctx.configForms.get(AGENT_PRESET_SETTINGS_NS)
+   let active = true
+diff --git a/packages/client/ui-agent-preset/src/client/locales.ts b/packages/client/ui-agent-preset/src/client/locales.ts
+index f5a3c8ed67..99935ac45d 100644
+--- a/packages/client/ui-agent-preset/src/client/locales.ts
++++ b/packages/client/ui-agent-preset/src/client/locales.ts
+@@ -302,7 +302,7 @@ export const ru = {
+ 
+   seatHint: 'Выберите предустановку агента для вашей новой задачи',
+   headerHint: 'Предварительная настройка агента, выбранная при запуске этой задачи',
+-  nav: 'Настройки агента',
++  nav: 'Пресеты агента',
+ 
+   setDefault: 'Установить в качестве новой задачи по умолчанию',
+   view: 'Посмотреть конфигурацию',
+diff --git a/packages/client/ui-agent-preset/src/index.ts b/packages/client/ui-agent-preset/src/index.ts
+index 61f59ec50d..75c5189c11 100644
+--- a/packages/client/ui-agent-preset/src/index.ts
++++ b/packages/client/ui-agent-preset/src/index.ts
+@@ -1,9 +1,10 @@
+-/**
+- * Agent-preset surface plugin, node half. The empty apply exists so the plugin
+- * appears in the host cordis.yml / Loader; the browser half ships the
+- * General-settings row through exports["./client"], discovered from the
+- * package.json dsh.client declaration.
+- */
++/** Host services backing agent instruction and preset settings. */
++import type { Context } from '@deepseek-ai/cordis'
++import { GlobalAgentInstructions } from '@deepseek-ai/dsh-agent-instructions'
+ 
+-/** Host plugin body — no host-side behavior for this surface plugin. */
+-export function apply(): void {}
++/** Mount the owner-only global instruction editor independently of agent presets.
++ * @param ctx Host plugin context.
++ */
++export function apply(ctx: Context): void {
++  ctx.plugin(GlobalAgentInstructions)
++}
+diff --git a/packages/client/ui-agent-preset/tests/apply.client.spec.ts b/packages/client/ui-agent-preset/tests/apply.client.spec.ts
+index 8ec119fee6..d49a98bd6c 100644
+--- a/packages/client/ui-agent-preset/tests/apply.client.spec.ts
++++ b/packages/client/ui-agent-preset/tests/apply.client.spec.ts
+@@ -24,7 +24,6 @@ import type { AgentPresetSeatInjected } from '../src/client/AgentPresetSeat.tsx'
+ import { AgentPresetSeatController } from '../src/client/seat-store.ts'
+ import { CreatePluginMenuItem, type CreatePluginMenuItemInjected } from '../src/client/CreatePluginMenuItem.tsx'
+ import { AgentPresetSectionController } from '../src/client/section-store.ts'
+-import { apply as hostApply } from '../src/index.ts'
+ import type { AgentPresetRow } from '@deepseek-ai/dsh-agent-preset-registry/types'
+ 
+ // These specs assert the shipped Chinese copy. The lane has no jsdom `window`,
+@@ -174,6 +173,14 @@ async function bench(options: {
+     },
+   }
+   ctx.provide('remote.agentPresets', agentPresets as never)
++  const globalAgentInstructions = {
++    read: async () => ({ ok: true as const, value: { status: 'ready' as const,
++      document: { path: '/home/user/.dsh/AGENTS.md', content: '', digest: null } } }),
++    save: async (content: string) => ({ ok: true as const, value: { status: 'ready' as const,
++      document: { path: '/home/user/.dsh/AGENTS.md', content, digest: 'saved' } } }),
++  }
++  ctx.provide('remote.globalAgentInstructions', globalAgentInstructions as never)
++  Object.assign(remote, { globalAgentInstructions })
+   Object.assign(remote, { agentPresets })
+   await ctx.plugin({ inject: [...settingsInject], apply: settingsApply }).await()
+   if (options.describeGate === undefined) {
+@@ -295,7 +302,7 @@ async function settingsWithoutChip(initialPreset: string, settingsRosterGate?: P
+   b.ctx.provide('sessions', sessions as never)
+   const feature = b.ctx.plugin({ inject: [...inject], apply })
+   await feature.await()
+-  const section = (b.slots.entries('settings.section')[0]!
++  const section = (b.slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!
+     .inject as unknown as () => AgentPresetSectionInjected)()
+   await section.load()
+   expect(b.slots.entries('conversation.hero.agentPreset')).toHaveLength(0)
+@@ -341,13 +348,9 @@ describe('ui-agent-preset apply', () => {
+     },
+   )
+ 
+-  it('keeps the host Loader entry inert', () => {
+-    expect(hostApply).not.toThrow()
+-  })
+-
+   it('declares the services it uses', () => {
+     expect(inject).toEqual([
+-      'slots', 'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'configForms',
++      'slots', 'sessions', 'locale', 'remote', 'remote.agentPresets', 'remote.settings', 'remote.globalAgentInstructions', 'configForms',
+     ])
+   })
+ 
+@@ -361,7 +364,7 @@ describe('ui-agent-preset apply', () => {
+     // The default preset is edited in the section, where the roster is
+     // visible; a General row would duplicate the same settings field.
+     expect(slots.entries('settings.general.item')).toHaveLength(0)
+-    const section = slots.entries('settings.section')[0]!
++    const section = slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!
+     expect(section.component).toBe(AgentPresetSection)
+     expect(section.options).toMatchObject({ id: 'agent-presets', order: 20 })
+     // The nav label is a locale-following thunk; owners resolve it at read time.
+@@ -375,7 +378,7 @@ describe('ui-agent-preset apply', () => {
+ 
+     declareRoot(slots)
+ 
+-    await vi.waitFor(() => { expect(slots.entries('settings.section')).toHaveLength(1) })
++    await vi.waitFor(() => { expect(slots.entries('settings.section')).toHaveLength(2) })
+   })
+ 
+   it('binds the Add plugin menu item to the roster and Creator flow and removes it with the feature', async () => {
+@@ -424,7 +427,7 @@ describe('ui-agent-preset apply', () => {
+     declareRoot(slots)
+     await ctx.plugin({ inject: [...inject], apply }).await()
+ 
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as unknown as () => AgentPresetSectionInjected)()
+ 
+     expect(section.hooks.developerTools).toBe(ctx.configForms.developerTools.enabled)
+     await setDeveloperTools(false)
+@@ -445,7 +448,7 @@ describe('ui-agent-preset apply', () => {
+     ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+     declareRoot(slots)
+     await ctx.plugin({ inject: [...inject], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as unknown as () => AgentPresetSectionInjected)()
+     await section.load()
+     const before = calls.length
+ 
+@@ -469,7 +472,7 @@ describe('ui-agent-preset apply', () => {
+     ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+     await ctx.plugin({ inject: [...inject], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as unknown as () => AgentPresetSectionInjected)()
+     await section.load()
+     const before = calls.length
+ 
+@@ -652,7 +655,7 @@ describe('ui-agent-preset apply', () => {
+     ctx.provide('sessions', sessions as never)
+     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!
+       .inject as unknown as () => AgentPresetSectionInjected)()
+     await section.load()
+ 
+@@ -676,7 +679,7 @@ describe('ui-agent-preset apply', () => {
+     ctx.provide('sessions', sessions as never)
+     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!
+       .inject as unknown as () => AgentPresetSectionInjected)()
+     const seat = (slots.entries('conversation.hero.agentPreset')[0]!
+       .inject as unknown as (sessionId: SessionId) => AgentPresetSeatInjected)(SessionId('s1'))
+@@ -700,7 +703,7 @@ describe('ui-agent-preset apply', () => {
+     ctx.provide('sessions', sessionsDouble(ctx, { byId: {} }) as never)
+     declareRoot(slots)
+     await ctx.plugin({ inject: [...inject], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!
+       .inject as unknown as () => AgentPresetSectionInjected)()
+     await section.load()
+     expect(section.hooks.agentPresetSection.getSnapshot().rows)
+@@ -904,7 +907,7 @@ describe('ui-agent-preset apply', () => {
+     declareRoot(b.slots)
+     await b.ctx.plugin({ inject: [...inject], apply }).await()
+     await vi.waitFor(() => { expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual(['settings:{"selectedDefault":"standard"}']) })
+-    const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
++    const section = (b.slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+     await vi.waitFor(() => { expect(section.hooks.agentPresetSection.getSnapshot().rows.find(row => row.isDefault)?.id).toBe('standard') })
+     await b.setDeveloperTools(true)
+     expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual(['settings:{"selectedDefault":"standard"}'])
+@@ -921,7 +924,7 @@ describe('ui-agent-preset apply', () => {
+       b.ctx.provide('sessions', sessionsDouble(b.ctx, { byId: {} }) as never)
+       declareRoot(b.slots)
+       await b.ctx.plugin({ inject: [...inject], apply }).await()
+-      const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
++      const section = (b.slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+       await section.load()
+       await Promise.resolve()
+       expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual([])
+@@ -996,7 +999,7 @@ describe('ui-agent-preset apply', () => {
+       expect(b.calls.filter(call => call.startsWith('select:'))).toEqual([])
+       expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe(preset)
+       if (blank) {
+-        const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
++        const section = (b.slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+         await section.makeDefault('cordis')
+         expect(b.calls.filter(call => call.startsWith('select:'))).toEqual(preset === 'cordis' ? [] : ['select:cordis'])
+         expect(chip.hooks.agentPresetSeat.getSnapshot().current).toBe('cordis')
+@@ -1025,7 +1028,7 @@ describe('ui-agent-preset apply', () => {
+     b.ctx.provide('sessions', sessionsDouble(b.ctx, { byId: {} }) as never)
+     declareRoot(b.slots)
+     await b.ctx.plugin({ inject: [...inject], apply }).await()
+-    const section = (b.slots.entries('settings.section')[0]!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
++    const section = (b.slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as () => AgentPresetSectionInjected & Record<string, unknown>)()
+     await b.setDeveloperTools(false)
+     await vi.waitFor(() => { expect(section.hooks.agentPresetSection.getSnapshot().error).toBe('settings write disconnected') })
+     expect(b.calls.filter(call => call.startsWith('settings:'))).toEqual(['settings:{"selectedDefault":"standard"}'])
+@@ -1059,7 +1062,7 @@ describe('ui-agent-preset apply', () => {
+     const uiWorkspace = uiWorkspaceDouble()
+     ctx.provide('uiWorkspace', uiWorkspace as never)
+     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as unknown as () => AgentPresetSectionInjected)()
+     const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
+     const seat = injectSeat()
+@@ -1099,7 +1102,7 @@ describe('ui-agent-preset apply', () => {
+     const uiWorkspace = uiWorkspaceDouble()
+     ctx.provide('uiWorkspace', uiWorkspace as never)
+     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as unknown as () => AgentPresetSectionInjected)()
+     const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
+     const seat = injectSeat(SessionId('s1'))
+@@ -1144,7 +1147,7 @@ describe('ui-agent-preset apply', () => {
+     ctx.provide('sessions', sessions as never)
+     ctx.provide('uiWorkspace', uiWorkspaceDouble() as never)
+     await ctx.plugin({ inject: [...inject, 'conversation', 'sessions', 'uiWorkspace'], apply }).await()
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as unknown as () => AgentPresetSectionInjected)()
+     const injectSeat = slots.entries('conversation.hero.agentPreset')[0]!
+       .inject as unknown as (sessionId?: SessionId) => AgentPresetSeatInjected
+     const unboundSeat = injectSeat()
+@@ -1189,7 +1192,7 @@ describe('ui-agent-preset apply', () => {
+ 
+     // No conversation scope mounted: the face omits the affordance and the
+     // section hides its button rather than staging into nowhere.
+-    const section = (slots.entries('settings.section')[0]!.inject as unknown as () => AgentPresetSectionInjected)()
++    const section = (slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as unknown as () => AgentPresetSectionInjected)()
+     expect(section.startCreatorDraft).toBeUndefined()
+   })
+ })
+@@ -1332,7 +1335,7 @@ describe('agent preset switch analytics', () => {
+   it('does not report a default change or its blank-Session synchronization', async () => {
+     const b = await analyticsBench({}, { preset: 'standard', blank: true })
+     try {
+-      const section = (b.slots.entries('settings.section')[0]!.inject as
++      const section = (b.slots.entries('settings.section').find(entry => entry.options.id === 'agent-presets')!.inject as
+         () => AgentPresetSectionInjected & Record<string, unknown>)()
+       await section.load()
+       await section.makeDefault('minimal')
+diff --git a/packages/client/ui-agent-preset/tsconfig.json b/packages/client/ui-agent-preset/tsconfig.json
+index 6857e811d7..2eca820546 100644
+--- a/packages/client/ui-agent-preset/tsconfig.json
++++ b/packages/client/ui-agent-preset/tsconfig.json
+@@ -1,66 +1,11 @@
+ {
+-  "extends": "../../../tsconfig.base.client.json",
+-  "compilerOptions": {
+-    "rootDir": "src",
+-    "outDir": "lib/types"
+-  },
+-  "include": [
+-    "src"
+-  ],
++  "files": [],
+   "references": [
+     {
+-      "path": "../product-analytics/tsconfig.client.json"
++      "path": "./tsconfig.host.json"
+     },
+     {
+-      "path": "../locale/tsconfig.client.json"
+-    },
+-    {
+-      "path": "../../../vendor/cordis"
+-    },
+-    {
+-      "path": "../store"
+-    },
+-    {
+-      "path": "../../test-support/client-runtime"
+-    },
+-    {
+-      "path": "../ui-conversation/tsconfig.client.json"
+-    },
+-    {
+-      "path": "../ui-primitives"
+-    },
+-    {
+-      "path": "../ui-plugin-manager/tsconfig.client.json"
+-    },
+-    {
+-      "path": "../ui-renderer"
+-    },
+-    {
+-      "path": "../ui-session"
+-    },
+-    {
+-      "path": "../ui-workspace"
+-    },
+-    {
+-      "path": "../ui-settings/tsconfig.client.json"
+-    },
+-    {
+-      "path": "../ui-slots"
+-    },
+-    {
+-      "path": "../../api/remotes/tsconfig.client.json"
+-    },
+-    {
+-      "path": "../../api/session-controller/tsconfig.client.json"
+-    },
+-    {
+-      "path": "../../preset/agent-preset-registry"
+-    },
+-    {
+-      "path": "../../core/session"
+-    },
+-    {
+-      "path": "../../util/values"
++      "path": "./tsconfig.client.json"
+     }
+   ]
+ }
+diff --git a/packages/client/ui-agent-preset/tsdown.config.ts b/packages/client/ui-agent-preset/tsdown.config.ts
+index 7aa03cebc1..620261533c 100644
+--- a/packages/client/ui-agent-preset/tsdown.config.ts
++++ b/packages/client/ui-agent-preset/tsdown.config.ts
+@@ -1,3 +1,3 @@
+ import { clientBundle } from '../tsdown.client.ts'
+ 
+-export default clientBundle(import.meta.dirname, ['lib/types/index.js'])
++export default clientBundle(import.meta.dirname, ['lib/types/index.js'], { hostPhase: true })
+diff --git a/packages/client/ui-settings-models/README.i18n.yaml b/packages/client/ui-settings-models/README.i18n.yaml
+index 02b3bd6729..18a67f8a0f 100644
+--- a/packages/client/ui-settings-models/README.i18n.yaml
++++ b/packages/client/ui-settings-models/README.i18n.yaml
+@@ -24,8 +24,8 @@
+   en: ce52da7e6065ccc4
+   zh: c63690cb5de5ea85
+ /deepseek-ai-dsh-client-ui-settings-models/use-this-package/adding-and-deleting-providers:
+-  en: c0b04b2b11af60d3
+-  zh: d195eec281e445cb
++  en: 262742b9edf4cc32
++  zh: c5b6993639855d41
+ /deepseek-ai-dsh-client-ui-settings-models/use-this-package/first-run-dialogs:
+   en: 589397a35f82244e
+   zh: 342fbceee2c173a2
+diff --git a/packages/client/ui-settings-models/README.md b/packages/client/ui-settings-models/README.md
+index 8db24c5170..0c4850f140 100644
+--- a/packages/client/ui-settings-models/README.md
++++ b/packages/client/ui-settings-models/README.md
+@@ -67,6 +67,8 @@ Empty pi-ai capacity fields display `1M` for the context window and `128K` for m
+ 
+ ### Adding and deleting providers
+ 
++Choose **Add model provider → Third-party model provider → openai-login** for ChatGPT account access. The card offers **Sign in with ChatGPT** and **Import from Codex / ChatGPT Desktop** through its directory-supplied authorization key. Browser sign-in opens a new tab and retains a fallback link and optional code/redirect input. Closing the card or disconnecting cancels its attempt. Successful authorization applies the provider profile through the existing settings write; a refused settings write stays visible and can be retried with Apply. Configured account grants show **Signed in** in the provider row. Imported sessions use the [pi-ai adapter's read-only Codex-file integration](../../llm/llm-pi-ai/README.md#sign-in-to-a-provider).
++
+ **Add model provider** is the one entry to the add card, offered while any editor-backed settings namespace is mounted and enabled while either mode below can proceed. The card opens on a segmented mode switch with a one-line purpose beneath it: **Third-party model provider** carries the dormant-directory provider select over the provider editor — a bare-mounted `llm-pi-ai` offers its whole installed catalog before any route exists — and **Custom model API** carries the create form for a route pi-ai does not ship: a relay, a self-hosted server, or any other OpenAI- or Anthropic-compatible endpoint. A mode is offered only while its namespace is mounted; with one mode the card shows that form alone under the mode's name, and a mode whose namespace has nothing left to adopt or no protocol to declare is disabled with the reason as its hover text. A panel mounts the first time its mode is shown and stays mounted, hidden, while the card is open and its mode stays offered, so switching modes discards neither draft; the switch locks while either panel has a write or an endpoint interrogation in flight, since a switch underneath one would orphan its answer. Each tab controls its panel through ids, and closing either panel forgets the catalog draft's target. The custom form asks for a unique **Provider ID**, an endpoint, a protocol, and at least one uniquely-identified model, because nothing can default those. The protocol picker names each protocol by its product name — OpenAI Chat Completions, OpenAI Responses, Anthropic Messages — while the stored value stays the schema identifier; a protocol the adapter adds before this page names it shows that identifier. The endpoint placeholder follows the selected protocol: OpenAI Chat Completions and Responses show `https://gateway.example/v1`, while Anthropic Messages shows `https://gateway.example` because its SDK appends `/v1/messages`. Changing the protocol preserves any address already entered. The endpoint must be a parseable HTTP or HTTPS URL; localhost, IPv4 and IPv6 literals, and custom ports remain valid. A syntax error blocks both discovery and creation at the field, while a request failure remains a separate provider error. **Fetch available models** asks the `llm/discoverModels` Remote about the endpoint the form shows, so adding a provider is one pass instead of save-then-return; the reply opens a searchable picker rather than being written, and nothing changes until **Update list**. The picker opens with the configured models checked, or every candidate when the list is empty and the route serves its whole catalog; **Update list** appends newly checked candidates and removes unchecked configured models from the draft, while configured models the reply does not list stay. Rows without an id do not count as configured, a repeated candidate id is listed once, and **Update list** is disabled when it would empty a non-empty list, since an empty list serves the whole catalog. Each candidate displays its original model id in a monospace font to distinguish models with the same name. Rows stay on one line; hovering reveals the model name, falling back to the full id when no name is supplied. Selection and configuration retain the original model id. Each selected candidate copies its id, display name, context window, output-token cap, and disclosed input types into the editable row when disclosed, while an existing row retains its user-tuned values. Search matches model ids and optional display names without clearing hidden selections. **Select all** and **Deselect all** change only the visible results, so a hidden configured model is not removed unseen. A row is deletable only when the user layer alone carries it (removal restores the composition base), and its confirmation dialog names the provider.
+ 
+ ### First-run dialogs
+diff --git a/packages/client/ui-settings-models/README.zh.md b/packages/client/ui-settings-models/README.zh.md
+index 23763f168c..be2563e503 100644
+--- a/packages/client/ui-settings-models/README.zh.md
++++ b/packages/client/ui-settings-models/README.zh.md
+@@ -67,6 +67,8 @@ pi-ai 容量字段为空时，上下文窗口显示 `1M`，最大输出 token 
+ 
+ ### 新增与删除提供商
+ 
++需要使用 ChatGPT 账号时，选择 **添加模型提供商 → 第三方模型提供商 → openai-login**。卡片通过目录提供的授权键显示 **使用 ChatGPT 登录** 和 **从 Codex / ChatGPT Desktop 导入**。浏览器登录打开新标签页，并保留备用链接及可选的验证码/重定向地址输入。关闭卡片或断开连接会取消本次授权。授权成功后通过现有设置写入保存提供方配置；设置写入失败时保留错误，可点击 Apply 重试。已有账号凭据的提供方行显示 **已登录**。导入会话使用 [pi-ai 适配器的只读 Codex 文件集成](../../llm/llm-pi-ai/README.zh.md#登录提供方)。
++
+ **添加模型提供商**是新增卡片的唯一入口：只要任一带编辑器的设置 namespace 已挂载就会出现，下述两种方式任一可继续时才可点击。卡片打开后顶部是分段式的方式切换，下方一行小字说明所选方式的用途：**第三方模型提供商**承载休眠目录提供商选择框与提供商编辑器——裸挂载的 `llm-pi-ai` 在任何路由存在之前就能提供其完整的已安装 catalog；**自定义模型 API**承载为 pi-ai 不提供的路由（中转站、自部署服务或其他兼容 OpenAI / Anthropic 协议的接口）准备的创建表单。某种方式只在其 namespace 已挂载时提供；只剩一种方式时卡片以该方式为标题直接显示表单；namespace 已无可采用的提供商或没有可声明的协议时，对应方式会被禁用并把原因作为悬停提示。面板在其方式首次显示时挂载，之后在卡片打开且该方式仍被提供期间保持挂载但隐藏，因此切换方式不会丢掉任何一边的草稿；任一面板有写入或端点探测进行中时滑块锁定，因为此时切换会让结果落到看不见的面板上。每个 tab 通过 id 控制其面板，关闭任一面板都会忘记目录草稿的目标。自定义表单会索要唯一的 **Provider ID**、端点、协议与至少一个可唯一识别的模型，因为没有东西能为它们兜底。协议选择框以产品名称显示各协议——OpenAI Chat Completions、OpenAI Responses、Anthropic Messages——存储的值仍是 schema 标识符；适配器新增而本页尚未命名的协议直接显示其标识符。端点占位示例随所选协议变化：OpenAI Chat Completions 与 Responses 显示 `https://gateway.example/v1`，Anthropic Messages 显示 `https://gateway.example`，因为其 SDK 会追加 `/v1/messages`。切换协议会保留已输入的地址。端点必须是可解析的 HTTP 或 HTTPS URL；localhost、IPv4 与 IPv6 字面地址以及自定义端口仍然有效。语法错误会在字段处阻止询问与创建，请求失败则继续作为独立的提供商错误显示。**获取可用模型**通过 `llm/discoverModels` Remote 查询表单显示的端点，因此新增提供商一次即可完成，而非先保存再返回；回复打开的是可搜索选择器而非直接写入，只有点击**更新列表**才会改变草稿。选择器打开时勾选已配置的模型；列表为空、路由提供完整 catalog 时勾选全部候选。**更新列表**会追加新勾选的候选，并从草稿中移除取消勾选的已配置模型；回复中未列出的已配置模型保持不变。没有 id 的行不算已配置，重复的候选 id 只列出一次；若会把非空列表清空，**更新列表**会被禁用，因为空列表表示提供完整 catalog。候选项使用等宽字体显示原始模型 id，以区分同名模型。每行保持单行，悬停可查看模型名称，未提供名称时回退到完整 id。勾选与配置仍使用原始模型 id。每个选中候选会在提供商公布相应信息时，把 id、显示名、上下文窗口、最大输出 token 数和已公布的输入类型复制进可编辑行；已经存在的行保留用户调整过的值。搜索会匹配模型 id 与可选显示名称，且不会清除隐藏项的勾选状态。**全选**与**取消全选**只改变可见结果，以免在看不见时移除已配置的模型。只有用户层单独携带某行时，该行才可删除（删除会恢复组合基线），其确认对话框会指名该提供商。
+ 
+ ### 首次运行弹窗
+diff --git a/packages/client/ui-settings-models/src/client/ModelsSection.module.css b/packages/client/ui-settings-models/src/client/ModelsSection.module.css
+index 053db0c4a3..8080471a92 100644
+--- a/packages/client/ui-settings-models/src/client/ModelsSection.module.css
++++ b/packages/client/ui-settings-models/src/client/ModelsSection.module.css
+@@ -345,6 +345,18 @@
+   gap: 8px;
+ }
+ 
++.authorizationActions {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: 8px;
++}
++
++.authorizationActions .input {
++  flex: 1;
++  min-width: 160px;
++}
++
+ .addBlock {
+   display: flex;
+   flex-direction: column;
+diff --git a/packages/client/ui-settings-models/src/client/ModelsSection.tsx b/packages/client/ui-settings-models/src/client/ModelsSection.tsx
+index 461ab37aad..c2696a0e28 100644
+--- a/packages/client/ui-settings-models/src/client/ModelsSection.tsx
++++ b/packages/client/ui-settings-models/src/client/ModelsSection.tsx
+@@ -25,7 +25,7 @@ import { useId, useState } from 'react'
+ import type { ReactNode } from 'react'
+ import { Button, IconPlusOutlineRegular, Modal, SegmentedControl } from '@deepseek-ai/dsh-client-ui-primitives'
+ import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+-import type { LlmNativeAuth, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
++import type { LlmConfigurableProvider, LlmNativeAuth, SettingsNamespaceView } from '@deepseek-ai/dsh-api-remotes/client'
+ // Type-only: pulls this package's SlotMap merge (the two Models child slots).
+ import type {} from './slot-contract.ts'
+ import { CustomProviderCard } from './CustomProviderCard.tsx'
+@@ -86,6 +86,7 @@ export interface ProviderIdentity {
+ 
+ /** One existing row or dormant directory entry addressed by an editor action. */
+ interface EditorTarget extends ProviderIdentity {
++  authorizationKey?: LlmConfigurableProvider['authorizationKey']
+   settingsNs: string
+   settingsPath: readonly string[]
+   /** Writable credential identified under this page's conventional reference. */
+@@ -132,6 +133,7 @@ function renderProviderEditor({ target, row, ...props }: ProviderEditorRenderPro
+       {...target.defaultBaseURL === undefined ? {} : { defaultBaseURL: target.defaultBaseURL }}
+       {...target.baseURLEnv === undefined ? {} : { baseURLEnv: target.baseURLEnv }}
+       {...target.nativeAuth === undefined ? {} : { nativeAuth: target.nativeAuth }}
++      {...target.authorizationKey === undefined ? {} : { authorizationKey: target.authorizationKey }}
+       {...row.credential === undefined ? {} : { credential: row.credential }}
+       {...row.credentialChecks === undefined ? {} : { credentialChecks: row.credentialChecks }}
+       {...props}
+@@ -209,6 +211,7 @@ function targetOf(row: ProviderRow): EditorTarget {
+     displayName: row.entry.displayName,
+     settingsNs: row.entry.settingsNs,
+     settingsPath: row.entry.settingsPath,
++    ...row.entry.authorizationKey === undefined ? {} : { authorizationKey: row.entry.authorizationKey },
+     ...credentialRef === undefined ? {} : { credentialRef },
+     // Only declared routes may expose route-owned fields.
+     ...row.entry.declared === true ? { declared: true } : {},
+@@ -472,7 +475,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
+                     ? <span className={styles['rowTag']}>{t('customTag')}</span>
+                     : null}
+                   {/* The store keeps the account row only while the account lists models. */}
+-                  {row.entry.provider === 'deepseek-account'
++                  {row.entry.provider === 'deepseek-account' || row.authorizationConfigured === true
+                     ? (
+                       <span className={styles['accountStatus']}>
+                         <span className={`${styles['credentialDot']} ${styles['credentialDotConfigured']}`} aria-hidden="true" />
+@@ -647,6 +650,7 @@ function Loaded({ injected, renderSlot }: { injected: ModelsSectionFace; renderS
+                       {...draft.target.defaultBaseURL === undefined ? {} : { defaultBaseURL: draft.target.defaultBaseURL }}
+                       {...draft.target.baseURLEnv === undefined ? {} : { baseURLEnv: draft.target.baseURLEnv }}
+                       {...draft.target.nativeAuth === undefined ? {} : { nativeAuth: draft.target.nativeAuth }}
++                      {...draft.target.authorizationKey === undefined ? {} : { authorizationKey: draft.target.authorizationKey }}
+                       {...addRow?.credentialChecks === undefined ? {} : { credentialChecks: addRow.credentialChecks }}
+                       t={t}
+                       readOnly={!state.writable}
+diff --git a/packages/client/ui-settings-models/src/client/ProviderEditor.tsx b/packages/client/ui-settings-models/src/client/ProviderEditor.tsx
+index 262f8c9d55..3902ea12a3 100644
+--- a/packages/client/ui-settings-models/src/client/ProviderEditor.tsx
++++ b/packages/client/ui-settings-models/src/client/ProviderEditor.tsx
+@@ -23,7 +23,7 @@
+ 
+ import { useEffect, useMemo, useState } from 'react'
+ import type { ReactNode } from 'react'
+-import type { CredentialInfo, LlmNativeAuth, SettingsNamespaceView, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
++import type { CredentialInfo, LlmConfigurableProvider, LlmNativeAuth, SettingsNamespaceView, SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
+ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+ import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+ import {
+@@ -41,6 +41,7 @@ import type { ModelsOperations } from './operations.ts'
+ import type { SettingsSchemaOperations } from './schema-operations.ts'
+ import type { en } from './locales.ts'
+ import { ApiKeyInput } from './ApiKeyInput.tsx'
++import { ProviderAuthorization } from './ProviderAuthorization.tsx'
+ import styles from './ModelsSection.module.css'
+ 
+ /** Per-adapter-family curated field sets (unknown namespaces get the hint alone). */
+@@ -50,6 +51,8 @@ type EditorLayout = 'deepseek' | 'pi-ai' | 'unknown'
+ 
+ /** Props of {@link ProviderEditor}. */
+ export interface ProviderEditorProps {
++  /** Account flow supplied by the provider directory. */
++  authorizationKey?: LlmConfigurableProvider['authorizationKey']
+   /** Provider route id. */
+   provider: string
+   /** Display name for the card title. */
+@@ -182,8 +185,9 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
+   const [keyDraft, setKeyDraft] = useState('')
+   const [busy, setBusy] = useState(false)
+   const [listBusy, setListBusy] = useState(false)
++  const [authorizationBusy, setAuthorizationBusy] = useState(false)
+   const { onBusyChange } = props
+-  useEffect(() => { onBusyChange?.(busy || listBusy) }, [busy, listBusy, onBusyChange])
++  useEffect(() => { onBusyChange?.(busy || listBusy || authorizationBusy) }, [busy, listBusy, authorizationBusy, onBusyChange])
+   const [failure, setFailure] = useState<string | undefined>(undefined)
+   // A settings success advances both retry baselines immediately. Keeping the
+   // derived fields in the draft prevents a pushed namespace refresh from
+@@ -195,7 +199,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
+   const root = useMemo(() => schema.rehydrate(namespace.schema), [namespace.schema, schema])
+   const node = useMemo(() => schema.nodeAtPath(root, settingsPath), [root, schema, settingsPath])
+   const fallback = schema.getPath(namespace.value, settingsPath)
+-  const disabled = props.readOnly || busy
++  const disabled = props.readOnly || busy || authorizationBusy
+   const layout = layoutOf(namespace.ns)
+   const keyRef = refFor(schema, namespace, settingsPath, props.provider)
+   // The same schema read the create card makes, so the choices offered here
+@@ -557,6 +561,10 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
+       {layout === 'unknown'
+         ? <p className={styles['advancedHint']}>{`${t('advancedHint')} (${namespace.ns})`}</p>
+         : curatedFields(layout)}
++      {props.authorizationKey === undefined || operations.authorization === undefined ? null : <ProviderAuthorization
++        authorizationKey={props.authorizationKey} operations={operations.authorization} t={t}
++        disabled={props.readOnly || busy || listBusy} onAuthorized={apply} onBusyChange={setAuthorizationBusy}
++      />}
+       {failure !== undefined ? <p className={styles['error']}>{failure}</p> : null}
+       {props.credentialOnly === true || modelFailure === undefined
+         ? null
+diff --git a/packages/client/ui-settings-models/src/client/index.ts b/packages/client/ui-settings-models/src/client/index.ts
+index d0b61802a5..d8617fe6dd 100644
+--- a/packages/client/ui-settings-models/src/client/index.ts
++++ b/packages/client/ui-settings-models/src/client/index.ts
+@@ -65,7 +65,7 @@ export function refreshIfLoaded(controller: ModelsSettingsStore): void {
+  * constrained; registration depends on each slot through `slots.inject()`.
+  */
+ export const inject = [
+-  'slots', 'locale', 'remote', 'remote.credentials', 'remote.llm', 'remote.settings', 'remote.session',
++  'slots', 'locale', 'remote', 'remote.credentials', 'remote.llm', 'remote.settings', 'remote.session', 'remote.authorizationBrowser',
+   'configForms', 'settingsSchema',
+ ]
+ 
+diff --git a/packages/client/ui-settings-models/src/client/locales.ts b/packages/client/ui-settings-models/src/client/locales.ts
+index 533b7aed02..130dd895c9 100644
+--- a/packages/client/ui-settings-models/src/client/locales.ts
++++ b/packages/client/ui-settings-models/src/client/locales.ts
+@@ -3,9 +3,16 @@
+ /** English strings (the key-set source of truth for this pair). */
+ export const en = {
+   nav: 'Models',
++  authorizationHint: 'Use your ChatGPT account. Import reuses the local Codex / ChatGPT Desktop session; keep that app signed in.',
++  authorizationSignIn: 'Sign in with ChatGPT',
++  authorizationImport: 'Import from Codex / ChatGPT Desktop',
++  authorizationWaiting: 'Waiting for authorization…',
++  authorizationOpen: 'Open ChatGPT sign-in',
++  authorizationContinue: 'Continue',
++  authorizationFailed: 'Authorization failed. Please try again.',
+   deepSeekAccount: 'DeepSeek Account',
+   title: 'Models',
+-  intro: 'Enter your API keys to use models from the following providers.',
++  intro: 'Connect a provider with an API key or a supported account sign-in.',
+   edit: 'Edit',
+   editProvider: 'Edit {provider}',
+   remove: 'Delete',
+@@ -19,7 +26,7 @@ export const en = {
+   addMode: 'How to add',
+   addCatalog: 'Third-party model provider',
+   addCustom: 'Custom model API',
+-  addCatalogHint: 'Pick OpenAI, Anthropic, Kimi, or another provider from the built-in catalog and enter its API key.',
++  addCatalogHint: 'Pick a provider from the catalog. Choose openai-login to use your ChatGPT account.',
+   addCustomHint: 'Connect a relay, a self-hosted server, or any other OpenAI- or Anthropic-compatible endpoint by its base URL, protocol, and models.',
+   addCatalogExhausted: 'Every catalog provider is already configured.',
+   addCustomUnavailable: 'No API protocol is available to declare.',
+@@ -147,6 +154,13 @@ export type ModelsKey = keyof typeof en
+ /** Chinese strings (same keys as {@link en}). */
+ export const zh: { [Key in keyof typeof en]: string } = {
+   nav: '模型',
++  authorizationHint: '使用 ChatGPT 账号。导入会复用本机 Codex / ChatGPT Desktop 会话，请保持该应用登录。',
++  authorizationSignIn: '使用 ChatGPT 登录',
++  authorizationImport: '从 Codex / ChatGPT Desktop 导入',
++  authorizationWaiting: '等待授权…',
++  authorizationOpen: '打开 ChatGPT 登录页面',
++  authorizationContinue: '继续',
++  authorizationFailed: '授权失败，请重试',
+   deepSeekAccount: 'DeepSeek 账号',
+   title: '模型',
+   intro: '填入各提供商的 API 密钥即可使用其模型。',
+@@ -288,6 +302,13 @@ export const zh: { [Key in keyof typeof en]: string } = {
+ /** Japanese copy, checked against the English keys. */
+ export const ja = {
+   'nav': 'モデル',
++  authorizationHint: 'ChatGPT アカウントを使用します。インポートはローカルの Codex / ChatGPT Desktop セッションを利用するため、ログイン状態を維持してください。',
++  authorizationSignIn: 'ChatGPT でログイン',
++  authorizationImport: 'Codex / ChatGPT Desktop からインポート',
++  authorizationWaiting: '認証を待っています…',
++  authorizationOpen: 'ChatGPT のログインを開く',
++  authorizationContinue: '続行',
++  authorizationFailed: '認証に失敗しました。もう一度お試しください。',
+   'deepSeekAccount': 'DeepSeekアカウント',
+   'title': 'モデル',
+   'intro': '以下のプロバイダーのモデルを使用するには、APIキーを入力してください。',
+@@ -428,6 +449,13 @@ export const ja = {
+ 
+ /** Spanish dictionary, checked against the English keys. */
+ export const es = {
++  authorizationHint: 'Usa tu cuenta de ChatGPT. La importación reutiliza la sesión local de Codex / ChatGPT Desktop; mantén esa aplicación conectada.',
++  authorizationSignIn: 'Iniciar sesión con ChatGPT',
++  authorizationImport: 'Importar desde Codex / ChatGPT Desktop',
++  authorizationWaiting: 'Esperando autorización…',
++  authorizationOpen: 'Abrir el inicio de sesión de ChatGPT',
++  authorizationContinue: 'Continuar',
++  authorizationFailed: 'La autorización falló. Inténtalo de nuevo.',
+   nav: 'Modelos',
+   deepSeekAccount: 'Cuenta DeepSeek',
+   title: 'Modelos',
+@@ -569,6 +597,13 @@ export const es = {
+ 
+ /** French dictionary, checked against the English keys. */
+ export const fr = {
++  authorizationHint: 'Utilisez votre compte ChatGPT. L’importation réutilise la session locale Codex / ChatGPT Desktop ; restez connecté dans cette application.',
++  authorizationSignIn: 'Se connecter avec ChatGPT',
++  authorizationImport: 'Importer depuis Codex / ChatGPT Desktop',
++  authorizationWaiting: 'En attente de l’autorisation…',
++  authorizationOpen: 'Ouvrir la connexion ChatGPT',
++  authorizationContinue: 'Continuer',
++  authorizationFailed: 'L’autorisation a échoué. Réessayez.',
+   nav: 'Modèles',
+   deepSeekAccount: 'Compte DeepSeek',
+   title: 'Modèles',
+@@ -710,6 +745,13 @@ export const fr = {
+ 
+ /** German dictionary, checked against the English keys. */
+ export const de = {
++  authorizationHint: 'Verwenden Sie Ihr ChatGPT-Konto. Der Import nutzt die lokale Codex-/ChatGPT-Desktop-Sitzung; bleiben Sie dort angemeldet.',
++  authorizationSignIn: 'Mit ChatGPT anmelden',
++  authorizationImport: 'Aus Codex / ChatGPT Desktop importieren',
++  authorizationWaiting: 'Warten auf Autorisierung…',
++  authorizationOpen: 'ChatGPT-Anmeldung öffnen',
++  authorizationContinue: 'Weiter',
++  authorizationFailed: 'Autorisierung fehlgeschlagen. Bitte erneut versuchen.',
+   nav: 'Modelle',
+   deepSeekAccount: 'DeepSeek-Konto',
+   title: 'Modelle',
+@@ -852,9 +894,16 @@ export const de = {
+ /** Russian dictionary, checked against the English keys. */
+ export const ru = {
+   nav: 'Модели',
++  authorizationHint: 'Используйте учётную запись ChatGPT. Импорт использует локальную сессию Codex / ChatGPT Desktop — сохраняйте вход в этом приложении.',
++  authorizationSignIn: 'Войти через ChatGPT',
++  authorizationImport: 'Импорт из Codex / ChatGPT Desktop',
++  authorizationWaiting: 'Ожидание авторизации…',
++  authorizationOpen: 'Открыть вход в ChatGPT',
++  authorizationContinue: 'Продолжить',
++  authorizationFailed: 'Не удалось авторизоваться. Попробуйте ещё раз.',
+   deepSeekAccount: 'DeepSeek Аккаунт',
+   title: 'Модели',
+-  intro: 'Введите ключи API, чтобы использовать модели следующих поставщиков.',
++  intro: 'Подключите провайдера через ключ API или доступный вход в учётную запись.',
+   edit: 'Редактировать',
+   editProvider: 'Редактировать {provider}',
+   remove: 'Удалить',
+@@ -992,6 +1041,13 @@ export const ru = {
+ 
+ /** Portuguese dictionary, checked against the English keys. */
+ export const pt = {
++  authorizationHint: 'Use sua conta ChatGPT. A importação reutiliza a sessão local do Codex / ChatGPT Desktop; mantenha esse aplicativo conectado.',
++  authorizationSignIn: 'Entrar com ChatGPT',
++  authorizationImport: 'Importar do Codex / ChatGPT Desktop',
++  authorizationWaiting: 'Aguardando autorização…',
++  authorizationOpen: 'Abrir login do ChatGPT',
++  authorizationContinue: 'Continuar',
++  authorizationFailed: 'A autorização falhou. Tente novamente.',
+   nav: 'Modelos',
+   deepSeekAccount: 'DeepSeek Conta',
+   title: 'Modelos',
+diff --git a/packages/client/ui-settings-models/src/client/operations.ts b/packages/client/ui-settings-models/src/client/operations.ts
+index d8c5d0ac99..5367bcb517 100644
+--- a/packages/client/ui-settings-models/src/client/operations.ts
++++ b/packages/client/ui-settings-models/src/client/operations.ts
+@@ -9,8 +9,28 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
+ import type {
+   LlmDiscoveredModel, LlmModelDiscoveryRequest,
+   SettingsNamespaceView, SettingsPathOpView,
++  RemoteResult,
+ } from '@deepseek-ai/dsh-api-remotes/client'
+ 
++type AuthorizationRemote = ClientContext['remote']['authorizationBrowser']
++
++async function authorizationValue<T>(request: Promise<RemoteResult<T>>): Promise<T> {
++  const result = await request
++  if (!result.ok) throw new Error(result.error.message)
++  return result.value
++}
++
++/** Bind only the account actions consumed by a provider card. */
++function createAuthorizationOperations(ctx: ClientContext) {
++  return {
++    describe: (key: Parameters<AuthorizationRemote['describe']>[0]) => authorizationValue(ctx.remote.authorizationBrowser.describe(key)),
++    start: (...args: Parameters<AuthorizationRemote['start']>) => authorizationValue(ctx.remote.authorizationBrowser.start(...args)),
++    read: (...args: Parameters<AuthorizationRemote['read']>) => authorizationValue(ctx.remote.authorizationBrowser.read(...args)),
++    answer: (...args: Parameters<AuthorizationRemote['answer']>) => authorizationValue(ctx.remote.authorizationBrowser.answer(...args)),
++    cancel: (...args: Parameters<AuthorizationRemote['cancel']>) => authorizationValue(ctx.remote.authorizationBrowser.cancel(...args)),
++  }
++}
++
+ /** What one namespace write answered. */
+ export type SettingsWriteOutcome =
+   /** Committed; the view carries the stored user subtree and the new revision. */
+@@ -32,6 +52,8 @@ export type ModelDiscoveryOutcome =
+ 
+ /** The Host operations the Models page and its cards invoke. */
+ export interface ModelsOperations {
++  /** Browser sign-in, absent in compositions without account authorization. */
++  authorization?: ReturnType<typeof createAuthorizationOperations>
+   /**
+    * Store one credential literal under its reference.
+    * @param ref - credential reference name.
+@@ -75,6 +97,7 @@ export interface ModelsOperations {
+  */
+ export function createModelsOperations(ctx: ClientContext): ModelsOperations {
+   return {
++    authorization: createAuthorizationOperations(ctx),
+     storeCredential: async (ref, value) => {
+       const response = await ctx.remote.credentials.set(ref, value)
+       return response.ok ? undefined : response.error.message
+diff --git a/packages/client/ui-settings-models/src/client/store.ts b/packages/client/ui-settings-models/src/client/store.ts
+index 0877cd7da2..55261d4c29 100644
+--- a/packages/client/ui-settings-models/src/client/store.ts
++++ b/packages/client/ui-settings-models/src/client/store.ts
+@@ -24,6 +24,7 @@ const PROBE_ROUTE = '\u0000probe'
+ 
+ /** One provider row after joining the configurable directory with live routes. */
+ export interface ProviderDirectoryEntry {
++  readonly authorizationKey?: LlmConfigurableProvider['authorizationKey']
+   readonly provider: string
+   readonly displayName: string
+   readonly settingsNs: string
+@@ -54,6 +55,7 @@ export function joinProviderDirectory(
+     settingsNs: entry.settingsNs,
+     settingsPath: [...entry.settingsPath],
+     active: active.has(entry.provider),
++    ...entry.authorizationKey === undefined ? {} : { authorizationKey: entry.authorizationKey },
+     ...entry.declared === undefined ? {} : { declared: entry.declared },
+     ...entry.defaultBaseURL === undefined ? {} : { defaultBaseURL: entry.defaultBaseURL },
+     ...entry.baseURLEnv === undefined ? {} : { baseURLEnv: entry.baseURLEnv },
+@@ -77,6 +79,8 @@ export function joinProviderDirectory(
+ 
+ /** One provider row the page renders. */
+ export interface ProviderRow {
++  /** Presence of the provider's stored account grant, without its secret values. */
++  authorizationConfigured?: boolean
+   /** Account route has usable credentials for the configured inference origin. */
+   accountAvailable?: boolean
+   /** The directory entry (route id, display name, settings address, live state). */
+@@ -273,6 +277,11 @@ export class ModelsSettingsStore {
+     }
+     const refs = [...new Set(rows.filter(row => row.entry.provider !== 'deepseek-account').flatMap(row =>
+       row.apiKeyEnv === undefined ? [deriveKeyRef(row.entry.provider), ...row.entry.nativeAuth?.env ?? []] : [row.apiKeyEnv]))]
++    await Promise.all(rows.map(async (row) => {
++      if (row.entry.authorizationKey === undefined) return
++      const result = await this.ctx.remote.authorizationBrowser.describe(row.entry.authorizationKey)
++      row.authorizationConfigured = result.ok && result.value.configured
++    }))
+     const credentials: Record<string, CredentialInfo> = {}
+     let credentialError: string | null = null
+     // credentials.describe accepts at most 64 references per request.
+@@ -341,6 +350,7 @@ export class ModelsSettingsStore {
+ export function providerUsable(row: ProviderRow): boolean {
+   if (!row.entry.active) return false
+   if (row.entry.provider === 'deepseek-account') return row.accountAvailable === true
++  if (row.entry.authorizationKey !== undefined && row.apiKeyEnv === undefined) return row.authorizationConfigured === true
+   if (row.apiKeyEnv === undefined) return true
+   return row.credential?.configured === true
+ }
+diff --git a/packages/client/ui-settings-plugin-inventory/tsconfig.json b/packages/client/ui-settings-plugin-inventory/tsconfig.json
+index 7f4d2516c2..cbe226ecd6 100644
+--- a/packages/client/ui-settings-plugin-inventory/tsconfig.json
++++ b/packages/client/ui-settings-plugin-inventory/tsconfig.json
+@@ -24,7 +24,7 @@
+       "path": "../ui-settings/tsconfig.client.json"
+     },
+     {
+-      "path": "../ui-agent-preset"
++      "path": "../ui-agent-preset/tsconfig.client.json"
+     },
+     {
+       "path": "../../preset/agent-preset-registry"
+diff --git a/packages/context/agent-instructions/README.i18n.yaml b/packages/context/agent-instructions/README.i18n.yaml
+index 4e32e2bec5..e2a3f3df57 100644
+--- a/packages/context/agent-instructions/README.i18n.yaml
++++ b/packages/context/agent-instructions/README.i18n.yaml
+@@ -15,8 +15,8 @@
+   en: d152484eb41ac6b4
+   zh: 09388d293f9be9cb
+ /deepseek-ai-dsh-agent-instructions/use-this-package:
+-  en: a6f5c0d19634d0e9
+-  zh: 74c88e1f76381a30
++  en: 23ffaf566cdb01ba
++  zh: dad914ad45570468
+ /deepseek-ai-dsh-agent-instructions/use-this-package/what-the-agent-gets:
+   en: 1435be3e04948c50
+   zh: a3946e05a9a221dd
+diff --git a/packages/context/agent-instructions/README.md b/packages/context/agent-instructions/README.md
+index 49a66930d6..4ae7a2bdbe 100644
+--- a/packages/context/agent-instructions/README.md
++++ b/packages/context/agent-instructions/README.md
+@@ -25,6 +25,8 @@ English | [中文](README.zh.md)
+ <a id="use-this-package"></a>
+ ## Use this package
+ 
++`GlobalAgentInstructions` is a separate Host service mounted by the [agent settings UI](../../client/ui-agent-preset/README.md). Its owner-only `globalAgentInstructions/read` and `globalAgentInstructions/save` methods edit only `$DSH_HOME/AGENTS.md`, using SHA-256 digests to reject stale saves and an atomic file replacement under a writer lock. Missing files read as empty with a null digest; an empty save clears the instructions. The editor accepts regular UTF-8 files up to the default 1 MiB source limit and refuses symlinks. It does not mount another instruction loader, change a preset, or bypass the existing per-chain context budget. Instruction text remains durable user context rather than replacing the system prompt.
++
+ Changing the Session's working directory reloads the applicable project instruction chain before the next request.
+ 
+ Mount this plugin when agents should work from the workspace's own instruction files. `dsh-base` already includes it with a 65,536-byte budget for each instruction chain, so base-backed profiles only need to replace the row when they want another `maxBytes`; providerless trees load nothing until a filesystem provider is present.
+diff --git a/packages/context/agent-instructions/README.zh.md b/packages/context/agent-instructions/README.zh.md
+index b584ccac1f..2d91e9184b 100644
+--- a/packages/context/agent-instructions/README.zh.md
++++ b/packages/context/agent-instructions/README.zh.md
+@@ -25,6 +25,8 @@ kind: "package-reference"
+ <a id="use-this-package"></a>
+ ## 使用本包
+ 
++`GlobalAgentInstructions` 是由 [Agent 设置界面](../../client/ui-agent-preset/README.zh.md) 挂载的独立 Host 服务。仅限所有者访问的 `globalAgentInstructions/read` 和 `globalAgentInstructions/save` 方法只编辑 `$DSH_HOME/AGENTS.md`，通过 SHA-256 摘要拒绝过期版本，并在写锁保护下原子替换文件。不存在的文件返回空文本和 null 摘要；保存空文本可清空指令。编辑器接受默认 1 MiB 源文件限制以内的普通 UTF-8 文件，拒绝符号链接。它不会挂载第二个指令加载器、修改预设或绕过现有的逐链上下文预算。指令文本仍作为持久用户上下文加入，而不是替换系统提示词。
++
+ 切换 Session 工作目录后，下一次请求前会重新加载适用的项目指令链。
+ 
+ 当 agent 需要依据工作区自身的指令文件工作时，挂载此插件。`dsh-base` 已包含它，并为每条指令链给予 65,536 字节预算，因此基于 base 的 profile 仅在需要其他 `maxBytes` 时替换该配置行；没有文件系统提供方的树加载不到任何内容，直到提供方出现。
+diff --git a/packages/context/agent-instructions/package.json b/packages/context/agent-instructions/package.json
+index 21adadf94f..4b4629b746 100644
+--- a/packages/context/agent-instructions/package.json
++++ b/packages/context/agent-instructions/package.json
+@@ -18,6 +18,18 @@
+       "types": "./lib/types/index.d.ts",
+       "default": "./lib/index.js"
+     },
++    "./types": {
++      "types": "./lib/types/types.d.ts",
++      "default": "./lib/types/types.js"
++    },
++    "./typert": {
++      "types": "./lib/typert.host.d.ts",
++      "default": "./lib/typert.host.js"
++    },
++    "./remote": {
++      "types": "./lib/typert.remote-client.d.ts",
++      "default": "./lib/typert.remote-client.js"
++    },
+     "./src/*": "./src/*",
+     "./package.json": "./package.json",
+     "./locale/*.json": "./locale/*.json"
+@@ -25,7 +37,12 @@
+   "files": [
+     "locale/*.json",
+     "lib/index.js",
+-    "lib/types/**/*.d.ts"
++    "lib/types/**/*.d.ts",
++    "lib/types/types.js",
++    "lib/typert.host.js",
++    "lib/typert.host.d.ts",
++    "lib/typert.remote-client.js",
++    "lib/typert.remote-client.d.ts"
+   ],
+   "license": "MIT",
+   "peerDependencies": {
+@@ -39,8 +56,11 @@
+     "@deepseek-ai/dsh-working-directory": "workspace:*"
+   },
+   "dependencies": {
++    "@deepseek-ai/dsh-atomic-write": "workspace:*",
++    "@deepseek-ai/dsh-typert-protocol": "workspace:*",
+     "@deepseek-ai/dsh-util-values": "workspace:*",
+-    "@deepseek-ai/schemastery": "workspace:~"
++    "@deepseek-ai/schemastery": "workspace:~",
++    "zod": "4.4.3"
+   },
+   "devDependencies": {
+     "@deepseek-ai/cordis": "workspace:~",
+diff --git a/packages/context/agent-instructions/src/config.ts b/packages/context/agent-instructions/src/config.ts
+index 5ae3c3454c..1cdb5b556e 100644
+--- a/packages/context/agent-instructions/src/config.ts
++++ b/packages/context/agent-instructions/src/config.ts
+@@ -11,7 +11,8 @@ import { resolveAgentsHome, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+ const DEFAULT_PROJECT_ROOT_MARKERS = ['.git'] as const
+ const DEFAULT_INSTRUCTION_FILE_CANDIDATES = ['AGENTS.md', 'CLAUDE.md'] as const
+ const DEFAULT_LOCAL_INSTRUCTION_FILE_CANDIDATES = ['AGENTS.local.md', 'CLAUDE.local.md'] as const
+-const DEFAULT_MAX_SOURCE_BYTES = 1_048_576
++/** Default source limit shared with the global instruction editor. */
++export const DEFAULT_MAX_SOURCE_BYTES = 1_048_576
+ const RESERVED_PATH_SEGMENTS = new Set(['', '.', '..'])
+ 
+ /** User-facing workspace instruction loader configuration. */
+diff --git a/packages/context/agent-instructions/src/index.ts b/packages/context/agent-instructions/src/index.ts
+index ec752e0715..a8d45fb5d1 100644
+--- a/packages/context/agent-instructions/src/index.ts
++++ b/packages/context/agent-instructions/src/index.ts
+@@ -9,6 +9,9 @@
+  * @module @deepseek-ai/dsh-agent-instructions
+  */
+ 
++export { GlobalAgentInstructions } from './settings.ts'
++export type { GlobalInstructionsDocument, GlobalInstructionsResult } from './types.ts'
++
+ import type {} from '@deepseek-ai/dsh-working-directory'
+ import type { Context } from '@deepseek-ai/cordis'
+ import { isDeepStrictEqual } from 'node:util'
+diff --git a/packages/context/agent-instructions/tsconfig.json b/packages/context/agent-instructions/tsconfig.json
+index f8940375c5..6831b55b9c 100644
+--- a/packages/context/agent-instructions/tsconfig.json
++++ b/packages/context/agent-instructions/tsconfig.json
+@@ -8,6 +8,8 @@
+     "src"
+   ],
+   "references": [
++    { "path": "../../util/atomic-write" },
++    { "path": "../../typert/protocol" },
+     {
+       "path": "../../../vendor/cordis"
+     },
+diff --git a/packages/credentials/authorization/README.i18n.yaml b/packages/credentials/authorization/README.i18n.yaml
+index 330417765c..eb5f84308a 100644
+--- a/packages/credentials/authorization/README.i18n.yaml
++++ b/packages/credentials/authorization/README.i18n.yaml
+@@ -15,8 +15,8 @@
+   en: d152484eb41ac6b4
+   zh: 09388d293f9be9cb
+ /deepseek-ai-dsh-authorization/use-this-package:
+-  en: 38c0a8c7c565fdd7
+-  zh: 67c5de61c8d0e5ad
++  en: 1240ff98ca60ba35
++  zh: 706d6d32e75d37a0
+ /deepseek-ai-dsh-authorization/use-this-package/when-to-use-it:
+   en: 9699cf81f0c755f3
+   zh: fddb3b9005212ba6
+diff --git a/packages/credentials/authorization/README.md b/packages/credentials/authorization/README.md
+index ee69135f1f..b7d4fa44ec 100644
+--- a/packages/credentials/authorization/README.md
++++ b/packages/credentials/authorization/README.md
+@@ -25,6 +25,8 @@ English | [中文](README.zh.md)
+ <a id="use-this-package"></a>
+ ## Use this package
+ 
++The `authorizationBrowser` Remote namespace carries registered flows to owner-authenticated browser peers: `describe` reports methods and stored presence, `start` returns an attempt handle, `read` reports the latest notice/prompt, `answer` resolves that exact prompt, and `cancel` withdraws the attempt. Handles belong to their starting Peer; disconnect, service disposal, and a ten-minute deadline cancel abandoned work. Terminal reads consume the handle. Credential values never return through these methods.
++
+ This package is the part of the product that obtains credentials a human must hand over: a plugin registers the flow that knows how to get its own credential, and any surface can run an attempt and show the human what to do. The common path is explicit — register a flow for each credential your plugin holds, then start attempts from the surface the human is looking at.
+ 
+ ### When to use it
+diff --git a/packages/credentials/authorization/README.zh.md b/packages/credentials/authorization/README.zh.md
+index c05f4baea8..e17ed1cf2a 100644
+--- a/packages/credentials/authorization/README.zh.md
++++ b/packages/credentials/authorization/README.zh.md
+@@ -25,6 +25,8 @@ kind: "package-reference"
+ <a id="use-this-package"></a>
+ ## 使用本包
+ 
++`authorizationBrowser` Remote 命名空间向已认证的 owner 浏览器 Peer 提供注册流程：`describe` 返回方法与凭据是否存在，`start` 返回尝试句柄，`read` 返回最新 notice/prompt，`answer` 回答对应的问题，`cancel` 撤销尝试。句柄归发起它的 Peer 所有；断线、服务释放或十分钟超时会取消未完成的工作。读取终态会消费句柄。这些方法从不返回凭据值。
++
+ 本包是产品中负责获取「必须由人交出来」的凭据的部分：插件注册一个知道如何取得自己那份凭据的 flow，任何界面都能发起尝试并向人展示该做什么。常用路径是显式的——为你插件持有的每个凭据注册一个 flow，然后从人正看着的那个界面发起尝试。
+ 
+ ### 何时使用
+diff --git a/packages/credentials/authorization/package.json b/packages/credentials/authorization/package.json
+index 24f1c1c1ca..8bf5439a42 100644
+--- a/packages/credentials/authorization/package.json
++++ b/packages/credentials/authorization/package.json
+@@ -18,6 +18,14 @@
+       "types": "./lib/types/index.d.ts",
+       "default": "./lib/index.js"
+     },
++    "./typert": {
++      "types": "./lib/typert.host.d.ts",
++      "default": "./lib/typert.host.js"
++    },
++    "./remote": {
++      "types": "./lib/typert.remote-client.d.ts",
++      "default": "./lib/typert.remote-client.js"
++    },
+     "./types": {
+       "types": "./lib/types/types.d.ts",
+       "default": "./lib/types/types.js"
+@@ -30,7 +38,11 @@
+     "locale/*.json",
+     "lib/index.js",
+     "lib/types/**/*.js",
+-    "lib/types/**/*.d.ts"
++    "lib/types/**/*.d.ts",
++    "lib/typert.host.js",
++    "lib/typert.host.d.ts",
++    "lib/typert.remote-client.js",
++    "lib/typert.remote-client.d.ts"
+   ],
+   "license": "MIT",
+   "peerDependencies": {
+@@ -42,5 +54,10 @@
+     "@deepseek-ai/dsh-credentials": "workspace:*",
+     "@deepseek-ai/dsh-llm": "workspace:*",
+     "@deepseek-ai/cordis": "workspace:~"
++  },
++  "dependencies": {
++    "@deepseek-ai/dsh-brand": "workspace:*",
++    "@deepseek-ai/dsh-typert-protocol": "workspace:*",
++    "zod": "4.4.3"
+   }
+ }
+diff --git a/packages/credentials/authorization/src/index.ts b/packages/credentials/authorization/src/index.ts
+index f54e04896a..b073cef5ff 100644
+--- a/packages/credentials/authorization/src/index.ts
++++ b/packages/credentials/authorization/src/index.ts
+@@ -29,6 +29,8 @@
+ import { Context, Service } from '@deepseek-ai/cordis'
+ import type { CredentialKey, CredentialRecord } from '@deepseek-ai/dsh-credentials'
+ import { HarnessError } from '@deepseek-ai/dsh-llm'
++import { AuthorizationBrowser } from './browser.ts'
++export { AuthorizationBrowser } from './browser.ts'
+ 
+ import type {
+   AuthorizationEntry, AuthorizationMethod, AuthorizationNotice, AuthorizationOutcome, AuthorizationPrompt,
+@@ -195,6 +197,7 @@ export class AuthorizationService extends Service {
+ 
+   constructor(ctx: Context) {
+     super(ctx, 'authorization')
++    ctx.plugin(AuthorizationBrowser)
+   }
+ 
+   /**
+diff --git a/packages/credentials/authorization/src/types.ts b/packages/credentials/authorization/src/types.ts
+index 32e55615c2..6c6d07a83e 100644
+--- a/packages/credentials/authorization/src/types.ts
++++ b/packages/credentials/authorization/src/types.ts
+@@ -6,6 +6,30 @@
+  */
+ 
+ import type { CredentialKey } from '@deepseek-ai/dsh-credentials/types'
++import type { Branded } from '@deepseek-ai/dsh-brand'
++
++/** Browser-owned authorization attempt handle. */
++export type AuthorizationAttemptId = Branded<'AuthorizationAttemptId'>
++/** Identifies the exact question an authorization answer belongs to. */
++export type AuthorizationPromptId = Branded<'AuthorizationPromptId'>
++
++/** A prompt with no AbortSignal or callback on the wire. */
++export interface BrowserAuthorizationPrompt {
++  id: AuthorizationPromptId
++  kind: 'text' | 'secret' | 'select'
++  message: string
++  placeholder?: string
++  options?: readonly AuthorizationPromptOption[]
++}
++
++/** Public progress of one browser-owned attempt; credentials never appear here. */
++export interface BrowserAuthorizationView {
++  id: AuthorizationAttemptId
++  status: 'running' | 'authorized' | 'cancelled' | 'failed'
++  notice?: AuthorizationNotice
++  prompt?: BrowserAuthorizationPrompt
++  error?: string
++}
+ 
+ /** One way a flow can obtain its credential, named by the flow that offers it. */
+ export interface AuthorizationMethod {
+diff --git a/packages/credentials/authorization/tsconfig.json b/packages/credentials/authorization/tsconfig.json
+index 414fd879c6..9db24fccb6 100644
+--- a/packages/credentials/authorization/tsconfig.json
++++ b/packages/credentials/authorization/tsconfig.json
+@@ -8,6 +8,8 @@
+     "src"
+   ],
+   "references": [
++    { "path": "../../util/brand" },
++    { "path": "../../typert/protocol" },
+     {
+       "path": "../../../vendor/cosmokit"
+     },
+diff --git a/packages/experimental/liveshare/src/endpoint-classification.ts b/packages/experimental/liveshare/src/endpoint-classification.ts
+index 96ca27324d..1e1ab7c0e1 100644
+--- a/packages/experimental/liveshare/src/endpoint-classification.ts
++++ b/packages/experimental/liveshare/src/endpoint-classification.ts
+@@ -82,6 +82,11 @@ export const VIEWER_ENDPOINT_CLASSES = {
+   // No reader role names these, so the conservative class is owner-only. A share's method policy
+   // decides whether one installed plugin's method reaches its viewers; this table only decides what
+   // the core share roles grant.
++  'authorizationBrowser/answer': 'owner-only',
++  'authorizationBrowser/cancel': 'owner-only',
++  'authorizationBrowser/describe': 'owner-only',
++  'authorizationBrowser/read': 'owner-only',
++  'authorizationBrowser/start': 'owner-only',
+   'account/ackBonusNotified': 'owner-only', // owner account and sign-in; the served page never reads it
+   'account/cancelSignIn': 'owner-only', // owner account and sign-in; the served page never reads it
+   'account/getBalance': 'owner-only', // owner account and sign-in; the served page never reads it
+@@ -218,6 +223,8 @@ export const VIEWER_ENDPOINT_CLASSES = {
+   'agentPresets/list': 'owner-only', // owner agent presets
+   'agentPresets/read': 'owner-only', // owner agent presets
+   'agentPresets/select': 'owner-only', // owner agent presets
++  'globalAgentInstructions/read': 'owner-only', // owner global instructions
++  'globalAgentInstructions/save': 'owner-only', // owner global instructions
+   'agentTeams/setEnabled': 'owner-only', // owner Team mode
+   'schedule/catalog': 'owner-only', // owner schedules
+   'schedule/create': 'owner-only', // owner schedules
+diff --git a/packages/llm/llm-pi-ai/README.i18n.yaml b/packages/llm/llm-pi-ai/README.i18n.yaml
+index ac4a8c4bd6..a11a7d6e00 100644
+--- a/packages/llm/llm-pi-ai/README.i18n.yaml
++++ b/packages/llm/llm-pi-ai/README.i18n.yaml
+@@ -24,8 +24,8 @@
+   en: 12d3d1506c72ac8b
+   zh: d966efb555110713
+ /deepseek-ai-dsh-llm-pi-ai/use-this-package/sign-in-to-a-provider:
+-  en: c36f66438638ae08
+-  zh: 066a2fc4cb97c86f
++  en: a78ea983551812e3
++  zh: 18d35d60bc0b9c83
+ /deepseek-ai-dsh-llm-pi-ai/use-this-package/resolve-the-model-catalog:
+   en: 376f83206858b601
+   zh: 38bb6993609c96a6
+diff --git a/packages/llm/llm-pi-ai/README.md b/packages/llm/llm-pi-ai/README.md
+index 2b1b28395f..2f1e94d806 100644
+--- a/packages/llm/llm-pi-ai/README.md
++++ b/packages/llm/llm-pi-ai/README.md
+@@ -96,6 +96,8 @@ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-a
+ 
+ ### Sign in to a provider
+ 
++The `openai-codex` route appears as **openai-login** in the Models provider picker. Its browser OAuth flow uses an independent ChatGPT sign-in; `codex-import` instead validates the file-backed Codex / ChatGPT Desktop session in `<CODEX_HOME>/auth.json` (default `~/.codex/auth.json`) and stores only a `codex-auth-file` reference. Each imported-session request rereads the access token and checks its expiry. Codex owns refresh; the Harness neither copies its refresh token nor modifies its authorization file. Expired, missing, keyring-only, and malformed sessions require signing in here or renewing the source application's file-backed session.
++
+ A provider pi-ai ships a login for can be signed into through the harness authorization seam: the flow offers OAuth or an interactive key prompt (a key is typed into pi-ai's own login prompt, not into the settings form), and the resulting credential is stored in the harness credential store at `llm-pi-ai/<provider id>`. The stored sign-in authenticates its route beneath any `apiKeyEnv` override and refreshes itself under the store's cross-process lock; signing out deletes the stored record. A hand-declared route key outside the record grammar — a lowercase hyphenated identifier — cannot be signed into, because a record write for it refuses with `LlmError('UNSTORABLE_PROVIDER_ID')`; such a route authenticates through `apiKeyEnv` or ambient provider settings instead.
+ 
+ ### Resolve the model catalog
+diff --git a/packages/llm/llm-pi-ai/README.zh.md b/packages/llm/llm-pi-ai/README.zh.md
+index 0a717288d7..65e6cec462 100644
+--- a/packages/llm/llm-pi-ai/README.zh.md
++++ b/packages/llm/llm-pi-ai/README.zh.md
+@@ -96,6 +96,8 @@ kind: "package-reference"
+ 
+ ### 登录提供方
+ 
++`openai-codex` 路由在 Models 提供方选择器中显示为 **openai-login**。浏览器 OAuth 流程创建独立的 ChatGPT 登录；`codex-import` 则验证 `<CODEX_HOME>/auth.json`（默认 `~/.codex/auth.json`）中的 Codex / ChatGPT Desktop 文件会话，仅保存 `codex-auth-file` 引用。每次请求都会重新读取 access token 并检查有效期。刷新由 Codex 负责；Harness 不复制 refresh token，也不修改源授权文件。会话已过期、缺失、仅保存在密钥环或格式错误时，需要在此登录，或让源应用更新文件会话。
++
+ pi-ai 提供登录的提供方可以通过 harness 授权 seam 登录：流程提供 OAuth 或交互式密钥提示（密钥键入 pi-ai 自己的登录提示，而非设置表单），得到的凭据存储在 harness 凭据存储的 `llm-pi-ai/<provider id>` 记录中。存储的登录在其路由的 `apiKeyEnv` 覆盖之下完成认证，并在存储的跨进程锁下自行刷新；退出登录即删除存储记录。落在记录文法之外——小写连字符标识符——的手工声明路由键无法登录，因为对它的记录写入会以 `LlmError('UNSTORABLE_PROVIDER_ID')` 拒绝；这类路由改用 `apiKeyEnv` 或提供方 ambient 设置认证。
+ 
+ ### 解析模型目录
+diff --git a/packages/llm/llm-pi-ai/src/auth.ts b/packages/llm/llm-pi-ai/src/auth.ts
+index 3d70de9815..c115f14911 100644
+--- a/packages/llm/llm-pi-ai/src/auth.ts
++++ b/packages/llm/llm-pi-ai/src/auth.ts
+@@ -19,6 +19,7 @@ import {
+ import type { CredentialKey, CredentialProvider, CredentialRecord } from '@deepseek-ai/dsh-credentials'
+ import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
+ import { LlmError } from '@deepseek-ai/dsh-llm'
++import { isCodexFileGrant, readCodexCredential } from './codex-import.ts'
+ 
+ /**
+  * The record scope every credential this adapter family stores is written
+@@ -144,7 +145,9 @@ export function credentialStoreFrom(ctx: Context): CredentialStore {
+       const credentials = ctx.get('credentials')
+       if (credentials === undefined) return undefined
+       if (!isCredentialKeySegment(providerId)) return undefined
+-      return toPiCredential(await credentials.readRecord(recordKeyFor(providerId)))
++      const record = await credentials.readRecord(recordKeyFor(providerId))
++      return providerId === 'openai-codex' && record?.kind === 'grant' && isCodexFileGrant(record.payload)
++        ? readCodexCredential(ctx) : toPiCredential(record)
+     },
+     async list(): Promise<readonly CredentialInfo[]> {
+       const stored = await ctx.get('credentials')?.listRecords() ?? []
+diff --git a/packages/llm/llm-pi-ai/src/config.ts b/packages/llm/llm-pi-ai/src/config.ts
+index 9de6c4416e..00af9fed10 100644
+--- a/packages/llm/llm-pi-ai/src/config.ts
++++ b/packages/llm/llm-pi-ai/src/config.ts
+@@ -494,10 +494,8 @@ export function resolveProfiles(
+     if (defaultInput.length === 0) {
+       throw new Error(`llm-pi-ai: provider "${provider}" defaultInput must name at least one modality`)
+     }
+-    // The route key, not the installed provider's own name: the directory has
+-    // always shown route keys, and a catalog route must not silently rename
+-    // itself on every configuration surface just because it gained a profile.
+-    const displayName = source.displayName ?? provider
++    // Keep the account sign-in label consistent between dormant and configured routes.
++    const displayName = source.displayName ?? (provider === 'openai-codex' ? 'openai-login' : provider)
+     let catalog: RouteCatalog | undefined
+     let piProvider: Provider | undefined
+     let catalogError: string | undefined
+diff --git a/packages/llm/llm-pi-ai/src/index.ts b/packages/llm/llm-pi-ai/src/index.ts
+index 5a53e7106a..d7d0581181 100644
+--- a/packages/llm/llm-pi-ai/src/index.ts
++++ b/packages/llm/llm-pi-ai/src/index.ts
+@@ -65,7 +65,7 @@ import type { AdapterRegistrationHandle, DirectoryRegistrationHandle, LlmConfigu
+ import type {} from '@deepseek-ai/dsh-fs'
+ import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
+ import { PiAiAdapter } from './adapter.ts'
+-import { authContextFrom, credentialStoreFrom } from './auth.ts'
++import { authContextFrom, credentialStoreFrom, recordKeyFor } from './auth.ts'
+ import { catalogProvider, catalogProviderIds } from './catalog.ts'
+ import { assertServiceable, Config, resolveProfiles } from './config.ts'
+ import type { ResolvedPiAiProviderProfile } from './config.ts'
+@@ -155,7 +155,8 @@ function directoryEntries(
+     const installed = catalogProvider(provider)
+     entries.set(provider, {
+       provider,
+-      displayName,
++      displayName: provider === 'openai-codex' && displayName === provider ? 'openai-login' : displayName,
++      ...provider === 'openai-codex' ? { authorizationKey: recordKeyFor(provider) } : {},
+       settingsNs,
+       settingsPath: ['providers', provider],
+       // Membership of the installed catalog, not of the settings document:
+diff --git a/packages/llm/llm-pi-ai/src/login.ts b/packages/llm/llm-pi-ai/src/login.ts
+index f7f055dab6..db06c0a7dd 100644
+--- a/packages/llm/llm-pi-ai/src/login.ts
++++ b/packages/llm/llm-pi-ai/src/login.ts
+@@ -15,6 +15,7 @@ import { catalogProvider, catalogProviderIds } from './catalog.ts'
+ import { recordKeyFor } from './auth.ts'
+ import type { PiAiAuthInjection } from './adapter.ts'
+ import { createModels } from './models.ts'
++import { CODEX_FILE_GRANT, readCodexCredential } from './codex-import.ts'
+ 
+ /**
+  * Catalog providers whose OAuth login this adapter does not offer. pi-ai's Sign
+@@ -41,6 +42,7 @@ function loginMethods(provider: Provider | undefined): AuthorizationMethod[] {
+   const methods: AuthorizationMethod[] = []
+   const oauth = provider === undefined || UNSERVED_OAUTH.has(provider.id) ? undefined : provider.auth.oauth
+   if (oauth !== undefined) methods.push({ id: 'oauth', label: oauth.loginLabel ?? oauth.name })
++  if (provider?.id === 'openai-codex') methods.push({ id: 'codex-import', label: 'Import from Codex / ChatGPT Desktop' })
+   const apiKey = provider?.auth.apiKey
+   if (apiKey?.login !== undefined) methods.push({ id: 'api-key', label: apiKey.name })
+   return methods
+@@ -151,6 +153,11 @@ export function registerPiAiFlows(ctx: Context, auth: PiAiAuthInjection): void {
+       label: provider.name,
+       methods: [first, ...rest],
+       async run(session) {
++        if (providerId === 'openai-codex' && session.method === 'codex-import') {
++          await readCodexCredential(ctx)
++          await session.commit({ kind: 'grant', payload: { source: CODEX_FILE_GRANT } })
++          return
++        }
+         // A collection of its own, holding only the provider being signed
+         // into: login is not serving requests, and the credential it produces
+         // lands in the shared store either way.
+@@ -164,7 +171,9 @@ export function registerPiAiFlows(ctx: Context, auth: PiAiAuthInjection): void {
+         await models.login(providerId, type, {
+           signal: session.signal,
+           notify: (event) => { relay(event, session) },
+-          prompt: prompt => session.prompt(restate(prompt)),
++          prompt: prompt => providerId === 'openai-codex' && prompt.type === 'select'
++            && prompt.options.some(option => option.id === 'browser')
++            ? Promise.resolve('browser') : session.prompt(restate(prompt)),
+         })
+       },
+     })
+diff --git a/packages/llm/llm-pi-ai/tests/login.spec.ts b/packages/llm/llm-pi-ai/tests/login.spec.ts
+index a719bd027a..076686052f 100644
+--- a/packages/llm/llm-pi-ai/tests/login.spec.ts
++++ b/packages/llm/llm-pi-ai/tests/login.spec.ts
+@@ -89,7 +89,10 @@ describe('pi-ai login flows', () => {
+     // The OAuth-only provider is exactly the case this exists for: nothing
+     // else could ever configure it.
+     expect(offered.find(entry => entry.key === CODEX)?.methods)
+-      .toEqual([{ id: 'oauth', label: expect.stringContaining('ChatGPT') as string }])
++      .toEqual([
++        { id: 'oauth', label: expect.stringContaining('ChatGPT') as string },
++        { id: 'codex-import', label: 'Import from Codex / ChatGPT Desktop' },
++      ])
+     // A provider offering both keeps both, the subscription login first.
+     expect(offered.find(entry => entry.key === recordKeyFor('anthropic'))?.methods.map(one => one.id))
+       .toEqual(['oauth', 'api-key'])
+diff --git a/packages/llm/llm/src/types.ts b/packages/llm/llm/src/types.ts
+index 8a48b89895..43b906fee6 100644
+--- a/packages/llm/llm/src/types.ts
++++ b/packages/llm/llm/src/types.ts
+@@ -250,6 +250,8 @@ export type ModelModality = ModelModalityMap[keyof ModelModalityMap]
+  * provider alongside its live/dormant state.
+  */
+ export interface LlmConfigurableProvider {
++  /** Stored-account flow offered by this adapter, when browser sign-in is supported. */
++  authorizationKey?: Branded<'CredentialKey'>
+   /** Provider route key this entry activates when configured. */
+   provider: string
+   /** Human-readable provider name for configuration surfaces. */
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index e6ccbecbec..a53a8e226e 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -1486,6 +1486,9 @@ importers:
+       '@deepseek-ai/dsh-agent':
+         specifier: workspace:*
+         version: link:../../core/agent
++      '@deepseek-ai/dsh-agent-instructions':
++        specifier: workspace:*
++        version: link:../../context/agent-instructions
+       '@deepseek-ai/dsh-agent-preset-registry':
+         specifier: workspace:*
+         version: link:../../preset/agent-preset-registry
+@@ -1516,6 +1519,9 @@ importers:
+       '@deepseek-ai/dsh-api-workspace-files':
+         specifier: workspace:*
+         version: link:../workspace-files
++      '@deepseek-ai/dsh-authorization':
++        specifier: workspace:*
++        version: link:../../credentials/authorization
+       '@deepseek-ai/dsh-client-connection':
+         specifier: workspace:*
+         version: link:../../client/connection
+@@ -3683,6 +3689,10 @@ importers:
+         version: 4.5.7(@types/react@18.3.31)(immer@10.2.0)(react@18.3.1)
+ 
+   packages/client/ui-agent-preset:
++    dependencies:
++      '@deepseek-ai/dsh-agent-instructions':
++        specifier: workspace:*
++        version: link:../../context/agent-instructions
+     devDependencies:
+       '@deepseek-ai/cordis':
+         specifier: workspace:~
+@@ -7460,12 +7470,21 @@ importers:
+ 
+   packages/context/agent-instructions:
+     dependencies:
++      '@deepseek-ai/dsh-atomic-write':
++        specifier: workspace:*
++        version: link:../../util/atomic-write
++      '@deepseek-ai/dsh-typert-protocol':
++        specifier: workspace:*
++        version: link:../../typert/protocol
+       '@deepseek-ai/dsh-util-values':
+         specifier: workspace:*
+         version: link:../../util/values
+       '@deepseek-ai/schemastery':
+         specifier: link:../../../vendor/schemastery
+         version: link:../../../vendor/schemastery
++      zod:
++        specifier: 4.4.3
++        version: 4.4.3
+     devDependencies:
+       '@deepseek-ai/cordis':
+         specifier: workspace:~
+@@ -8106,6 +8125,16 @@ importers:
+         version: link:../../interaction/user-approval
+ 
+   packages/credentials/authorization:
++    dependencies:
++      '@deepseek-ai/dsh-brand':
++        specifier: workspace:*
++        version: link:../../util/brand
++      '@deepseek-ai/dsh-typert-protocol':
++        specifier: workspace:*
++        version: link:../../typert/protocol
++      zod:
++        specifier: 4.4.3
++        version: 4.4.3
+     devDependencies:
+       '@deepseek-ai/cordis':
+         specifier: workspace:~
+diff --git a/tsconfig.base.json b/tsconfig.base.json
+index 483542be3a..6dcf94c382 100644
+--- a/tsconfig.base.json
++++ b/tsconfig.base.json
+@@ -209,6 +209,7 @@
+       "@deepseek-ai/dsh-jobs/view": ["./packages/jobs/jobs/src/view.ts"],
+       "@deepseek-ai/dsh-credentials/types": ["./packages/credentials/credentials/src/types.ts"],
+       "@deepseek-ai/dsh-authorization/types": ["./packages/credentials/authorization/src/types.ts"],
++      "@deepseek-ai/dsh-agent-instructions/types": ["./packages/context/agent-instructions/src/types.ts"],
+       "@deepseek-ai/dsh-settings/types": ["./packages/settings/settings/src/types.ts"],
+       "@deepseek-ai/dsh-api-remotes/types": ["./packages/api/remotes/src/types.ts"],
+       "@deepseek-ai/dsh-compaction/checkpoint": ["./packages/compaction/compaction/src/checkpoint.ts"],
+diff --git a/tsconfig.client.json b/tsconfig.client.json
+index 0075d223e4..4fd640aa39 100644
+--- a/tsconfig.client.json
++++ b/tsconfig.client.json
+@@ -142,7 +142,7 @@
+     { "path": "./packages/client/ui-goal" },
+     { "path": "./packages/client/ui-message-feedback" },
+     { "path": "./packages/client/ui-model-selection" },
+-    { "path": "./packages/client/ui-agent-preset" },
++    { "path": "./packages/client/ui-agent-preset/tsconfig.client.json" },
+     { "path": "./packages/client/ui-permission-presets" },
+     { "path": "./packages/client/ui-plan" },
+     { "path": "./packages/client/ui-settings-plugins" },
+diff --git a/tsconfig.host.json b/tsconfig.host.json
+index fcfa6b4612..84efef4c86 100644
+--- a/tsconfig.host.json
++++ b/tsconfig.host.json
+@@ -348,6 +348,7 @@
+     { "path": "./packages/util/lazy-require" },
+     { "path": "./packages/util/native-command" },
+     { "path": "./packages/util/home-paths" },
++    { "path": "./packages/client/ui-agent-preset/tsconfig.host.json" },
+     { "path": "./packages/client/ui-plugin-manager/tsconfig.host.json" },
+     { "path": "./packages/client/ui-trajectory/tsconfig.host.json" },
+     { "path": "./packages/util/time" },
+diff --git a/packages/client/ui-agent-preset/src/client/AgentInstructionsSection.module.css b/packages/client/ui-agent-preset/src/client/AgentInstructionsSection.module.css
+new file mode 100644
+index 0000000000..830b788fc1
+--- /dev/null
++++ b/packages/client/ui-agent-preset/src/client/AgentInstructionsSection.module.css
+@@ -0,0 +1,80 @@
++.section {
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  max-width: 720px;
++  min-width: 0;
++  color: var(--dsw-alias-label-primary);
++}
++
++.title {
++  margin: 0;
++  font-size: 18px;
++  font-weight: 500;
++}
++
++.description,
++.file,
++.feedback {
++  margin: 0;
++  font-size: 13px;
++  line-height: 1.5;
++  color: var(--dsw-alias-label-tertiary);
++}
++
++.file {
++  display: flex;
++  flex-direction: column;
++  gap: 4px;
++}
++
++.file code {
++  overflow-wrap: anywhere;
++}
++
++.label {
++  font-size: 13px;
++  font-weight: 500;
++}
++
++.editor {
++  box-sizing: border-box;
++  width: 100%;
++  min-height: 240px;
++  padding: 12px;
++  resize: vertical;
++  font-family: inherit;
++  font-size: 13px;
++  line-height: 1.6;
++  color: var(--dsw-alias-label-primary);
++  background: var(--dsw-alias-settings-card-fill);
++  border: 1px solid var(--dsw-alias-settings-card-stroke);
++  border-radius: var(--dsw-radius-lg);
++}
++
++.editor:focus-visible {
++  outline: 2px solid var(--dsw-alias-label-secondary);
++  outline-offset: 2px;
++}
++
++.editor:disabled {
++  opacity: .6;
++}
++
++.feedback {
++  min-height: 2em;
++}
++
++.feedback p {
++  margin: 0;
++}
++
++.error {
++  color: var(--dsw-alias-state-error-primary);
++}
++
++.actions {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px;
++}
+diff --git a/packages/client/ui-agent-preset/src/client/AgentInstructionsSection.tsx b/packages/client/ui-agent-preset/src/client/AgentInstructionsSection.tsx
+new file mode 100644
+index 0000000000..08310b6984
+--- /dev/null
++++ b/packages/client/ui-agent-preset/src/client/AgentInstructionsSection.tsx
+@@ -0,0 +1,61 @@
++/** Global instruction file editor, separate from the preset roster and persona. */
++import { useEffect, useId } from 'react'
++import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
++import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
++import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
++import type { InstructionEditorState } from './instructions-store.ts'
++import css from './AgentInstructionsSection.module.css'
++
++/** File actions and the remount-surviving draft supplied by this plugin. */
++export interface AgentInstructionsInjected {
++  hooks: { instructionEditor: SnapshotStore<InstructionEditorState> }
++  ensure: () => Promise<void>
++  reload: () => Promise<void>
++  save: () => Promise<void>
++  edit: (text: string) => void
++}
++
++/** Props assembled by the settings slot renderer. */
++export type AgentInstructionsProps = PropsRuntime<'settings.section'>
++  & PropsLocale<'settings.agentInstructions'> & InjectFace<AgentInstructionsInjected>
++
++/** Render the actual global AGENTS.md with explicit save and discard actions.
++ * @param props File state, operations and localized text.
++ * @returns The agent settings section.
++ */
++export function AgentInstructionsSection({ useInstructionEditor, ensure, reload, save, edit, t }: AgentInstructionsProps) {
++  const state = useInstructionEditor(value => value)
++  const id = useId()
++  useEffect(() => { void ensure() }, [ensure])
++  const dirty = state.document !== null && state.draft !== state.document.content
++  const busy = state.loading || state.saving
++  return <section className={css.section} aria-busy={busy}>
++    <h2 className={css.title}>{t('nav')}</h2>
++    <p className={css.description}>{t('intro')}</p>
++    <p className={css.description} id={`${id}-scope`}>{t('scope')}</p>
++    {state.document === null ? null : <>
++      <div className={css.file}>
++        <span>{t('file')}</span>
++        <code>{state.document.path}</code>
++      </div>
++      {state.document.digest === null ? <p className={css.description}>{t('missing')}</p> : null}
++      <label className={css.label} htmlFor={id}>{t('label')}</label>
++      <textarea id={id} className={css.editor} value={state.draft} rows={16}
++        aria-describedby={`${id}-scope ${id}-application`} spellCheck={false} disabled={busy}
++        placeholder={t('placeholder')}
++        onChange={event => { edit(event.currentTarget.value) }} />
++      <p className={css.description} id={`${id}-application`}>{t('application')}</p>
++    </>}
++    <div className={css.feedback} aria-live="polite">
++      {state.error !== null ? <p className={css.error} role="alert">{t(state.error)}</p>
++        : <p role="status">{state.loading ? t('loading') : state.saved ? t('saved') : dirty ? t('unsaved') : ''}</p>}
++    </div>
++    <div className={css.actions}>
++      <Button disabled={busy || state.document === null || !dirty && state.document.digest !== null}
++        onClick={() => { void save() }}>{t(state.saving ? 'saving' : 'save')}</Button>
++      <Button variant="outline" disabled={busy} onClick={() => { void reload() }}>
++        {t(dirty ? 'discard' : 'reload')}
++      </Button>
++    </div>
++  </section>
++}
+diff --git a/packages/client/ui-agent-preset/src/client/instructions-locales.ts b/packages/client/ui-agent-preset/src/client/instructions-locales.ts
+new file mode 100644
+index 0000000000..53c943e5c8
+--- /dev/null
++++ b/packages/client/ui-agent-preset/src/client/instructions-locales.ts
+@@ -0,0 +1,108 @@
++/** Copy for the global instruction editor, independent of preset selection. */
++const en = {
++  nav: 'Agent',
++  intro: 'Global working rules and communication style for every project.',
++  scope: 'This edits AGENTS.md. Project instructions add more specific rules. Preset personas and plugin system instructions are configured separately.',
++  file: 'Global instruction file',
++  label: 'Agent instructions',
++  missing: 'The file does not exist yet. Save to create it.',
++  placeholder: 'Describe how the agent should work and communicate with you…',
++  application: 'Used by presets that load AGENTS.md, including Standard and Creator. Start a new session after saving to reload the full instruction chain. Large files may be shortened by the preset’s context budget.',
++  save: 'Save', saving: 'Saving…', saved: 'Saved to AGENTS.md',
++  reload: 'Reread file', discard: 'Discard edits and reread', unsaved: 'Unsaved changes', loading: 'Reading AGENTS.md…',
++  loadFailed: 'Could not read the file. Check its permissions and try again.',
++  saveFailed: 'Could not save. Your text is still here; check permissions or free disk space and try again.',
++  conflict: 'The file changed outside this editor. Copy your edits before discarding them and rereading the file.',
++  tooLarge: 'The text exceeds the editor’s 1 MiB limit. Shorten the instructions before saving.',
++  unsupportedFile: 'AGENTS.md must be a regular UTF-8 file. Symbolic links are not replaced by this editor.',
++}
++
++/** Typed copy keys shared by editor state and rendering. */
++export type AgentInstructionsKey = keyof typeof en
++
++/** Dictionaries registered by the agent settings plugin. */
++export const instructionLocales: Record<'en' | 'ru' | 'zh' | 'ja' | 'es' | 'fr' | 'de' | 'pt', Record<AgentInstructionsKey, string>> = {
++  en,
++  ru: {
++    nav: 'Агент',
++    intro: 'Глобальные правила работы и стиль общения для всех проектов.',
++    scope: 'Здесь редактируется AGENTS.md. Инструкции проектов дополняют и уточняют эти правила. Персона пресета и системные инструкции плагинов настраиваются отдельно.',
++    file: 'Глобальный файл инструкций', label: 'Инструкции агента',
++    missing: 'Файла пока нет. Он будет создан при сохранении.',
++    placeholder: 'Опиши, как агенту работать с задачами и общаться с тобой…',
++    application: 'Действует в пресетах с загрузкой AGENTS.md, включая «Стандартный» и «Создатель». После сохранения начни новую сессию для полной перезагрузки инструкций. Большой текст может сокращаться по лимиту контекста пресета.',
++    save: 'Сохранить', saving: 'Сохранение…', saved: 'Сохранено в AGENTS.md',
++    reload: 'Перечитать файл', discard: 'Отменить правки и перечитать', unsaved: 'Есть несохранённые изменения', loading: 'Чтение AGENTS.md…',
++    loadFailed: 'Не удалось прочитать файл. Проверь права доступа и повтори попытку.',
++    saveFailed: 'Не удалось сохранить. Текст остался в редакторе: проверь права доступа и свободное место, затем повтори попытку.',
++    conflict: 'Файл изменён вне редактора. Скопируй свои правки перед их отменой и перечитыванием файла.',
++    tooLarge: 'Превышен лимит редактора — 1 МиБ. Сократи текст инструкций перед сохранением.',
++    unsupportedFile: 'AGENTS.md должен быть обычным файлом UTF-8. Этот редактор не заменяет символические ссылки.',
++  },
++  zh: {
++    nav: 'Agent', intro: '适用于所有项目的全局工作规则和交流风格',
++    scope: '此处编辑 AGENTS.md。项目指令补充更具体的规则。预设人格和插件系统指令单独配置',
++    file: '全局指令文件', label: 'Agent 指令', missing: '文件尚不存在，保存时将创建',
++    placeholder: '描述 Agent 应如何工作并与你交流…',
++    application: '适用于加载 AGENTS.md 的预设，包括标准模式和创造者模式。保存后请新建会话以重新加载完整指令链。较大的文件可能按预设的上下文预算截短',
++    save: '保存', saving: '保存中…', saved: '已保存到 AGENTS.md', reload: '重新读取文件', discard: '放弃修改并重新读取', unsaved: '有未保存的修改', loading: '正在读取 AGENTS.md…',
++    loadFailed: '无法读取文件，请检查权限后重试', saveFailed: '无法保存，文本仍保留在编辑器中。请检查权限和可用磁盘空间后重试',
++    conflict: '文件已在编辑器外修改。放弃修改并重新读取前，请先复制你的文本',
++    tooLarge: '文件超过编辑器的 1 MiB 限制，请先在文本编辑器中缩短', unsupportedFile: 'AGENTS.md 必须是普通 UTF-8 文件，此编辑器不会替换符号链接',
++  },
++  ja: {
++    nav: 'エージェント', intro: 'すべてのプロジェクトに共通する作業ルールと会話スタイル。',
++    scope: 'AGENTS.md を編集します。プロジェクトの指示は、より具体的なルールを追加します。プリセットのペルソナとプラグインのシステム指示は別途設定します。',
++    file: 'グローバル指示ファイル', label: 'エージェントへの指示', missing: 'ファイルはまだありません。保存時に作成します。',
++    placeholder: 'エージェントの作業方法や会話スタイルを記述…',
++    application: '標準・クリエイターなど AGENTS.md を読み込むプリセットで有効です。保存後は新しいセッションで指示全体を再読み込みしてください。大きなファイルはコンテキスト上限により短縮される場合があります。',
++    save: '保存', saving: '保存中…', saved: 'AGENTS.md に保存しました', reload: 'ファイルを再読み込み', discard: '変更を破棄して再読み込み', unsaved: '未保存の変更があります', loading: 'AGENTS.md を読み込み中…',
++    loadFailed: '読み込めませんでした。アクセス権を確認して再試行してください。', saveFailed: '保存できませんでした。入力は保持されています。アクセス権と空き容量を確認してください。',
++    conflict: '外部でファイルが変更されました。変更を破棄して再読み込みする前に、入力をコピーしてください。',
++    tooLarge: '編集上限の 1 MiB を超えています。先にテキストエディターで短縮してください。', unsupportedFile: 'AGENTS.md は通常の UTF-8 ファイルである必要があります。シンボリックリンクは置き換えません。',
++  },
++  es: {
++    nav: 'Agente', intro: 'Reglas de trabajo y estilo de comunicación globales para todos los proyectos.',
++    scope: 'Edita AGENTS.md. Las instrucciones del proyecto añaden reglas más específicas. La personalidad del preajuste y las instrucciones del sistema de los complementos se configuran por separado.',
++    file: 'Archivo global de instrucciones', label: 'Instrucciones del agente', missing: 'El archivo aún no existe. Guarda para crearlo.',
++    placeholder: 'Describe cómo debe trabajar y comunicarse el agente…',
++    application: 'Se aplica a preajustes que cargan AGENTS.md, incluidos Estándar y Creador. Tras guardar, inicia una sesión nueva para recargar todas las instrucciones. Los archivos grandes pueden acortarse según el límite de contexto.',
++    save: 'Guardar', saving: 'Guardando…', saved: 'Guardado en AGENTS.md', reload: 'Volver a leer', discard: 'Descartar cambios y releer', unsaved: 'Cambios sin guardar', loading: 'Leyendo AGENTS.md…',
++    loadFailed: 'No se pudo leer. Comprueba los permisos y reinténtalo.', saveFailed: 'No se pudo guardar. El texto se conserva; comprueba los permisos y el espacio libre.',
++    conflict: 'El archivo cambió fuera del editor. Copia tus cambios antes de descartarlos y volver a leer.',
++    tooLarge: 'Supera el límite de 1 MiB. Acórtalo primero en un editor de texto.', unsupportedFile: 'AGENTS.md debe ser un archivo UTF-8 normal. El editor no reemplaza enlaces simbólicos.',
++  },
++  fr: {
++    nav: 'Agent', intro: 'Règles de travail et style de communication pour tous les projets.',
++    scope: 'Modifie AGENTS.md. Les instructions du projet ajoutent des règles plus précises. La personnalité du préréglage et les instructions système des extensions se configurent séparément.',
++    file: 'Fichier global des instructions', label: 'Instructions de l’agent', missing: 'Le fichier n’existe pas encore. Enregistrez pour le créer.',
++    placeholder: 'Décrivez comment l’agent doit travailler et communiquer…',
++    application: 'Utilisé par les préréglages chargeant AGENTS.md, dont Standard et Créateur. Après enregistrement, ouvrez une nouvelle session pour tout recharger. Les gros fichiers peuvent être raccourcis selon le budget de contexte.',
++    save: 'Enregistrer', saving: 'Enregistrement…', saved: 'Enregistré dans AGENTS.md', reload: 'Relire le fichier', discard: 'Annuler les modifications et relire', unsaved: 'Modifications non enregistrées', loading: 'Lecture de AGENTS.md…',
++    loadFailed: 'Lecture impossible. Vérifiez les permissions et réessayez.', saveFailed: 'Enregistrement impossible. Votre texte est conservé ; vérifiez les permissions et l’espace disque.',
++    conflict: 'Le fichier a changé hors de l’éditeur. Copiez vos modifications avant de les annuler et de relire.',
++    tooLarge: 'Le fichier dépasse 1 Mio. Raccourcissez-le d’abord dans un éditeur de texte.', unsupportedFile: 'AGENTS.md doit être un fichier UTF-8 ordinaire. Les liens symboliques ne sont pas remplacés.',
++  },
++  de: {
++    nav: 'Agent', intro: 'Globale Arbeitsregeln und Kommunikationsstil für alle Projekte.',
++    scope: 'Bearbeitet AGENTS.md. Projektanweisungen ergänzen genauere Regeln. Die Persona der Voreinstellung und Systemanweisungen der Plugins werden getrennt konfiguriert.',
++    file: 'Globale Anweisungsdatei', label: 'Anweisungen für den Agenten', missing: 'Die Datei existiert noch nicht. Beim Speichern wird sie erstellt.',
++    placeholder: 'Beschreibe, wie der Agent arbeiten und kommunizieren soll…',
++    application: 'Gilt für Voreinstellungen, die AGENTS.md laden, einschließlich Standard und Creator. Starte nach dem Speichern eine neue Sitzung, um alle Anweisungen neu zu laden. Große Dateien können durch das Kontextbudget gekürzt werden.',
++    save: 'Speichern', saving: 'Wird gespeichert…', saved: 'In AGENTS.md gespeichert', reload: 'Datei neu lesen', discard: 'Änderungen verwerfen und neu lesen', unsaved: 'Ungespeicherte Änderungen', loading: 'AGENTS.md wird gelesen…',
++    loadFailed: 'Lesen fehlgeschlagen. Prüfe die Zugriffsrechte und versuche es erneut.', saveFailed: 'Speichern fehlgeschlagen. Dein Text bleibt erhalten; prüfe Rechte und freien Speicher.',
++    conflict: 'Die Datei wurde außerhalb des Editors geändert. Kopiere deine Änderungen vor dem Verwerfen und erneuten Lesen.',
++    tooLarge: 'Die Datei überschreitet 1 MiB. Kürze sie zuerst in einem Texteditor.', unsupportedFile: 'AGENTS.md muss eine normale UTF-8-Datei sein. Symbolische Links werden nicht ersetzt.',
++  },
++  pt: {
++    nav: 'Agente', intro: 'Regras de trabalho e estilo de comunicação globais para todos os projetos.',
++    scope: 'Edita AGENTS.md. As instruções do projeto acrescentam regras mais específicas. A personalidade da predefinição e as instruções de sistema dos plugins são configuradas à parte.',
++    file: 'Arquivo global de instruções', label: 'Instruções do agente', missing: 'O arquivo ainda não existe. Salve para criá-lo.',
++    placeholder: 'Descreva como o agente deve trabalhar e se comunicar…',
++    application: 'Usado por predefinições que carregam AGENTS.md, incluindo Padrão e Criador. Após salvar, inicie uma nova sessão para recarregar todas as instruções. Arquivos grandes podem ser encurtados pelo limite de contexto.',
++    save: 'Salvar', saving: 'Salvando…', saved: 'Salvo em AGENTS.md', reload: 'Reler arquivo', discard: 'Descartar alterações e reler', unsaved: 'Alterações não salvas', loading: 'Lendo AGENTS.md…',
++    loadFailed: 'Não foi possível ler. Verifique as permissões e tente novamente.', saveFailed: 'Não foi possível salvar. Seu texto foi mantido; verifique as permissões e o espaço livre.',
++    conflict: 'O arquivo mudou fora do editor. Copie suas alterações antes de descartá-las e reler.',
++    tooLarge: 'O arquivo excede 1 MiB. Reduza-o primeiro em um editor de texto.', unsupportedFile: 'AGENTS.md deve ser um arquivo UTF-8 comum. Links simbólicos não são substituídos.',
++  },
++}
+diff --git a/packages/client/ui-agent-preset/src/client/instructions-store.ts b/packages/client/ui-agent-preset/src/client/instructions-store.ts
+new file mode 100644
+index 0000000000..fb25cdc88b
+--- /dev/null
++++ b/packages/client/ui-agent-preset/src/client/instructions-store.ts
+@@ -0,0 +1,88 @@
++/** A remount-surviving draft for the global AGENTS.md settings editor. */
++import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
++import type { GlobalInstructionsDocument, GlobalInstructionsResult } from '@deepseek-ai/dsh-api-remotes/client'
++
++/** Localized failure keys shown beside the preserved draft. */
++export type InstructionEditorError = 'loadFailed' | 'saveFailed' | 'conflict' | 'tooLarge' | 'unsupportedFile'
++
++/** The last accepted file and its independently editable draft. */
++export interface InstructionEditorState {
++  document: GlobalInstructionsDocument | null
++  draft: string
++  loading: boolean
++  saving: boolean
++  saved: boolean
++  error: InstructionEditorError | null
++}
++
++interface Operations {
++  read: () => Promise<GlobalInstructionsResult>
++  save: (content: string, digest: string | null) => Promise<GlobalInstructionsResult>
++}
++
++function failure(result: Exclude<GlobalInstructionsResult, { status: 'ready' }>, fallback: InstructionEditorError): InstructionEditorError {
++  switch (result.status) {
++    case 'conflict': return 'conflict'
++    case 'too-large': return 'tooLarge'
++    case 'unsupported-file': return 'unsupportedFile'
++    case 'unavailable': return fallback
++  }
++}
++
++/** Serializes editor operations and retains unsaved text across section navigation. */
++export class InstructionEditorController {
++  /** Shared draft and file operation status. */
++  readonly store: SnapshotStore<InstructionEditorState> = createSnapshotStore<InstructionEditorState>({
++    document: null, draft: '', loading: false, saving: false, saved: false, error: null,
++  })
++
++  constructor(private readonly operations: Operations) {}
++
++  private set(patch: Partial<InstructionEditorState>): void {
++    this.store.set({ ...this.store.getSnapshot(), ...patch })
++  }
++
++  /** Update the draft without changing the accepted file version.
++   * @param draft Next editor text.
++   */
++  edit(draft: string): void {
++    const state = this.store.getSnapshot()
++    if (!state.loading && !state.saving) this.set({ draft, saved: false })
++  }
++
++  /** Refresh a clean editor on mount, preserving unsaved text on return. */
++  async ensure(): Promise<void> {
++    const state = this.store.getSnapshot()
++    if (state.document === null || state.draft === state.document.content) await this.reload()
++  }
++
++  /** Explicitly discard the draft and reread the file; failed reads retain the draft. */
++  async reload(): Promise<void> {
++    const state = this.store.getSnapshot()
++    if (state.loading || state.saving) return
++    this.set({ loading: true, saved: false, error: null })
++    try {
++      const result = await this.operations.read()
++      if (result.status === 'ready') this.set({ document: result.document, draft: result.document.content })
++      else this.set({ error: failure(result, 'loadFailed') })
++    } catch (error) {
++      void error
++      this.set({ error: 'loadFailed' })
++    } finally { this.set({ loading: false }) }
++  }
++
++  /** Save a complete draft against its accepted digest; failures retain the draft. */
++  async save(): Promise<void> {
++    const state = this.store.getSnapshot()
++    if (state.loading || state.saving || state.document === null) return
++    this.set({ saving: true, saved: false, error: null })
++    try {
++      const result = await this.operations.save(state.draft, state.document.digest)
++      if (result.status === 'ready') this.set({ document: result.document, saved: true })
++      else this.set({ error: failure(result, 'saveFailed') })
++    } catch (error) {
++      void error
++      this.set({ error: 'saveFailed' })
++    } finally { this.set({ saving: false }) }
++  }
++}
+diff --git a/packages/client/ui-agent-preset/tests/apply.host.spec.ts b/packages/client/ui-agent-preset/tests/apply.host.spec.ts
+new file mode 100644
+index 0000000000..ee50f3ae97
+--- /dev/null
++++ b/packages/client/ui-agent-preset/tests/apply.host.spec.ts
+@@ -0,0 +1,13 @@
++/** Host service registration stays out of the browser compilation. */
++import { expect, it } from 'vitest'
++import { Context } from '@deepseek-ai/cordis'
++import { GlobalAgentInstructions } from '@deepseek-ai/dsh-agent-instructions'
++import { apply } from '../src/index.ts'
++
++it('mounts global instruction settings outside running agent presets', async () => {
++  const ctx = new Context()
++  try {
++    await ctx.plugin({ apply }).await()
++    expect(ctx.get('globalAgentInstructions')).toBeInstanceOf(GlobalAgentInstructions)
++  } finally { await ctx.fiber.dispose() }
++})
+diff --git a/packages/client/ui-agent-preset/tests/instructions-store.client.spec.ts b/packages/client/ui-agent-preset/tests/instructions-store.client.spec.ts
+new file mode 100644
+index 0000000000..bef2f86153
+--- /dev/null
++++ b/packages/client/ui-agent-preset/tests/instructions-store.client.spec.ts
+@@ -0,0 +1,40 @@
++/** Editor drafts survive navigation, save conflicts, and failed reloads. */
++import { expect, it, vi } from 'vitest'
++import type { GlobalInstructionsResult } from '@deepseek-ai/dsh-api-remotes/client'
++import { InstructionEditorController } from '../src/client/instructions-store.ts'
++
++function fixture() {
++  const document = { path: '/home/user/.dsh/AGENTS.md', content: 'original', digest: 'original-digest' }
++  const read = vi.fn(async (): Promise<GlobalInstructionsResult> => ({ status: 'ready', document }))
++  const save = vi.fn(async (content: string, _digest: string | null): Promise<GlobalInstructionsResult> => ({
++    status: 'ready', document: { ...document, content, digest: 'saved-digest' },
++  }))
++  const controller = new InstructionEditorController({ read, save })
++  return { controller, read, save, state: () => controller.store.getSnapshot() }
++}
++
++it('keeps a draft on return and saves it against the original file digest', async () => {
++  const { controller, read, save, state } = fixture()
++  await controller.ensure()
++  controller.edit('my rules\n')
++  await controller.ensure()
++  expect(read).toHaveBeenCalledOnce()
++  expect(state().draft).toBe('my rules\n')
++  await controller.save()
++  expect(save).toHaveBeenCalledWith('my rules\n', 'original-digest')
++  expect(state()).toMatchObject({ draft: 'my rules\n', document: { content: 'my rules\n' }, saved: true, saving: false })
++})
++
++it('retains the draft until an explicit successful discard and reload', async () => {
++  const { controller, read, save, state } = fixture()
++  await controller.ensure()
++  controller.edit('unsaved rules')
++  save.mockResolvedValueOnce({ status: 'conflict' })
++  await controller.save()
++  expect(state()).toMatchObject({ draft: 'unsaved rules', saved: false, error: 'conflict' })
++  read.mockRejectedValueOnce(new Error('disk unavailable'))
++  await controller.reload()
++  expect(state()).toMatchObject({ draft: 'unsaved rules', error: 'loadFailed' })
++  await controller.reload()
++  expect(state()).toMatchObject({ draft: 'original', error: null, loading: false })
++})
+diff --git a/packages/client/ui-agent-preset/tsconfig.client.json b/packages/client/ui-agent-preset/tsconfig.client.json
+new file mode 100644
+index 0000000000..96532c8be1
+--- /dev/null
++++ b/packages/client/ui-agent-preset/tsconfig.client.json
+@@ -0,0 +1,68 @@
++{
++  "extends": "../../../tsconfig.base.client.json",
++  "compilerOptions": {
++    "rootDir": "src",
++    "outDir": "lib/types",
++    "tsBuildInfoFile": "lib/tsconfig.client.tsbuildinfo"
++  },
++  "include": [
++    "src/client",
++    "src/css-modules.d.ts"
++  ],
++  "references": [
++    {
++      "path": "../product-analytics/tsconfig.client.json"
++    },
++    {
++      "path": "../locale/tsconfig.client.json"
++    },
++    {
++      "path": "../../../vendor/cordis"
++    },
++    {
++      "path": "../store"
++    },
++    {
++      "path": "../../test-support/client-runtime"
++    },
++    {
++      "path": "../ui-conversation/tsconfig.client.json"
++    },
++    {
++      "path": "../ui-primitives"
++    },
++    {
++      "path": "../ui-plugin-manager/tsconfig.client.json"
++    },
++    {
++      "path": "../ui-renderer"
++    },
++    {
++      "path": "../ui-session"
++    },
++    {
++      "path": "../ui-workspace"
++    },
++    {
++      "path": "../ui-settings/tsconfig.client.json"
++    },
++    {
++      "path": "../ui-slots"
++    },
++    {
++      "path": "../../api/remotes/tsconfig.client.json"
++    },
++    {
++      "path": "../../api/session-controller/tsconfig.client.json"
++    },
++    {
++      "path": "../../preset/agent-preset-registry"
++    },
++    {
++      "path": "../../core/session"
++    },
++    {
++      "path": "../../util/values"
++    }
++  ]
++}
+diff --git a/packages/client/ui-agent-preset/tsconfig.host.json b/packages/client/ui-agent-preset/tsconfig.host.json
+new file mode 100644
+index 0000000000..b52bf34fe9
+--- /dev/null
++++ b/packages/client/ui-agent-preset/tsconfig.host.json
+@@ -0,0 +1,13 @@
++{
++  "extends": "../../../tsconfig.base.json",
++  "compilerOptions": {
++    "rootDir": "src",
++    "outDir": "lib/types",
++    "tsBuildInfoFile": "lib/tsconfig.host.tsbuildinfo"
++  },
++  "files": ["src/index.ts"],
++  "references": [
++    { "path": "../../../vendor/cordis" },
++    { "path": "../../context/agent-instructions" }
++  ]
++}
+diff --git a/packages/client/ui-settings-models/src/client/ProviderAuthorization.tsx b/packages/client/ui-settings-models/src/client/ProviderAuthorization.tsx
+new file mode 100644
+index 0000000000..414d4d28be
+--- /dev/null
++++ b/packages/client/ui-settings-models/src/client/ProviderAuthorization.tsx
+@@ -0,0 +1,142 @@
++/** Provider sign-in controls over the Host's browser-owned authorization attempt. */
++
++import { useEffect, useRef, useState } from 'react'
++import type { ReactNode } from 'react'
++import type { LlmConfigurableProvider } from '@deepseek-ai/dsh-api-remotes/client'
++import type { ModelsOperations } from './operations.ts'
++import type { ModelsKey } from './locales.ts'
++import styles from './ModelsSection.module.css'
++
++type Operations = NonNullable<ModelsOperations['authorization']>
++type View = Awaited<ReturnType<Operations['read']>>
++
++interface Props {
++  authorizationKey: NonNullable<LlmConfigurableProvider['authorizationKey']>
++  operations: Operations
++  disabled: boolean
++  t: (key: ModelsKey) => string
++  onAuthorized: () => Promise<void>
++  onBusyChange: (busy: boolean) => void
++}
++
++/** Render account actions and only the notices/questions owned by this card's attempt. */
++export function ProviderAuthorization({ authorizationKey, operations, disabled, t, onAuthorized, onBusyChange }: Props): ReactNode {
++  const [info, setInfo] = useState<Awaited<ReturnType<Operations['describe']>>>()
++  const [view, setView] = useState<View>()
++  const [failure, setFailure] = useState<string>()
++  const [answer, setAnswer] = useState('')
++  const [busy, setBusy] = useState(false)
++  const active = useRef<{ controller: AbortController; id: View['id'] | undefined }>()
++  const mounted = useRef(true)
++  const running = view?.status === 'running'
++
++  useEffect(() => {
++    mounted.current = true
++    void operations.describe(authorizationKey).then(value => { if (mounted.current) setInfo(value) }, () => {
++      if (mounted.current) setFailure(t('authorizationFailed'))
++    })
++    return () => {
++      mounted.current = false
++      const attempt = active.current
++      attempt?.controller.abort()
++      if (attempt?.id !== undefined) void operations.cancel(attempt.id).catch((_error: unknown) => {
++        // A terminal handle was already consumed, or the connection closed with this card.
++      })
++    }
++  }, [authorizationKey, operations, t])
++
++  const start = async (method: string): Promise<void> => {
++    if (active.current !== undefined || disabled) return
++    // Open synchronously on the user's click so browser popup blocking cannot eat the later OAuth URL.
++    const browser = method === 'oauth' ? window.open('about:blank', '_blank') : null
++    if (browser !== null) browser.opener = null
++    const attempt = { controller: new AbortController(), id: undefined as View['id'] | undefined }
++    active.current = attempt
++    setBusy(true)
++    onBusyChange(true)
++    setFailure(undefined)
++    setAnswer('')
++    let openedUrl: string | undefined
++    try {
++      let next = await operations.start(authorizationKey, method)
++      attempt.id = next.id
++      while (!attempt.controller.signal.aborted) {
++        if (!mounted.current) break
++        setView(next)
++        const url = next.notice?.url
++        if (url !== undefined && url !== openedUrl && /^https?:\/\//u.test(url)) {
++          openedUrl = url
++          if (browser !== null) browser.location.replace(url)
++        }
++        if (next.status === 'authorized') {
++          setInfo(current => current === undefined ? current : { ...current, configured: true })
++          onBusyChange(false)
++          await onAuthorized()
++          break
++        }
++        if (next.status !== 'running') {
++          if (next.error !== undefined) setFailure(next.error)
++          break
++        }
++        await new Promise<void>(resolve => {
++          const done = (): void => { clearTimeout(timer); attempt.controller.signal.removeEventListener('abort', done); resolve() }
++          const timer = setTimeout(done, 500)
++          attempt.controller.signal.addEventListener('abort', done, { once: true })
++        })
++        if (attempt.controller.signal.aborted) break
++        next = await operations.read(next.id)
++      }
++    } catch (error) {
++      if (mounted.current && !attempt.controller.signal.aborted) setFailure(error instanceof Error ? error.message : t('authorizationFailed'))
++    } finally {
++      if (browser !== null && openedUrl === undefined) browser.close()
++      if (attempt.id !== undefined) void operations.cancel(attempt.id).catch((_error: unknown) => {
++        // A terminal handle is consumed by read; disconnect also cancels on the Host.
++      })
++      if (active.current === attempt) active.current = undefined
++      if (mounted.current) { setView(undefined); setBusy(false); onBusyChange(false) }
++    }
++  }
++
++  const submit = async (value: string): Promise<void> => {
++    if (view?.prompt === undefined) return
++    try {
++      await operations.answer(view.id, view.prompt.id, value)
++      setAnswer('')
++    } catch (error) {
++      setFailure(error instanceof Error ? error.message : t('authorizationFailed'))
++    }
++  }
++  const url = view?.notice?.url
++  const safeUrl = url !== undefined && /^https?:\/\//u.test(url) ? url : undefined
++  return <div className={styles['field']}>
++    <p className={styles['advancedHint']}>{t('authorizationHint')}</p>
++    {info?.configured === true ? <p className={styles['savedNotice']} role="status">{t('accountSignedIn')}</p> : null}
++    <div className={styles['authorizationActions']}>
++      {info?.methods.map(method => <button key={method.id} type="button"
++        className={styles[method.id === 'oauth' ? 'primaryButton' : 'secondaryButton']}
++        disabled={disabled || busy}
++        onClick={() => { void start(method.id) }}>
++        {method.id === 'oauth' ? t('authorizationSignIn') : method.id === 'codex-import' ? t('authorizationImport') : method.label}
++      </button>)}
++      {running ? <button type="button" className={styles['secondaryButton']} onClick={() => { active.current?.controller.abort() }}>{t('cancel')}</button> : null}
++    </div>
++    {running ? <div role="status" aria-live="polite">
++      <p className={styles['advancedHint']}>{t('authorizationWaiting')}</p>
++      {safeUrl === undefined ? null : <a href={safeUrl} target="_blank" rel="noopener noreferrer">{t('authorizationOpen')}</a>}
++      {view?.notice?.code === undefined ? null : <p><code>{view.notice.code}</code></p>}
++    </div> : null}
++    {view?.prompt === undefined ? null : <div className={styles['field']}>
++      <label className={styles['fieldLabel']} htmlFor={`${authorizationKey}-answer`}>{view.prompt.message}</label>
++      {view.prompt.kind === 'select'
++        ? view.prompt.options?.map(option => <button key={option.id} type="button" className={styles['secondaryButton']}
++          onClick={() => { void submit(option.id) }}>{option.label}</button>)
++        : <form onSubmit={event => { event.preventDefault(); void submit(answer) }} className={styles['authorizationActions']}>
++          <input id={`${authorizationKey}-answer`} className={styles['input']} type={view.prompt.kind === 'secret' ? 'password' : 'text'}
++            autoComplete="off" value={answer} placeholder={view.prompt.placeholder} onChange={event => { setAnswer(event.target.value) }} />
++          <button className={styles['secondaryButton']} disabled={answer.trim().length === 0} type="submit">{t('authorizationContinue')}</button>
++        </form>}
++    </div>}
++    {failure === undefined ? null : <p className={styles['error']} role="alert">{failure}</p>}
++  </div>
++}
+diff --git a/packages/context/agent-instructions/src/settings.ts b/packages/context/agent-instructions/src/settings.ts
+new file mode 100644
+index 0000000000..eab882024a
+--- /dev/null
++++ b/packages/context/agent-instructions/src/settings.ts
+@@ -0,0 +1,99 @@
++/** Owner-only editing of the same global AGENTS.md used by instruction discovery. */
++import { createHash } from 'node:crypto'
++import { createReadStream } from 'node:fs'
++import { lstat, mkdir } from 'node:fs/promises'
++import { dirname, join } from 'node:path'
++import type { Context } from '@deepseek-ai/cordis'
++import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
++import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
++import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
++import { DEFAULT_MAX_SOURCE_BYTES } from './config.ts'
++import type { GlobalInstructionsResult } from './types.ts'
++
++declare module '@deepseek-ai/cordis' {
++  interface Context {
++    globalAgentInstructions: GlobalAgentInstructions
++  }
++}
++
++/** Owns global instruction file access independently of any running agent preset. */
++export class GlobalAgentInstructions extends TypertRemoteService {
++  private readonly path = join(resolveDshHome(), 'AGENTS.md')
++
++  constructor(ctx: Context) {
++    super(ctx, 'globalAgentInstructions')
++  }
++
++  private owner(): void {
++    if (this.ctx.invocation !== undefined && this.ctx.invocation.peer.principal.kind !== 'owner') {
++      throw new RemoteError('gateway/bad-request', 'Only the Host owner can edit global agent instructions.', {})
++    }
++  }
++
++  private async readDocument(): Promise<GlobalInstructionsResult> {
++    try {
++      const info = await lstat(this.path)
++      // Atomic replacement would discard a symlink, so leave linked files to their owner.
++      if (!info.isFile()) return { status: 'unsupported-file' }
++      if (info.size > DEFAULT_MAX_SOURCE_BYTES) return { status: 'too-large' }
++      const chunks: Buffer[] = []
++      // The inclusive end bounds allocation even if another process grows the file after lstat.
++      for await (const chunk of createReadStream(this.path, { start: 0, end: DEFAULT_MAX_SOURCE_BYTES })) {
++        chunks.push(chunk as Buffer)
++      }
++      const bytes = Buffer.concat(chunks)
++      if (bytes.byteLength > DEFAULT_MAX_SOURCE_BYTES) return { status: 'too-large' }
++      let content: string
++      try {
++        content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
++      } catch (error) {
++        void error
++        return { status: 'unsupported-file' }
++      }
++      return { status: 'ready', document: {
++        path: this.path, content, digest: createHash('sha256').update(bytes).digest('hex'),
++      } }
++    } catch (error) {
++      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
++        return { status: 'ready', document: { path: this.path, content: '', digest: null } }
++      }
++      return { status: 'unavailable' }
++    }
++  }
++
++  /** Read the global instruction file; absence is an empty, unsaved document.
++   * @returns Complete UTF-8 text, or a file failure without partial content.
++   */
++  @Remote
++  read(): Promise<GlobalInstructionsResult> {
++    this.owner()
++    return this.readDocument()
++  }
++
++  /** Atomically save only if the version the editor read is still current.
++   * @param content Complete next UTF-8 text; an empty string clears the instructions.
++   * @param digest SHA-256 of the original bytes, or null when the file did not exist.
++   * @returns The saved document, a conflict without writing, or a file failure.
++   */
++  @Remote
++  async save(content: string, digest: string | null): Promise<GlobalInstructionsResult> {
++    this.owner()
++    if (Buffer.byteLength(content, 'utf8') > DEFAULT_MAX_SOURCE_BYTES) return { status: 'too-large' }
++    try {
++      await mkdir(dirname(this.path), { recursive: true, mode: 0o700 })
++      return await withFileLock<GlobalInstructionsResult>(this.path, async () => {
++        const current = await this.readDocument()
++        if (current.status !== 'ready') return current
++        if (current.document.digest !== digest) return { status: 'conflict' }
++        await writeFileAtomic(this.path, content, { mode: 0o600 })
++        return { status: 'ready', document: {
++          path: this.path, content, digest: createHash('sha256').update(content, 'utf8').digest('hex'),
++        } }
++      })
++    } catch (error) {
++      // Disk and lock failures leave the browser draft available for retry.
++      void error
++      return { status: 'unavailable' }
++    }
++  }
++}
+diff --git a/packages/context/agent-instructions/src/types.ts b/packages/context/agent-instructions/src/types.ts
+new file mode 100644
+index 0000000000..e8d8b87f87
+--- /dev/null
++++ b/packages/context/agent-instructions/src/types.ts
+@@ -0,0 +1,14 @@
++/** Browser-safe data exchanged by the global instruction settings service. */
++
++/** Full file content and the digest required to replace the version read. */
++export interface GlobalInstructionsDocument {
++  path: string
++  content: string
++  /** Null distinguishes a missing file from an existing empty file. */
++  digest: string | null
++}
++
++/** File failures are localized by the settings UI; a conflict never writes. */
++export type GlobalInstructionsResult =
++  | { status: 'ready'; document: GlobalInstructionsDocument }
++  | { status: 'conflict' | 'too-large' | 'unsupported-file' | 'unavailable' }
+diff --git a/packages/context/agent-instructions/tests/settings.spec.ts b/packages/context/agent-instructions/tests/settings.spec.ts
+new file mode 100644
+index 0000000000..7a8d60401d
+--- /dev/null
++++ b/packages/context/agent-instructions/tests/settings.spec.ts
+@@ -0,0 +1,81 @@
++/** Global instruction settings use the real filesystem, isolated from the user's home. */
++import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { Context } from '@deepseek-ai/cordis'
++import type { RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
++import { afterEach, beforeEach, expect, it, vi } from 'vitest'
++import { GlobalAgentInstructions } from '../src/settings.ts'
++
++declare module '@deepseek-ai/dsh-typert-protocol' {
++  interface PrincipalMap {
++    'instruction-settings-guest': { readonly kind: 'instruction-settings-guest' }
++  }
++}
++
++let ctx: Context
++let root: string
++let path: string
++beforeEach(async () => {
++  root = await mkdtemp(join(tmpdir(), 'dsh-instruction-settings-'))
++  vi.stubEnv('DSH_HOME', join(root, 'dsh'))
++  path = join(root, 'dsh', 'AGENTS.md')
++  ctx = new Context()
++  await ctx.plugin(GlobalAgentInstructions).await()
++})
++afterEach(async () => {
++  try {
++    await ctx.fiber.dispose()
++  } finally {
++    vi.unstubAllEnvs()
++    await rm(root, { recursive: true, force: true })
++  }
++})
++
++it('creates the loader’s global file, rejects stale saves, and clears instructions explicitly', async () => {
++  const service = ctx.globalAgentInstructions
++  await expect(service.read()).resolves.toEqual({ status: 'ready', document: { path, content: '', digest: null } })
++  const content = '# Rules\n\nОтвечай по-русски.\n'
++  const saved = await service.save(content, null)
++  expect(saved.status).toBe('ready')
++  if (saved.status !== 'ready') throw new Error('Expected the new file')
++  await expect(readFile(path, 'utf8')).resolves.toBe(content)
++  await expect(service.read()).resolves.toEqual(saved)
++  await writeFile(path, 'changed outside the editor\n')
++  await expect(service.save('stale editor text', saved.document.digest)).resolves.toEqual({ status: 'conflict' })
++  await expect(readFile(path, 'utf8')).resolves.toBe('changed outside the editor\n')
++  const latest = await service.read()
++  if (latest.status !== 'ready') throw new Error('Expected the changed file')
++  await expect(service.save('', latest.document.digest)).resolves.toMatchObject({ status: 'ready', document: { content: '' } })
++  await expect(readFile(path, 'utf8')).resolves.toBe('')
++})
++
++it('rejects oversized and invalid UTF-8 content without replacing the file', async () => {
++  const service = ctx.globalAgentInstructions
++  await expect(service.save('я'.repeat(524_289), null)).resolves.toEqual({ status: 'too-large' })
++  await expect(service.save('', null)).resolves.toMatchObject({ status: 'ready' })
++  await writeFile(path, Buffer.from([0xc0, 0xaf]))
++  await expect(service.read()).resolves.toEqual({ status: 'unsupported-file' })
++  await expect(service.save('replacement', null)).resolves.toEqual({ status: 'unsupported-file' })
++  await expect(readFile(path)).resolves.toEqual(Buffer.from([0xc0, 0xaf]))
++})
++
++it('keeps symlinks and their target contents intact', async () => {
++  const service = ctx.globalAgentInstructions
++  const target = join(root, 'target.md')
++  await service.save('', null)
++  await rm(path)
++  await writeFile(target, 'linked rules')
++  await symlink(target, path)
++  await expect(service.read()).resolves.toEqual({ status: 'unsupported-file' })
++  await expect(service.save('replacement', null)).resolves.toEqual({ status: 'unsupported-file' })
++  await expect(readFile(target, 'utf8')).resolves.toBe('linked rules')
++})
++
++it('refuses non-owner callers for both reading and writing', async () => {
++  const guest = ctx.extend({ invocation: {
++    peer: { principal: { kind: 'instruction-settings-guest' } },
++  } as RemoteInvocation })
++  expect(() => guest.globalAgentInstructions.read()).toThrow('Only the Host owner')
++  await expect(guest.globalAgentInstructions.save('untrusted instructions', null)).rejects.toThrow('Only the Host owner')
++})
+diff --git a/packages/credentials/authorization/src/browser.ts b/packages/credentials/authorization/src/browser.ts
+new file mode 100644
+index 0000000000..eb17f0d582
+--- /dev/null
++++ b/packages/credentials/authorization/src/browser.ts
+@@ -0,0 +1,164 @@
++/** Owner-only browser carrier for plugin-owned authorization conversations. */
++
++import { randomUUID } from 'node:crypto'
++import type { Context } from '@deepseek-ai/cordis'
++import { brandString } from '@deepseek-ai/dsh-brand'
++import { parseCredentialKey } from '@deepseek-ai/dsh-credentials'
++import type { CredentialKey } from '@deepseek-ai/dsh-credentials'
++import { HarnessError } from '@deepseek-ai/dsh-llm'
++import { Remote, RemoteError, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
++import type {
++  AuthorizationAttemptId as AttemptId, AuthorizationPromptId as PromptId,
++  AuthorizationPrompt, BrowserAuthorizationView,
++} from './types.ts'
++import type {} from './index.ts'
++
++interface Attempt {
++  controller: AbortController
++  peer: PeerScope | undefined
++  view: BrowserAuthorizationView
++  answer?: { id: PromptId; resolve: (answer: string) => void }
++  dispose: () => void
++}
++
++declare module '@deepseek-ai/cordis' {
++  interface Context {
++    authorizationBrowser: AuthorizationBrowser
++  }
++}
++
++/** Carries notices and prompts only to the owner Peer that started the attempt. */
++export class AuthorizationBrowser extends TypertRemoteService {
++  static inject = ['authorization', 'credentials']
++  private readonly attempts = new Map<AttemptId, Attempt>()
++
++  constructor(ctx: Context) {
++    super(ctx, 'authorizationBrowser')
++    ctx.effect(() => () => {
++      for (const attempt of this.attempts.values()) attempt.dispose()
++      this.attempts.clear()
++    }, 'authorization-browser: cancel owned attempts')
++  }
++
++  /** Refuse shared/live-view Peers; account configuration belongs to the Host owner. */
++  private owner(): void {
++    if (this.ctx.invocation !== undefined && this.ctx.invocation.peer.principal.kind !== 'owner') {
++      throw new RemoteError('gateway/bad-request', 'Only the Host owner can manage account sign-in.', {})
++    }
++  }
++
++  /** Describe available methods and stored presence, without reading secret values. */
++  @Remote
++  async describe(key: CredentialKey): Promise<{ configured: boolean; methods: readonly { id: string; label: string }[] }> {
++    this.owner()
++    const parsed = parseCredentialKey(key)
++    const entry = this.ctx.authorization.describe(parsed)
++    return { configured: (await this.ctx.credentials.describeRecord(parsed)).configured, methods: entry?.methods ?? [] }
++  }
++
++  /** Start a flow; the Peer owns its cancellation and its unguessable progress handle. */
++  @Remote
++  start(key: CredentialKey, method: string): BrowserAuthorizationView {
++    this.owner()
++    const parsed = parseCredentialKey(key)
++    const entry = this.ctx.authorization.describe(parsed)
++    if (entry === undefined || !entry.methods.some(candidate => candidate.id === method) || entry.inFlight) {
++      throw new RemoteError('gateway/bad-request', 'This sign-in method is unavailable or already running.', {})
++    }
++    const id = brandString<AttemptId>(randomUUID())
++    const controller = new AbortController()
++    const peer = this.ctx.invocation?.peer
++    const abort = (): void => { controller.abort() }
++    peer?.signal.addEventListener('abort', abort, { once: true })
++    if (peer?.signal.aborted === true) controller.abort()
++    const timer = setTimeout(() => {
++      attempt.dispose()
++      this.attempts.delete(id)
++    }, 10 * 60_000)
++    timer.unref()
++    const attempt: Attempt = {
++      controller, peer, view: { id, status: 'running' },
++      dispose: () => { clearTimeout(timer); peer?.signal.removeEventListener('abort', abort); controller.abort() },
++    }
++    this.attempts.set(id, attempt)
++    void this.ctx.authorization.begin({
++      key: parsed, method, signal: controller.signal,
++      interaction: {
++        notify: notice => { attempt.view = { ...attempt.view, notice } },
++        prompt: prompt => this.prompt(attempt, prompt),
++      },
++    }).then((result) => {
++      attempt.view = { id, status: result.status }
++    }, (error: unknown) => {
++      attempt.view = { id, status: 'failed', error: error instanceof HarnessError
++        ? error.message : 'Authorization failed. Please try again.' }
++    })
++    return attempt.view
++  }
++
++  /** Read progress; terminal states consume the handle and release its resources. */
++  @Remote
++  read(id: AttemptId): BrowserAuthorizationView {
++    const attempt = this.attempt(id)
++    const view = attempt.view
++    if (view.status !== 'running') {
++      attempt.dispose()
++      this.attempts.delete(id)
++    }
++    return view
++  }
++
++  /** Answer the current prompt only; stale answers cannot resolve a later question. */
++  @Remote
++  answer(id: AttemptId, promptId: PromptId, value: string): void {
++    const attempt = this.attempt(id)
++    const prompt = attempt.view.prompt
++    if (value.length > 16_384 || prompt?.id !== promptId || attempt.answer?.id !== promptId
++      || (prompt.kind === 'select' && !prompt.options?.some(option => option.id === value))) {
++      throw new RemoteError('gateway/bad-request', 'The authorization answer is invalid or the prompt has expired.', {})
++    }
++    attempt.answer.resolve(value)
++  }
++
++  /** Cancel only this Peer's attempt, never another browser's login. */
++  @Remote
++  cancel(id: AttemptId): void {
++    const attempt = this.attempt(id)
++    attempt.dispose()
++    this.attempts.delete(id)
++  }
++
++  private attempt(id: AttemptId): Attempt {
++    this.owner()
++    const attempt = this.attempts.get(id)
++    if (attempt === undefined || attempt.peer !== this.ctx.invocation?.peer) {
++      throw new RemoteError('gateway/bad-request', 'This sign-in has ended. Start again.', {})
++    }
++    return attempt
++  }
++
++  private prompt(attempt: Attempt, prompt: AuthorizationPrompt): Promise<string> {
++    const id = brandString<PromptId>(randomUUID())
++    const signal = prompt.signal === undefined ? attempt.controller.signal
++      : AbortSignal.any([prompt.signal, attempt.controller.signal])
++    if (signal.aborted) return Promise.reject(new Error('Authorization prompt withdrawn'))
++    return new Promise<string>((resolve, reject) => {
++      const clear = (): void => {
++        signal.removeEventListener('abort', abort)
++        if (attempt.view.prompt?.id === id) {
++          const { prompt: _prompt, ...rest } = attempt.view
++          attempt.view = rest
++          delete attempt.answer
++        }
++      }
++      const abort = (): void => { clear(); reject(new Error('Authorization prompt withdrawn')) }
++      attempt.answer = { id, resolve: (value) => { clear(); resolve(value) } }
++      attempt.view = { ...attempt.view, prompt: {
++        id, kind: prompt.kind, message: prompt.message,
++        ...prompt.kind === 'select' ? { options: prompt.options }
++          : prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder },
++      } }
++      signal.addEventListener('abort', abort, { once: true })
++    })
++  }
++}
+diff --git a/packages/credentials/authorization/tests/browser.spec.ts b/packages/credentials/authorization/tests/browser.spec.ts
+new file mode 100644
+index 0000000000..a9007636b2
+--- /dev/null
++++ b/packages/credentials/authorization/tests/browser.spec.ts
+@@ -0,0 +1,48 @@
++import { afterEach, expect, it } from 'vitest'
++import { Context } from '@deepseek-ai/cordis'
++import { credentialKey } from '@deepseek-ai/dsh-credentials'
++import AuthorizationService from '../src/index.ts'
++import type { AuthorizationPromptId } from '../src/types.ts'
++import { MemoryCredentials } from './memory.ts'
++
++const contexts: Context[] = []
++const key = credentialKey('llm-pi-ai', 'openai-codex')
++afterEach(async () => { await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose())) })
++
++async function fixture() {
++  const ctx = new Context()
++  contexts.push(ctx)
++  await ctx.plugin(MemoryCredentials)
++  await ctx.plugin(AuthorizationService)
++  ctx.authorization.registerFlow({
++    key, label: 'ChatGPT', methods: [{ id: 'oauth', label: 'Sign in' }],
++    async run(session) {
++      session.notify({ message: 'Continue', url: 'https://auth.openai.com/example' })
++      const code = await session.prompt({ kind: 'secret', message: 'Code' })
++      await session.commit({ kind: 'grant', payload: { token: code } })
++    },
++  })
++  return ctx
++}
++
++it('sends only progress to the browser, commits the answer, and consumes the completed handle', async () => {
++  const ctx = await fixture()
++  const initial = ctx.authorizationBrowser.start(key, 'oauth')
++  const pending = ctx.authorizationBrowser.read(initial.id)
++  expect(pending.prompt?.kind).toBe('secret')
++  expect(() => ctx.authorizationBrowser.answer(initial.id, 'stale' as AuthorizationPromptId, 'private-code'))
++    .toThrow('prompt has expired')
++  ctx.authorizationBrowser.answer(initial.id, pending.prompt!.id, 'private-code')
++  await expect.poll(() => ctx.authorizationBrowser.read(initial.id).status).toBe('authorized')
++  expect(() => ctx.authorizationBrowser.read(initial.id)).toThrow('has ended')
++  await expect(ctx.credentials.readRecord(key)).resolves.toMatchObject({ payload: { token: 'private-code' } })
++  expect(JSON.stringify(pending)).not.toContain('private-code')
++})
++
++it('cancels a pending prompt without storing a credential', async () => {
++  const ctx = await fixture()
++  const pending = ctx.authorizationBrowser.start(key, 'oauth')
++  ctx.authorizationBrowser.cancel(pending.id)
++  await expect.poll(() => ctx.authorization.describe(key)?.inFlight).toBe(false)
++  await expect(ctx.credentials.readRecord(key)).resolves.toBeUndefined()
++})
+diff --git a/packages/llm/llm-pi-ai/src/codex-import.ts b/packages/llm/llm-pi-ai/src/codex-import.ts
+new file mode 100644
+index 0000000000..cf6e5ee67a
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/src/codex-import.ts
+@@ -0,0 +1,62 @@
++/** Read the file-backed Codex/ChatGPT Desktop sign-in without owning its refresh token. */
++
++import { readFile } from 'node:fs/promises'
++import { homedir } from 'node:os'
++import { join, resolve } from 'node:path'
++import type { Context } from '@deepseek-ai/cordis'
++import type { Credential } from '@earendil-works/pi-ai'
++import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
++import { LlmError } from '@deepseek-ai/dsh-llm'
++
++/** Stored instead of copying another application's rotating refresh token. */
++export const CODEX_FILE_GRANT = 'codex-auth-file'
++
++function object(value: unknown): Record<string, unknown> | undefined {
++  return typeof value === 'object' && value !== null && !Array.isArray(value)
++    ? value as Record<string, unknown> : undefined
++}
++
++/** Whether a stored grant delegates token refresh to the local Codex installation. */
++export function isCodexFileGrant(value: unknown): boolean {
++  return object(value)?.['source'] === CODEX_FILE_GRANT
++}
++
++/**
++ * Read and validate Codex's current access token; never return its refresh token.
++ * @param ctx - Host context supplying the launch-time CODEX_HOME override.
++ * @returns a pi-ai credential whose lifetime is checked here, with refresh owned by Codex.
++ */
++export async function readCodexCredential(ctx: Context): Promise<Credential> {
++  const configuredHome = launchEnvironmentOf(ctx).getFrom('CODEX_HOME', ['process'])?.value
++  const directory = configuredHome?.trim() || join(homedir(), '.codex')
++  const path = join(resolve(directory.startsWith('~/') ? join(homedir(), directory.slice(2)) : directory), 'auth.json')
++  let document: unknown
++  try {
++    document = JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/u, ''))
++  } catch (error) {
++    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
++    throw new LlmError(missing
++      ? 'No file-backed Codex / ChatGPT Desktop sign-in was found. Sign in there first, or use Sign in with ChatGPT.'
++      : 'The Codex authorization file could not be read. Use Sign in with ChatGPT instead.', 'CODEX_IMPORT_FAILED')
++  }
++  const tokens = object(object(document)?.['tokens'])
++  const access = tokens?.['access_token']
++  let claims: Record<string, unknown> | undefined
++  try {
++    if (typeof access === 'string') claims = object(JSON.parse(Buffer.from(access.split('.')[1] ?? '', 'base64url').toString('utf8')))
++  } catch (error) {
++    // A corrupt JWT is rejected below without including its bytes in the diagnostic.
++    claims = undefined
++  }
++  const expiry = claims?.['exp']
++  const accountId = tokens?.['account_id'] ?? object(claims?.['https://api.openai.com/auth'])?.['chatgpt_account_id']
++  if (typeof access !== 'string' || access.length === 0 || typeof expiry !== 'number' || !Number.isFinite(expiry)
++    || typeof accountId !== 'string' || accountId.length === 0) {
++    throw new LlmError('The Codex file contains no usable ChatGPT sign-in. Use Sign in with ChatGPT.', 'CODEX_IMPORT_FAILED')
++  }
++  if (expiry * 1000 <= Date.now()) {
++    throw new LlmError('The Codex sign-in has expired. Open Codex / ChatGPT Desktop to refresh it, or sign in with ChatGPT here.', 'CODEX_IMPORT_EXPIRED')
++  }
++  // Codex alone rotates this session. Every read rechecks its real expiry and latest access token.
++  return { type: 'oauth', access, refresh: '', expires: Number.MAX_SAFE_INTEGER, accountId }
++}
+diff --git a/packages/llm/llm-pi-ai/tests/codex-import.spec.ts b/packages/llm/llm-pi-ai/tests/codex-import.spec.ts
+new file mode 100644
+index 0000000000..a393607e0f
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/tests/codex-import.spec.ts
+@@ -0,0 +1,67 @@
++import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, expect, it } from 'vitest'
++import { Context } from '@deepseek-ai/cordis'
++import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local'
++import AuthorizationService from '@deepseek-ai/dsh-authorization'
++import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@deepseek-ai/dsh-launch-environment'
++import { credentialStoreFrom, authContextFrom, recordKeyFor } from '../src/auth.ts'
++import { readCodexCredential } from '../src/codex-import.ts'
++import { registerPiAiFlows } from '../src/login.ts'
++
++const contexts: Context[] = []
++const directories: string[] = []
++
++afterEach(async () => {
++  await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
++  await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })))
++})
++
++async function fixture() {
++  const directory = await mkdtemp(join(tmpdir(), 'dsh-codex-import-'))
++  directories.push(directory)
++  const ctx = new Context()
++  contexts.push(ctx)
++  ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([
++    { source: 'process', values: { CODEX_HOME: directory } },
++  ]))
++  await ctx.plugin(LocalCredentialProvider, { path: join(directory, 'harness.yaml'), watch: false })
++  await ctx.plugin(AuthorizationService)
++  registerPiAiFlows(ctx, { credentials: credentialStoreFrom(ctx), authContext: authContextFrom(ctx) })
++  const path = join(directory, 'auth.json')
++  const write = async (expiry: number, account = 'account-a'): Promise<string> => {
++    const access = `header.${Buffer.from(JSON.stringify({ exp: expiry, 'https://api.openai.com/auth': { chatgpt_account_id: account } })).toString('base64url')}.signature`
++    await writeFile(path, JSON.stringify({ tokens: { access_token: access, refresh_token: 'source-refresh-secret' } }))
++    return access
++  }
++  return { ctx, path, write }
++}
++
++it('imports a read-only reference and observes Codex rotation without sharing its refresh token', async () => {
++  const { ctx, path, write } = await fixture()
++  const access = await write(Math.floor(Date.now() / 1000) + 3600)
++  const original = await readFile(path, 'utf8')
++  await expect(ctx.authorization.begin({
++    key: recordKeyFor('openai-codex'), method: 'codex-import',
++    interaction: { notify: () => {}, prompt: () => Promise.reject(new Error('Import must not prompt')) },
++  })).resolves.toEqual({ status: 'authorized' })
++  const store = credentialStoreFrom(ctx)
++  await expect(store.read('openai-codex')).resolves.toMatchObject({ access, refresh: '' })
++  await expect(ctx.credentials.readRecord(recordKeyFor('openai-codex'))).resolves.toEqual({
++    kind: 'grant', payload: { source: 'codex-auth-file' },
++  })
++  expect(await readFile(path, 'utf8')).toBe(original)
++  const rotated = await write(Math.floor(Date.now() / 1000) + 7200, 'account-b')
++  await expect(store.read('openai-codex')).resolves.toMatchObject({ access: rotated, accountId: 'account-b', refresh: '' })
++})
++
++it('refuses expired and malformed credentials without returning token bytes in errors', async () => {
++  const { ctx, path, write } = await fixture()
++  await write(1)
++  await expect(readCodexCredential(ctx)).rejects.toMatchObject({ code: 'CODEX_IMPORT_EXPIRED' })
++  await writeFile(path, '{"tokens":{"access_token":"private-invalid-token"}}')
++  await expect(readCodexCredential(ctx)).rejects.toMatchObject({
++    code: 'CODEX_IMPORT_FAILED', message: expect.not.stringContaining('private-invalid-token'),
++  })
++})

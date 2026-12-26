@@ -1,0 +1,412 @@
+# Build trail
+
+This is an index of retained milestones, including prototypes and reversals. Numbers identify work areas and can be reused. A label records the topic under investigation, not acceptance. The [code review](FILES.md) and [performance notes](PERFORMANCE.md) distinguish the submitted snapshot from earlier experiments. No archive contents or personal records are embedded.
+
+## 02–73 · Furniture, lighting and first interactive passes
+
+The early review packages used both Russian and English titles. Original subject labels are retained for traceability.
+
+- **2** · Аудит гостиной
+- **3** · Гостиная
+- **4** · Стык дивана
+- **5** · Диван   форма и тени
+- **6** · Телевизор и заглушка
+- **7** · Стык спинки и подлокотников
+- **8** · Полная проверка дивана
+- **9** · Кант дивана
+- **10** · Опора спинки
+- **11** · Шкаф
+- **12** · Полотенца
+- **13** · Стакан на верстаке
+- **14** · Драпировка пледов
+- **15** · Спинка и соединения
+- **16** · Свет и тени
+- **17** · Кухня и столовая
+- **18** · Прихожая и ТВ зона
+- **19** · Шторы и светильники
+- **20** · Наполнение шкафа
+- **21** · Ковёр и бахрома
+- **22** · Кресла мешки
+- **23** · Стулья столовой
+- **24** · Стык верстака
+- **25** · Боковые стыки дивана
+- **26** · Тени выключателей
+- **27** · Контактные тени кухни
+- **28** · Стык двери
+- **29** · Финальная проверка
+- **30** · Спинка дивана
+- **31** · Диван с обеих сторон
+- **32** · FPS в гостиной
+- **33** · Дневной рендер и полёт
+- **34** · Стыки дивана
+- **35** · Спинка дивана
+- **36** · Профиль спинки
+- **37** · Верх спинки
+- **38** · Обивка спинки
+- **39** · Свет и RTX
+- **40** · Столовая и верстак
+- **41** · Наполнение шкафа
+- **43** · Гардероб и обувь
+- **44** · Гардероб и выдвижной лоток
+- **45** · Гардероб и входной проём
+- **46** · Реальные вещи и свет
+- **47** · Свет и перегородка (превью)
+- **48** · Street Wardrobe
+- **49** · Street Wardrobe
+- **50** · Street Wardrobe
+- **51** · Bedroom Studio
+- **52** · Living Room Rug
+- **54** · Apartment Polish
+- **55** · Rug and Shadows
+- **56** · Entry and Trim
+- **57** · Recessed Entry
+- **58** · Light and Materials
+- **59** · Light Curtains and Details
+- **60** · Curtain Motion
+- **61** · Straight Curtains
+- **62** · Curtain Heading and Rug
+- **63** · Bed Phone Atelier and Wardrobe
+- **64** · Lighting and Display Options
+- **65** · Graphics and MSAA Fix
+- **66** · Render Scale and Smooth Shadows
+- **67** · Simple Graphics Presets
+- **68** · Performance Benchmark
+- **69** · Measured Rendering Optimization
+- **70** · Matching Curtains and Window Wind
+- **71** · Rain and Atmosphere
+- **72** · Eye Adaptation and Light Audit
+- **73** · Interactive Kitchen Shower and Atelier
+
+## 74–191 · Interaction, food, bedroom and apartment polish
+
+- **74** · Kitchen
+- **75** · Kitchen
+- **76** · Kitchen
+- **77** · Kitchen, Kitchen Broth QA, Kitchen Coffee, Kitchen Cookware, Kitchen Fixtures, Kitchen Food, Kitchen Hands, Kitchen Opt
+- **78** · Kitchen, Kitchen Beverages, Kitchen Cabinets, Kitchen Dinner, Kitchen Drinks, Kitchen Fridge, Kitchen Utensils
+- **79** · Kitchen, Kitchen Cabinets, Kitchen Details, Kitchen Persistence, Kitchen Placement, Kitchen Recipes, Kitchen Snacks
+- **80** · Kitchen, Kitchen Appliance Models, Kitchen Appliances, Kitchen Bar, Kitchen Desserts, Kitchen Notes
+- **81** · Kitchen, Kitchen Atelier, Kitchen Cabinets, Kitchen Dinner Guest, Kitchen Latte
+- **82** · Kitchen, Kitchen Curtain Details, Kitchen Curtain Fabric, Kitchen Curtain Motion
+- **83** · Kitchen, Kitchen Recipe HUD
+- **84** · Kitchen, Kitchen Recipe Art, Kitchen Recipe Book
+- **85** · Kitchen, Kitchen Curtain Control, Kitchen Curtain Geometry
+- **86** · Kitchen, Kitchen Layout Audit, Kitchen Layout Runtime
+- **87** · Kitchen, Kitchen Appliance Layout, Kitchen Beverage Art, Kitchen Microwave Runtime, Kitchen Stock Audit
+- **88** · Kitchen, Kitchen Bottle Light, Kitchen Heat Effects
+- **89** · Kitchen, Kitchen Appliance Runtime, Kitchen Food Art, Kitchen Model Polish
+- **90** · Kitchen, Kitchen Stock Prep
+- **91** · Kitchen, Kitchen Cook Flow
+- **92** · Kitchen Bar Flow
+- **93** · Kitchen, Kitchen Kitchen Settings
+- **94** · Kitchen Culling
+- **95** · Kitchen, Kitchen Placement, Kitchen Recipe Expansion
+- **96** · Kitchen Sink Prep
+- **97** · Kitchen, Kitchen Better Stock
+- **98** · Kitchen, Kitchen Atelier Extras, Kitchen Boil Polish, Kitchen Final Audit, Kitchen Fridge Fill, Kitchen Lid Park, Kitchen Placement Persistence
+- **99** · Kitchen
+- **100** · Kitchen, Kitchen Hood Lamp, Kitchen Niche Storage
+- **101** · Kitchen
+- **102** · Kitchen
+- **103** · Kitchen
+- **104** · Kitchen
+- **105** · Kitchen, Kitchen Door Audit, Kitchen Label Audit
+- **106** · Kitchen
+- **107** · Kitchen, Kitchen work
+- **108** · Interaction, Interaction work
+- **109** · Interaction, Interaction work
+- **110** · Interaction, Interaction work
+- **111** · Interaction
+- **112** · Interaction
+- **113** · Interaction
+- **114** · Interaction, Perf Lab
+- **115** · Apartment Lab, Bedside Lab, Cooking Lab, Interaction
+- **116** · Interaction, Rod Lab
+- **117** · Interaction
+- **118** · Interaction
+- **119** · Cookbook Lab, Cookbook UXLab, Held HUD Lab, Interaction, Kitchen Guide Lab
+- **120** · Interaction, Kitchen Flow Lab, Kitchen Models Lab, Placement Lab
+- **121** · Held HUD Lab, Interaction, Kitchen Models Lab
+- **122** · Interaction, Kitchen Flows Lab, Kitchen Models Lab
+- **123** · Interaction, Interaction Audit Lab, Kitchen Beverage Flows Lab, Kitchen Book Fix Lab, Kitchen Cook Lab, Kitchen Fixtures Lab, Kitchen Freezer Lab, Kitchen Produce Lab
+- **124** · Placement Lab
+- **125** · Interaction, Kitchen Cookware Lab, Kitchen Flow Lab, Kitchen Packaging Lab, Liquid Lab, Notice Lab
+- **126** · Interaction, Kitchen Door Lab, Kitchen Guest Lab, Liquid High Tilt Lab
+- **127** · Interaction, Kitchen Broth IKLab, Kitchen Rails Lab, Liquid High Tilt Lab
+- **128** · Guest Readiness, Interaction
+- **129** · Interaction
+- **130** · Interaction
+- **131** · Interaction
+- **132** · Interaction
+- **133** · Interaction
+- **134** · Interaction
+- **135** · Interaction
+- **136** · Interaction
+- **137** · Interaction
+- **138** · Interaction
+- **139** · Interaction
+- **140** · Interaction
+- **141** · Interaction
+- **142** · Interaction
+- **143** · Interaction
+- **144** · Interaction
+- **145** · Interaction
+- **146** · Acceptance 147 F8, Handoff CPU150 Misc, Handoff Medium Acceptance, Handoff Tail148, Interaction, Phone Bounce Source QA
+- **147** · Interaction
+- **149** · Interaction
+- **150** · Interaction, Phone Case Contact Audit
+- **151** · Wardrobe, Wardrobe Optics QA, Wardrobe QA
+- **152** · Bedroom, Bedroom Accept 20261219, Bedroom F8Sleep Acceptance, Bedroom Input QA Recovery, Bedroom V3Acceptance, Bedroom Verify 20261220 061216991, Bedroom Verify 20261220 1106
+- **153** · Wardrobe
+- **154** · Wardrobe, Wardrobe Final, Wardrobe Grip, Wardrobe Hamper, Wardrobe Hanging, Wardrobe Inventory, Wardrobe Phone, Wardrobe QA Controls, Wardrobe Stacks
+- **155** · Wardrobe, Wardrobe Complete, Wardrobe Fridge, Wardrobe Full, Wardrobe HUD, Wardrobe Pants, Wardrobe Right, Wardrobe Sleeves, Wardrobe Wardrobe
+- **156** · Wardrobe Hints
+- **157** · Wardrobe Atelier, Wardrobe Final
+- **158** · Apartment Shadows, Shadow Audit, Shadow Settings, Shadow Wardrobe
+- **159** · Wardrobe Audit, Wardrobe Boxes, Wardrobe Face QA, Wardrobe Folds, Wardrobe Rails, Wardrobe References, Wardrobe Refit, Wardrobe Shoes
+- **160** · Wardrobe Headphones, Wardrobe Pants
+- **161** · Wardrobe Finish, Wardrobe Hat, Wardrobe Headset, Wardrobe Shoes
+- **162** · Wardrobe Layout
+- **163** · Interaction Grips
+- **164** · Interaction Appliances, Interaction Kitchen, Interaction Physical, Interaction Wardrobe
+- **165** · Interaction Reliable Grip
+- **166** · Entry Door, Entry Finish, Entry Mat, Entry Rack, Entry Trim
+- **167** · Interaction Wheel, Wheel Home, Wheel Kitchen, Wheel QA
+- **168** · Entry Door, Entry Original Door
+- **169** · Beanbags, Cup Audit, Entry Door Threshold, Wheel Monitor
+- **170** · Cookbook, Kitchen Book And Glass
+- **171** · Freezer, Kitchen Freezer Grip
+- **172** · Light Geometry, Light QA, Light Shader, Lighting Apartment
+- **173** · Cookbook, Cookbook Editorial
+- **174** · Bedroom Checks, Bedroom Restore
+- **175** · Interaction Wheel Fit, Wheel Layout, Wheel QA
+- **176** · Kitchen Audit, Kitchen Cold, Kitchen Counter, Kitchen Declutter, Kitchen Hob Shadow, Kitchen Pizza, Kitchen Range, Kitchen Upper, Kitchen Utility
+- **177** · Entry Baseline, Entry Grain, Entry Trim Finish
+- **178** · Fridge Light Tea, Fridge Products
+- **179** · Media Final, Media Models
+- **180** · Atelier Shadows, Entry Threshold, Frames Joints, Freezer Trim, Laces Wardrobe, Switch Design, Wardrobe Laces
+- **181** · Drink Marker, Entry Jacket, Entry Jacket Final, Input LMB
+- **182** · Counter Swap, Tower Final, Tower Shadow
+
+## 192–267 · Bathroom and regression work
+
+- **192** · Basin access, drawer clearance, light control and the pre-expansion baseline.
+- **202–205** · Toilet and flush, air and condensation, water state, mixer choices, privacy and daily actions, bath bridge, towel, book, kit, liner, handset and impact points.
+- **222–241** · Warmer and service states, moving bridge anchor, soap math and the shared Room233 scene.
+- **247** · [49-item bathroom review](BATH-247.md) from the intermediate build.
+
+- **248** · Bath Fix
+- **249** · Reach compensation for washing, pumping soap and drying hands with drawers extended. Historical cap of 207 mm.
+- **250** · Suppressed footsteps and turn scuffs. Kept separate object feedback paths.
+- **251** · Bath
+- **252** · Book
+- **253** · Hints
+- **254** · Bath Focus
+- **258** · Bath Final
+- **264** · Audit No Hands, Kitchen Freezer Audit
+- **265** · Audit No Hands
+- **266** · Audit No Hands
+- **267** · Audit No Hands
+
+## 268–596 · Renderer work and diagnostic builds
+
+- **268** · Perf Depth Work
+- **269** · Optimization Apartment, Optimization Shadow Work, Perf Slices Work
+- **271** · Optimization Miyabi, Perf Exact Zero Work
+- **272** · Optimization Shadow Gather Work, Regression Author Vs Current, Regression Lab
+- **273** · Captions Miyabi
+- **275** · Performance Lab
+- **276** · Performance Lab, Performance Window Work
+- **277** · Performance Phase Work, Sofa Depth Work
+- **278** · Performance Lab, Sofa Depth Work
+- **279** · Kitchen Depth Work
+- **280** · Hall Rug Depth Work, Perf Static Diag Work, Performance Lab
+- **290** · development build
+- **292** · development build
+- **293** · development build
+- **294** · development build
+- **297** · development build
+- **298** · development build
+- **299** · development build
+- **300** · development build
+- **301** · development build
+- **303** · development build
+- **304** · development build
+- **305** · development build
+- **306** · development build
+- **307** · development build
+- **308** · development build
+- **309** · development build
+- **321** · development build
+- **323** · development build
+- **324** · development build
+- **325** · development build
+- **326** · development build
+- **327** · development build
+- **329** · development build
+- **332** · development build
+- **336** · development build
+- **337** · development build
+- **338** · development build
+- **340** · development build
+- **345** · development build
+- **346** · development build
+- **347** · development build
+- **348** · development build
+- **349** · development build
+- **350** · development build
+- **351** · development build
+- **352** · development build
+- **353** · development build
+- **356** · development build
+- **357** · development build
+- **358** · development build
+- **359** · development build
+- **360** · development build
+- **361** · development build
+- **362** · development build
+- **363** · development build
+- **364** · development build
+- **365** · development build
+- **366** · development build
+- **367** · development build
+- **368** · Part Pack, development build
+- **369** · development build
+- **370** · Part Pack Runtime, development build
+- **371** · development build
+- **372** · Garment Cell, development build
+- **373** · Sparse Row, development build
+- **374** · development build
+- **375** · development build
+- **376** · development build
+- **377** · development build
+- **380** · development build
+- **381** · development build
+- **382** · development build
+- **383** · development build
+- **384** · development build
+- **385** · development build
+- **386** · development build
+- **387** · development build
+- **388** · development build, flightpostwarm
+- **389** · CPUDetail, development build, postuse
+- **390** · Overview Postwarm, Repeat Cache, development build, overview
+- **391** · Normal WC, Overview WC, overviewwc
+- **394** · development build
+- **395** · normalwc
+- **396** · Bath Actor, development build
+- **397** · Base Packet, development build, paid overview, paid overview wcfix
+- **398** · development build, kitchen
+- **402** · solid0 overview
+- **403** · Engine Group, engine group
+- **404** · Packet Family, wcpart0 overview
+- **405** · packet family
+- **406** · Normal Packet Family, Occlusion Census, Stream Gather
+- **407** · Hoist, hoist
+- **409** · Normal Packet, normal packet
+- **410** · normal quality
+- **411** · normal local quality
+- **412** · Warm Route Trace, warm route trace
+- **413** · Normal Local Perf, local perf
+- **414** · Warm Route Trace, warm route trace
+- **415** · Getter Free, getter free
+- **416** · Samples Cache, samples cache
+- **417** · Owner State, owner state
+- **418** · Dynamic Walk, dynamic395, dynamic417
+- **419** · Dynamic Walk, dynamic395
+- **420** · Actor Occupancy, Actor Occupancyb, Actor Occupancyc, actorocc395, b actorocc395
+- **421** · Hall Envelope, hall395
+- **422** · Fence Batch, Fence Batchb, fence395
+- **423** · Hall Envelope, hall395
+- **425** · Nonbath, b bath395, bath395
+- **426** · b sofa395, sofa395
+- **427** · generic395
+- **428** · generic395
+- **429** · base395
+- **430** · solid0395
+- **431** · upper395
+- **432** · combined395
+- **433** · c route395, e route395
+- **434** · kitchen432
+- **435** · living432
+- **436** · living432
+- **438** · living432 zoned
+- **439** · b guard432, guard432
+- **440** · b phase432, phase432
+- **441** · kindcensus432
+- **442** · depth432
+- **443** · kind0432
+- **445** · b depth432 zoned, depth432 cost
+- **446** · kind0432
+- **447** · b depth432 play
+- **448** · c soc432, soc432
+- **449** · soc432
+- **450** · sparse432
+- **452** · authorfixed432, c authorfixed432
+- **453** · c component432
+- **454** · component432
+- **455** · export432
+- **457** · spirvlink432
+- **458** · b spirvschema432, c spirvproof432, d spirvproof432, spirvproof432
+- **459** · b glslproof432, glslproof432
+- **460** · spirvtiming432
+- **461** · b materialcensus432
+- **462** · oracle432
+- **463** · startup447b
+- **464** · shellproof432
+- **466** · b coverage432, coverage432
+- **467** · cpushadow432
+- **469** · b main432, c main432, main432
+- **470** · actor432
+- **472** · main432
+- **474** · c caster432
+- **475** · main432
+- **476** · main432
+- **478** · d ordinary447b, e ordinary447b, f ordinary447b
+- **479** · bedroom432
+- **480** · main432
+- **482** · main432
+- **483** · wardrobe432
+- **484** · b ordinary447b, ordinary447b
+- **485** · main432
+- **486** · ordinary447b
+- **487** · main432
+- **488** · ordinary447b
+- **489** · ordinary447b
+- **490** · ordinary447b
+- **491** · b ordinary447b
+- **493** · asset447b, c asset447b
+- **494** · b ordinary447b
+- **495** · e garment447b
+- **496** · b nearest447b
+- **499** · integrated447b
+- **504** · b radical501 resident502
+- **505** · domain islands
+- **508** · radical manual
+- **509** · nonbath telemetry
+- **511** · combined radical
+- **512** · guarded radical
+- **522** · c experimental radical, experimental radical
+- **529** · experimental radical
+- **531** · b experimental radical
+- **534** · experimental radical
+- **543** · bedroom6 rear manual
+- **544** · bedroom6 rear guardfix
+- **545** · Author Parity
+- **547** · room only
+- **549** · room only two aliases
+- **550** · room only fence
+- **551** · rebase native both
+- **558** · b corridor bath kitchen mirror accumulated
+- **559** · corridor bath kitchen mirror cacheonly
+- **564** · b direct seed43
+- **565** · Door Trace Causal, Door Trace Integrated, doortrace
+- **569** · Direct Integrated, prewarm doortrace
+- **574** · b bath prewarm
+- **577** · Bath Ordinary Telemetry
+- **583** · Bath Integrated, b bath integrated
+- **591** · Bath Integrated, Bath Integrated 592, bath integrated
+- **593** · Bath Broad Replay, Bath Universal Range
+- **594** · Mirror Conservative Cull
+- **595** · Bath Wall53
+- **596** · Bath Broad593 Ordinary, Bath Broad593 Wall595 Ordinary, Bath Combined Ordinary, bath combined

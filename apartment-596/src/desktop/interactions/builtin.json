@@ -1,0 +1,528 @@
+[
+  {
+    "version": 1,
+    "id": "standing_hug",
+    "name": {"ru":"Обнять спереди","en":"Face-to-face hug"},
+    "anchor": "player",
+    "approach": "front",
+    "distance": 0.37,
+    "requires": ["head","spine"],
+    "start": "open",
+    "exit": "exit",
+    "states": {
+      "open": {
+        "name":{"ru":"Раскрыть руки","en":"Open arms"},
+        "duration":0.54,"blend":0.54,"next":"enter",
+        "contacts":[
+          {"source":"companion.leftHand","target":"player.rightShoulder","offset":[0.171,-0.096,-0.165],"pole":[1,-0.38,0.05]},
+          {"source":"companion.rightHand","target":"player.leftShoulder","offset":[-0.166,-0.148,-0.16],"pole":[-1,-0.52,0.11]}
+        ]
+      },
+      "enter": {
+        "name": {"ru":"Сближение","en":"Reach"},
+        "blend":0.59,
+        "clip": {
+          "version": 1,
+          "duration": 1.19,
+          "rotations": {
+            "spine": {"times":[0,0.595,1.19],"values":[[0.008727,0,0,0.999962],[0.026,0.035,0.039,0.99829],[0.043,0.013,0.088,0.99511]]},
+            "neck": {"times":[0,0.595,1.19],"values":[[0,0,0,1],[-0.04,-0.088,0.038,0.99459],[-0.034,-0.156,0.058,0.98547]]},
+            "head": {"times":[0,1.19],"values":[[-0.043619,0,0,0.999048],[0.012,-0.073,-0.024,0.99697]]}
+          },
+          "expressions": {
+            "happy": {"times":[0,1.19],"values":[0.14,0.55]},
+            "blink": {"times":[0,0.595,1.19],"values":[0,0.09,0.3]}
+          },
+          "hips": {"times":[0,1.19],"values":[[0,0,0],[-0.022,0,0.013]]}
+        },
+        "contacts": [
+          {
+            "source": "companion.leftHand",
+            "target": "player.rightShoulder",
+            "offset": [0.023,-0.059,0.065],
+            "position_weight": 0.97,
+            "pole": [1,-0.38,0.05],
+            "rotation": [0.168598,-0.363092,-0.134586,0.906436],
+            "rotation_weight": 0.64
+          },
+          {
+            "source": "companion.rightHand",
+            "target": "player.leftShoulder",
+            "offset": [-0.013,-0.089,0.084],
+            "position_weight": 0.97,
+            "pole": [-1,-0.52,0.11],
+            "rotation": [0.244297,0.405155,0.105324,0.874686],
+            "rotation_weight": 0.68
+          },
+          {
+            "source": "player.leftHand",
+            "target": "companion.back",
+            "offset": [-0.106,0.02,-0.024],
+            "position_weight": 0.94,
+            "envelope": [0.11,0.78,1,1]
+          },
+          {
+            "source": "player.rightHand",
+            "target": "companion.back",
+            "offset": [0.139,-0.105,-0.023],
+            "position_weight": 0.96,
+            "envelope": [0.145,0.84,1,1]
+          }
+        ],
+        "next": "idle",
+        "grip": 0.32,
+        "sounds": [[0.68,"HumanTouch"]]
+      },
+      "idle": {
+        "name":{"ru":"Голова слева","en":"Head on your left"},"loop":true,"blend":0.85,"grip":0.32,"links":["other_side","closer","stroke"],
+        "clip":{
+          "version":1,"duration":3.88,
+          "rotations":{
+            "spine":{"times":[0,1.94,3.88],"values":[[0.043,0.013,0.088,0.99511],[0.052,0.021,0.096,0.9938],[0.043,0.013,0.088,0.99511]]},
+            "chest":{"times":[0,1.94,3.88],"values":[[0.025,-0.032,0.028,0.99878],[0.039,-0.044,0.033,0.99772],[0.025,-0.032,0.028,0.99878]]},
+            "neck":{"times":[0,1.94,3.88],"values":[[-0.034,-0.156,0.058,0.98547],[-0.046,-0.182,0.069,0.9798],[-0.034,-0.156,0.058,0.98547]]},
+            "head":{"times":[0,1.94,3.88],"values":[[0.012,-0.073,-0.024,0.99697],[0.027,-0.091,-0.038,0.99476],[0.012,-0.073,-0.024,0.99697]]}
+          },
+          "hips":{"times":[0,1.94,3.88],"values":[[-0.022,0,0.013],[-0.03,0.003,0.022],[-0.022,0,0.013]]},
+          "expressions":{"happy":{"times":[0,1.94,3.88],"values":[0.49,0.68,0.49]},"blink":{"times":[0,0.97,1.94,2.91,3.88],"values":[0.25,0.78,0.62,0.22,0.25]}}
+        },
+        "contacts":[
+          {"source":"companion.leftHand","target":"player.rightShoulder","offset":[0.023,-0.059,0.065],"position_weight":0.97,"pole":[1,-0.38,0.05],"rotation":[0.168598,-0.363092,-0.134586,0.906436],"rotation_weight":0.64},
+          {"source":"companion.rightHand","target":"player.leftShoulder","offset":[-0.013,-0.089,0.084],"position_weight":0.97,"pole":[-1,-0.52,0.11],"rotation":[0.244297,0.405155,0.105324,0.874686],"rotation_weight":0.68},
+          {"source":"player.leftHand","target":"companion.back","offset":[-0.106,0.02,-0.024],"position_weight":0.94},
+          {"source":"player.rightHand","target":"companion.back","offset":[0.139,-0.105,-0.023],"position_weight":0.96}
+        ]
+      },
+      "other_side": {
+        "name":{"ru":"Голова справа","en":"Head on your right"},"loop":true,"blend":0.85,"grip":0.32,"links":["idle","closer","stroke"],
+        "clip":{
+          "version":1,"duration":3.88,
+          "rotations":{
+            "spine":{"times":[0,1.94,3.88],"values":[[0.043,-0.013,-0.088,0.99511],[0.052,-0.021,-0.096,0.9938],[0.043,-0.013,-0.088,0.99511]]},
+            "chest":{"times":[0,1.94,3.88],"values":[[0.025,0.032,-0.028,0.99878],[0.039,0.044,-0.033,0.99772],[0.025,0.032,-0.028,0.99878]]},
+            "neck":{"times":[0,1.94,3.88],"values":[[-0.034,0.156,-0.058,0.98547],[-0.046,0.182,-0.069,0.9798],[-0.034,0.156,-0.058,0.98547]]},
+            "head":{"times":[0,1.94,3.88],"values":[[0.012,0.073,0.024,0.99697],[0.027,0.091,0.038,0.99476],[0.012,0.073,0.024,0.99697]]}
+          },
+          "hips":{"times":[0,1.94,3.88],"values":[[0.022,0,0.013],[0.03,0.003,0.022],[0.022,0,0.013]]},
+          "expressions":{"happy":{"times":[0,1.94,3.88],"values":[0.49,0.68,0.49]},"blink":{"times":[0,0.97,1.94,2.91,3.88],"values":[0.25,0.78,0.62,0.22,0.25]}}
+        },
+        "contacts":[
+          {"source":"companion.leftHand","target":"player.rightShoulder","offset":[0.023,-0.059,0.065],"position_weight":0.97,"pole":[1,-0.38,0.05],"rotation":[0.168598,-0.363092,-0.134586,0.906436],"rotation_weight":0.64},
+          {"source":"companion.rightHand","target":"player.leftShoulder","offset":[-0.013,-0.089,0.084],"position_weight":0.97,"pole":[-1,-0.52,0.11],"rotation":[0.244297,0.405155,0.105324,0.874686],"rotation_weight":0.68},
+          {"source":"player.leftHand","target":"companion.back","offset":[-0.106,0.02,-0.024],"position_weight":0.94},
+          {"source":"player.rightHand","target":"companion.back","offset":[0.139,-0.105,-0.023],"position_weight":0.96}
+        ]
+      },
+      "closer": {
+        "name":{"ru":"Прижаться","en":"Lean in"},"loop":true,"blend":0.72,"grip":0.58,"links":["idle","other_side","stroke"],
+        "clip":{
+          "version":1,"duration":2.54,
+          "rotations":{
+            "spine":{"times":[0,1.27,2.54],"values":[[0.043,0.013,0.088,0.99511],[0.086,0.021,0.096,0.99144],[0.043,0.013,0.088,0.99511]]},
+            "chest":{"times":[0,1.27,2.54],"values":[[0.025,-0.032,0.028,0.99878],[0.039,-0.044,0.033,0.99772],[0.025,-0.032,0.028,0.99878]]},
+            "neck":{"times":[0,1.27,2.54],"values":[[-0.034,-0.156,0.058,0.98547],[-0.046,-0.182,0.069,0.9798],[-0.034,-0.156,0.058,0.98547]]},
+            "head":{"times":[0,1.27,2.54],"values":[[0.012,-0.073,-0.024,0.99697],[0.027,-0.091,-0.038,0.99476],[0.012,-0.073,-0.024,0.99697]]}
+          },
+          "hips":{"times":[0,1.27,2.54],"values":[[-0.022,0,0.013],[-0.03,0.003,0.039],[-0.022,0,0.013]]},
+          "expressions":{"happy":{"times":[0,1.27,2.54],"values":[0.49,0.68,0.49]},"blink":{"times":[0,0.635,1.27,1.905,2.54],"values":[0.75,1,1,0.92,0.75]}}
+        },
+        "contacts":[
+          {"source":"companion.leftHand","target":"player.rightShoulder","offset":[0.01955,-0.059,0.065],"position_weight":0.97,"pole":[1,-0.38,0.05],"rotation":[0.168598,-0.363092,-0.134586,0.906436],"rotation_weight":0.64},
+          {"source":"companion.rightHand","target":"player.leftShoulder","offset":[-0.01105,-0.089,0.084],"position_weight":0.97,"pole":[-1,-0.52,0.11],"rotation":[0.244297,0.405155,0.105324,0.874686],"rotation_weight":0.68},
+          {"source":"player.leftHand","target":"companion.back","offset":[-0.0901,0.02,-0.024],"position_weight":0.94},
+          {"source":"player.rightHand","target":"companion.back","offset":[0.11815,-0.105,-0.023],"position_weight":0.96}
+        ]
+      },
+      "stroke": {
+        "name":{"ru":"Гладить друг друга","en":"Stroke each other"},"loop":true,"blend":0.85,"grip":0.16,"links":["idle","other_side","closer"],
+        "sounds":[[0.17,"StrokeCloth"],[0.67,"StrokeCloth"]],
+        "clip":{
+          "version":1,"duration":3.32,
+          "rotations":{
+            "spine":{"times":[0,1.66,3.32],"values":[[0.043,-0.013,-0.088,0.99511],[0.052,-0.021,-0.096,0.9938],[0.043,-0.013,-0.088,0.99511]]},
+            "chest":{"times":[0,1.66,3.32],"values":[[0.025,0.032,-0.028,0.99878],[0.039,0.044,-0.033,0.99772],[0.025,0.032,-0.028,0.99878]]},
+            "neck":{"times":[0,1.66,3.32],"values":[[-0.034,0.156,-0.058,0.98547],[-0.046,0.182,-0.069,0.9798],[-0.034,0.156,-0.058,0.98547]]},
+            "head":{"times":[0,1.66,3.32],"values":[[0.012,0.073,0.024,0.99697],[0.027,0.091,0.038,0.99476],[0.012,0.073,0.024,0.99697]]}
+          },
+          "hips":{"times":[0,1.66,3.32],"values":[[0.022,0,0.013],[0.03,0.003,0.022],[0.022,0,0.013]]},
+          "expressions":{"happy":{"times":[0,1.66,3.32],"values":[0.49,0.68,0.49]},"blink":{"times":[0,0.83,1.66,2.49,3.32],"values":[0.25,0.78,0.62,0.22,0.25]}}
+        },
+        "contacts":[
+          {"source":"companion.leftHand","target":"player.rightShoulder","offset":[0.023,-0.059,0.065],"position_weight":0.97,"pole":[1,-0.38,0.05],"rotation":[0.168598,-0.363092,-0.134586,0.906436],"rotation_weight":0.64,"stroke":[-0.041,-0.116,0.028]},
+          {"source":"companion.rightHand","target":"player.leftShoulder","offset":[-0.013,-0.089,0.084],"position_weight":0.97,"pole":[-1,-0.52,0.11],"rotation":[0.244297,0.405155,0.105324,0.874686],"rotation_weight":0.68,"stroke":[0.043,0.084,-0.021]},
+          {"source":"player.leftHand","target":"companion.back","offset":[-0.106,0.02,-0.024],"position_weight":0.94,"stroke":[0.022,-0.147,0.006]},
+          {"source":"player.rightHand","target":"companion.back","offset":[0.139,-0.105,-0.023],"position_weight":0.96,"stroke":[-0.039,0.137,-0.004]}
+        ]
+      },
+      "exit": {
+        "name": {"ru":"Отпустить","en":"Let go"},
+        "blend":0.46,
+        "clip": {
+          "version": 1,
+          "duration": 0.93,
+          "rotations": {
+            "neck": {"times":[0,0.465,0.93],"values":[[-0.033,0,0,0.99946],[-0.05,0,0,0.99875],[0,0,0,1]]},
+            "spine": {"times":[0,0.465,0.93],"values":[[0.052,0,0,0.99865],[0.034899,0,0,0.999391],[0,0,0,1]]}
+          },
+          "expressions": {
+            "happy": {"times":[0,0.93],"values":[0.57,0.3]},
+            "blink": {"times":[0,0.465,0.93],"values":[0.6,0.1,0]}
+          },
+          "hips": {"times":[0,0.93],"values":[[0,0,0.013],[0,0,0]]}
+        },
+        "contacts": [
+          {
+            "source": "companion.leftHand",
+            "target": "player.rightShoulder",
+            "offset": [0.023,-0.059,0.065],
+            "position_weight": 0.97,
+            "pole": [1,-0.38,0.05],
+            "rotation": [0.168598,-0.363092,-0.134586,0.906436],
+            "rotation_weight": 0.64,
+            "envelope": [0,0,0.09,0.72]
+          },
+          {
+            "source": "companion.rightHand",
+            "target": "player.leftShoulder",
+            "offset": [-0.013,-0.089,0.084],
+            "position_weight": 0.97,
+            "pole": [-1,-0.52,0.11],
+            "rotation": [0.244297,0.405155,0.105324,0.874686],
+            "rotation_weight": 0.68,
+            "envelope": [0,0,0.12,0.765]
+          },
+          {
+            "source": "player.leftHand",
+            "target": "companion.back",
+            "offset": [-0.106,0.02,-0.024],
+            "position_weight": 0.94,
+            "envelope": [0,0,0.15,0.81]
+          },
+          {
+            "source": "player.rightHand",
+            "target": "companion.back",
+            "offset": [0.139,-0.105,-0.023],
+            "position_weight": 0.96,
+            "envelope": [0,0,0.18,0.855]
+          }
+        ],
+        "gaze": 0.5,
+        "grip": 0.13
+      }
+    }
+  },
+  {
+    "version":1,"id":"back_hug","name":{"ru":"Обнять со спины","en":"Hug from behind"},
+    "anchor":"player","approach":"back_to_player","distance":0.33,
+    "requires":["head","spine"],"start":"reach","exit":"release",
+    "states":{
+      "reach": {
+        "name":{"ru":"Раскрыть руки","en":"Reach around"},"duration":0.84,"blend":0.71,"next":"hold","gaze":0,"sounds":[[0.94,"HumanTouch"]],
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.306,-0.159,-0.136],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.35},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.306,-0.207,-0.136],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.35}
+        ]
+      },
+      "hold": {
+        "name":{"ru":"Голова справа","en":"Head on your right"},"loop":true,"blend":0.85,"grip":0.25,"links":["other_side","stroke"],
+        "clip":{
+          "version":1,"duration":4.2,
+          "rotations":{
+            "spine":{"times":[0,2.1,4.2],"values":[[-0.047,0,0.081,0.99561],[-0.062,0,0.093,0.99373],[-0.047,0,0.081,0.99561]]},
+            "chest":{"times":[0,2.1,4.2],"values":[[-0.018,0.023,0.041,0.99873],[-0.026,0.036,0.049,0.99781],[-0.018,0.023,0.041,0.99873]]},
+            "neck":{"times":[0,2.1,4.2],"values":[[-0.026,-0.162,0.073,0.98374],[-0.037,-0.204,0.094,0.97374],[-0.026,-0.162,0.073,0.98374]]}
+          },
+          "hips":{"times":[0,2.1,4.2],"values":[[-0.014,0,-0.031],[-0.02,0.003,-0.04],[-0.014,0,-0.031]]},
+          "expressions":{"happy":{"times":[0,2.1,4.2],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.092,-0.122,-0.018],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.84},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.092,-0.176,-0.018],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.84},
+          {"source":"companion.leftHand","target":"companion.chest","offset":[0.147,-0.127,0.049],"pole":[1,-0.56,-0.1],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.8},
+          {"source":"companion.rightHand","target":"companion.chest","offset":[-0.147,-0.181,0.049],"pole":[-1,-0.56,-0.1],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.8}
+        ]
+      },
+      "other_side": {
+        "name":{"ru":"Голова слева","en":"Head on your left"},"loop":true,"blend":0.85,"grip":0.25,"links":["hold","stroke"],
+        "clip":{
+          "version":1,"duration":4.2,
+          "rotations":{
+            "spine":{"times":[0,2.1,4.2],"values":[[-0.047,0,-0.081,0.99561],[-0.062,0,-0.093,0.99373],[-0.047,0,-0.081,0.99561]]},
+            "chest":{"times":[0,2.1,4.2],"values":[[-0.018,-0.023,-0.041,0.99873],[-0.026,-0.036,-0.049,0.99781],[-0.018,-0.023,-0.041,0.99873]]},
+            "neck":{"times":[0,2.1,4.2],"values":[[-0.026,0.162,-0.073,0.98374],[-0.037,0.204,-0.094,0.97374],[-0.026,0.162,-0.073,0.98374]]}
+          },
+          "hips":{"times":[0,2.1,4.2],"values":[[0.014,0,-0.031],[0.02,0.003,-0.04],[0.014,0,-0.031]]},
+          "expressions":{"happy":{"times":[0,2.1,4.2],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.092,-0.122,-0.018],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.84},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.092,-0.176,-0.018],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.84},
+          {"source":"companion.leftHand","target":"companion.chest","offset":[0.147,-0.127,0.049],"pole":[1,-0.56,-0.1],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.8},
+          {"source":"companion.rightHand","target":"companion.chest","offset":[-0.147,-0.181,0.049],"pole":[-1,-0.56,-0.1],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.8}
+        ]
+      },
+      "stroke": {
+        "name":{"ru":"Гладить друг друга","en":"Stroke each other"},"loop":true,"blend":0.85,"grip":0.13,"links":["hold","other_side"],
+        "sounds":[[0.17,"StrokeCloth"],[0.67,"StrokeCloth"]],
+        "clip":{
+          "version":1,"duration":3.54,
+          "rotations":{
+            "spine":{"times":[0,1.77,3.54],"values":[[-0.047,0,0.081,0.99561],[-0.062,0,0.093,0.99373],[-0.047,0,0.081,0.99561]]},
+            "chest":{"times":[0,1.77,3.54],"values":[[-0.018,0.023,0.041,0.99873],[-0.026,0.036,0.049,0.99781],[-0.018,0.023,0.041,0.99873]]},
+            "neck":{"times":[0,1.77,3.54],"values":[[-0.026,-0.162,0.073,0.98374],[-0.037,-0.204,0.094,0.97374],[-0.026,-0.162,0.073,0.98374]]}
+          },
+          "hips":{"times":[0,1.77,3.54],"values":[[-0.014,0,-0.031],[-0.02,0.003,-0.04],[-0.014,0,-0.031]]},
+          "expressions":{"happy":{"times":[0,1.77,3.54],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.092,-0.122,-0.018],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.84,"stroke":[0.042,0.105,0.015]},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.092,-0.176,-0.018],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.84,"stroke":[-0.04,0.082,0.012]},
+          {"source":"companion.leftHand","target":"companion.chest","offset":[0.147,-0.127,0.049],"pole":[1,-0.56,-0.1],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.8,"stroke":[-0.069,0.107,0.015]},
+          {"source":"companion.rightHand","target":"companion.chest","offset":[-0.147,-0.181,0.049],"pole":[-1,-0.56,-0.1],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.8,"stroke":[0.069,0.085,0.012]}
+        ]
+      },
+      "release": {
+        "name":{"ru":"Отпустить","en":"Let go"},"duration":1.04,"blend":0.59,"gaze":0,
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.306,-0.159,-0.136],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.35,"envelope":[0,0,0.49,1]},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.306,-0.207,-0.136],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.35,"envelope":[0,0,0.49,1]}
+        ]
+      }
+    }
+  },
+  {
+    "version":1,"id":"crouch","name":{"ru":"На корточки","en":"Crouch down"},
+    "anchor":"floor","start":"lower","exit":"rise",
+    "states":{
+      "lower":{"name":{"ru":"На корточках","en":"Crouching"},"stance":"crouch","duration":1.03,"blend":1.03,"hold":true,"gaze":0.75,"sounds":[[0.72,"Shuffle"]]},
+      "rise":{"name":{"ru":"Подняться","en":"Stand up"},"stance":"standing","duration":1.03,"blend":1.03}
+    }
+  },
+  {
+    "version":1,"id":"bed_hug","name":{"ru":"Обнять лёжа","en":"Cuddle"},
+    "anchor":"bed","paired":true,"start":"hold","exit":"release",
+    "states":{
+      "hold": {
+        "name":{"ru":"Лицом к тебе","en":"Facing you"},"loop":true,"blend":0.95,"grip":0.22,"links":["shoulder","stroke"],
+        "clip":{
+          "version":1,"duration":4.6,
+          "rotations":{
+            "neck":{"times":[0,2.3,4.6],"values":[[0.06,0.22,0,0.97365],[0.09,0.265,0,0.96004],[0.06,0.22,0,0.97365]]},
+            "chest":{"times":[0,2.3,4.6],"values":[[0.032,0.128,0,0.99126],[0.052,0.154,0,0.9867],[0.032,0.128,0,0.99126]]}
+          },
+          "expressions":{"happy":{"times":[0,2.3,4.6],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"companion.leftHand","target":"player.chest","offset":[0.086,-0.114,-0.05],"pole":[1,-0.54,0.32],"position_weight":0.96,"rotation":[0.5,0.5,-0.5,-0.5],"rotation_weight":0.78},
+          {"source":"player.rightHand","target":"companion.chest","offset":[0.075,0.048,0.012],"position_weight":0.95,"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.81}
+        ]
+      },
+      "shoulder": {
+        "name":{"ru":"Голова на плече","en":"Head on your shoulder"},"loop":true,"blend":0.96,"grip":0.22,"links":["hold","stroke"],
+        "clip":{
+          "version":1,"duration":4.35,
+          "rotations":{
+            "spine":{"times":[0,2.175,4.35],"values":[[0.014,0.055,-0.104,0.99296],[0.023,0.062,-0.117,0.99093],[0.014,0.055,-0.104,0.99296]]},
+            "chest":{"times":[0,2.175,4.35],"values":[[0.027,0.073,-0.074,0.99422],[0.032,0.089,-0.079,0.99238],[0.027,0.073,-0.074,0.99422]]},
+            "neck":{"times":[0,2.175,4.35],"values":[[0.006,0.159,-0.086,0.98351],[0.016,0.185,-0.092,0.97829],[0.006,0.159,-0.086,0.98351]]}
+          },
+          "expressions":{"happy":{"times":[0,2.175,4.35],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"companion.head","target":"player.rightShoulder","offset":[0.056,0.051,-0.116],"position_weight":0.76},
+          {"source":"companion.leftHand","target":"player.chest","offset":[0.086,-0.114,-0.05],"pole":[1,-0.54,0.32],"position_weight":0.96,"rotation":[0.5,0.5,-0.5,-0.5],"rotation_weight":0.78},
+          {"source":"player.rightHand","target":"companion.chest","offset":[0.075,0.048,0.012],"position_weight":0.95,"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.81}
+        ]
+      },
+      "stroke": {
+        "name":{"ru":"Гладить друг друга","en":"Stroke each other"},"loop":true,"blend":0.85,"grip":0.12,"links":["hold","shoulder"],
+        "sounds":[[0.17,"StrokeCloth"],[0.67,"StrokeCloth"]],
+        "clip":{
+          "version":1,"duration":3.35,
+          "rotations":{
+            "spine":{"times":[0,1.675,3.35],"values":[[0.014,0.055,-0.104,0.99296],[0.023,0.062,-0.117,0.99093],[0.014,0.055,-0.104,0.99296]]},
+            "chest":{"times":[0,1.675,3.35],"values":[[0.027,0.073,-0.074,0.99422],[0.032,0.089,-0.079,0.99238],[0.027,0.073,-0.074,0.99422]]},
+            "neck":{"times":[0,1.675,3.35],"values":[[0.006,0.159,-0.086,0.98351],[0.016,0.185,-0.092,0.97829],[0.006,0.159,-0.086,0.98351]]}
+          },
+          "expressions":{"happy":{"times":[0,1.675,3.35],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"companion.head","target":"player.rightShoulder","offset":[0.056,0.051,-0.116],"position_weight":0.76},
+          {"source":"companion.leftHand","target":"player.chest","offset":[0.086,-0.114,-0.05],"pole":[1,-0.54,0.32],"position_weight":0.96,"rotation":[0.5,0.5,-0.5,-0.5],"rotation_weight":0.78,"stroke":[-0.046,0.144,0.012]},
+          {"source":"player.rightHand","target":"companion.chest","offset":[0.075,0.048,0.012],"position_weight":0.95,"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.81,"stroke":[0.034,-0.138,-0.008]}
+        ]
+      },
+      "release": {
+        "name":{"ru":"Отпустить","en":"Let go"},"duration":1.2,"blend":0.6
+      }
+    }
+  },
+  {
+    "version":1,"id":"sofa_hug","name":{"ru":"Обнять лёжа","en":"Cuddle"},
+    "anchor":"sofa","paired":true,"start":"hold","exit":"release",
+    "states":{
+      "hold": {
+        "name":{"ru":"Лицом к тебе","en":"Facing you"},"loop":true,"blend":0.95,"grip":0.22,"links":["shoulder","stroke"],
+        "clip":{
+          "version":1,"duration":4.6,
+          "rotations":{
+            "neck":{"times":[0,2.3,4.6],"values":[[0.06,0.22,0,0.97365],[0.09,0.265,0,0.96004],[0.06,0.22,0,0.97365]]},
+            "chest":{"times":[0,2.3,4.6],"values":[[0.032,0.128,0,0.99126],[0.052,0.154,0,0.9867],[0.032,0.128,0,0.99126]]}
+          },
+          "expressions":{"happy":{"times":[0,2.3,4.6],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"companion.leftHand","target":"player.chest","offset":[0.086,-0.114,-0.05],"pole":[1,-0.54,0.32],"position_weight":0.96,"rotation":[0.5,0.5,-0.5,-0.5],"rotation_weight":0.78},
+          {"source":"player.rightHand","target":"companion.chest","offset":[0.075,0.048,0.012],"position_weight":0.95,"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.81}
+        ]
+      },
+      "shoulder": {
+        "name":{"ru":"Голова на плече","en":"Head on your shoulder"},"loop":true,"blend":0.96,"grip":0.22,"links":["hold","stroke"],
+        "clip":{
+          "version":1,"duration":4.35,
+          "rotations":{
+            "spine":{"times":[0,2.175,4.35],"values":[[0.014,0.055,-0.104,0.99296],[0.023,0.062,-0.117,0.99093],[0.014,0.055,-0.104,0.99296]]},
+            "chest":{"times":[0,2.175,4.35],"values":[[0.027,0.073,-0.074,0.99422],[0.032,0.089,-0.079,0.99238],[0.027,0.073,-0.074,0.99422]]},
+            "neck":{"times":[0,2.175,4.35],"values":[[0.006,0.159,-0.086,0.98351],[0.016,0.185,-0.092,0.97829],[0.006,0.159,-0.086,0.98351]]}
+          },
+          "expressions":{"happy":{"times":[0,2.175,4.35],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"companion.head","target":"player.rightShoulder","offset":[0.056,0.051,-0.116],"position_weight":0.76},
+          {"source":"companion.leftHand","target":"player.chest","offset":[0.086,-0.114,-0.05],"pole":[1,-0.54,0.32],"position_weight":0.96,"rotation":[0.5,0.5,-0.5,-0.5],"rotation_weight":0.78},
+          {"source":"player.rightHand","target":"companion.chest","offset":[0.075,0.048,0.012],"position_weight":0.95,"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.81}
+        ]
+      },
+      "stroke": {
+        "name":{"ru":"Гладить друг друга","en":"Stroke each other"},"loop":true,"blend":0.85,"grip":0.12,"links":["hold","shoulder"],
+        "sounds":[[0.17,"StrokeCloth"],[0.67,"StrokeCloth"]],
+        "clip":{
+          "version":1,"duration":3.35,
+          "rotations":{
+            "spine":{"times":[0,1.675,3.35],"values":[[0.014,0.055,-0.104,0.99296],[0.023,0.062,-0.117,0.99093],[0.014,0.055,-0.104,0.99296]]},
+            "chest":{"times":[0,1.675,3.35],"values":[[0.027,0.073,-0.074,0.99422],[0.032,0.089,-0.079,0.99238],[0.027,0.073,-0.074,0.99422]]},
+            "neck":{"times":[0,1.675,3.35],"values":[[0.006,0.159,-0.086,0.98351],[0.016,0.185,-0.092,0.97829],[0.006,0.159,-0.086,0.98351]]}
+          },
+          "expressions":{"happy":{"times":[0,1.675,3.35],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"companion.head","target":"player.rightShoulder","offset":[0.056,0.051,-0.116],"position_weight":0.76},
+          {"source":"companion.leftHand","target":"player.chest","offset":[0.086,-0.114,-0.05],"pole":[1,-0.54,0.32],"position_weight":0.96,"rotation":[0.5,0.5,-0.5,-0.5],"rotation_weight":0.78,"stroke":[-0.046,0.144,0.012]},
+          {"source":"player.rightHand","target":"companion.chest","offset":[0.075,0.048,0.012],"position_weight":0.95,"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.81,"stroke":[0.034,-0.138,-0.008]}
+        ]
+      },
+      "release": {
+        "name":{"ru":"Отпустить","en":"Let go"},"duration":1.2,"blend":0.6
+      }
+    }
+  },
+  {
+    "version":1,"id":"bath_hug","name":{"ru":"Обнять со спины","en":"Hug from behind"},
+    "anchor":"bath","paired":true,
+    "requires":["head","spine"],"start":"reach","exit":"release",
+    "states":{
+      "reach": {
+        "name":{"ru":"Раскрыть руки","en":"Reach around"},"duration":0.84,"blend":0.71,"next":"hold","gaze":0,"sounds":[[0.76,"BathEmbrace"]],
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.306,-0.159,-0.136],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.35},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.306,-0.207,-0.136],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.35}
+        ]
+      },
+      "hold": {
+        "name":{"ru":"Голова справа","en":"Head on your right"},"loop":true,"blend":0.85,"grip":0.25,"links":["other_side","stroke"],
+        "clip":{
+          "version":1,"duration":4.2,
+          "rotations":{
+            "spine":{"times":[0,2.1,4.2],"values":[[0.008,0,0.081,0.99668],[0.017,0,0.093,0.99552],[0.008,0,0.081,0.99668]]},
+            "chest":{"times":[0,2.1,4.2],"values":[[0.009,0.023,0.041,0.99885],[0.004,0.036,0.049,0.99814],[0.009,0.023,0.041,0.99885]]},
+            "neck":{"times":[0,2.1,4.2],"values":[[-0.026,-0.162,0.073,0.98374],[-0.037,-0.204,0.094,0.97374],[-0.026,-0.162,0.073,0.98374]]}
+          },
+          "expressions":{"happy":{"times":[0,2.1,4.2],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.092,-0.122,-0.018],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.84},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.092,-0.176,-0.018],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.84},
+          {"source":"companion.leftHand","target":"companion.chest","offset":[0.147,-0.127,0.049],"pole":[1,-0.56,-0.1],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.8},
+          {"source":"companion.rightHand","target":"companion.chest","offset":[-0.147,-0.181,0.049],"pole":[-1,-0.56,-0.1],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.8}
+        ]
+      },
+      "other_side": {
+        "name":{"ru":"Голова слева","en":"Head on your left"},"loop":true,"blend":0.85,"grip":0.25,"links":["hold","stroke"],
+        "clip":{
+          "version":1,"duration":4.2,
+          "rotations":{
+            "spine":{"times":[0,2.1,4.2],"values":[[0.008,0,-0.081,0.99668],[0.017,0,-0.093,0.99552],[0.008,0,-0.081,0.99668]]},
+            "chest":{"times":[0,2.1,4.2],"values":[[0.009,-0.023,-0.041,0.99885],[0.004,-0.036,-0.049,0.99814],[0.009,-0.023,-0.041,0.99885]]},
+            "neck":{"times":[0,2.1,4.2],"values":[[-0.026,0.162,-0.073,0.98374],[-0.037,0.204,-0.094,0.97374],[-0.026,0.162,-0.073,0.98374]]}
+          },
+          "expressions":{"happy":{"times":[0,2.1,4.2],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.092,-0.122,-0.018],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.84},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.092,-0.176,-0.018],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.84},
+          {"source":"companion.leftHand","target":"companion.chest","offset":[0.147,-0.127,0.049],"pole":[1,-0.56,-0.1],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.8},
+          {"source":"companion.rightHand","target":"companion.chest","offset":[-0.147,-0.181,0.049],"pole":[-1,-0.56,-0.1],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.8}
+        ]
+      },
+      "stroke": {
+        "name":{"ru":"Гладить друг друга","en":"Stroke each other"},"loop":true,"blend":0.85,"grip":0.13,"links":["hold","other_side"],
+        "sounds":[[0.17,"StrokeSkin"],[0.67,"StrokeSkin"]],
+        "clip":{
+          "version":1,"duration":3.54,
+          "rotations":{
+            "spine":{"times":[0,1.77,3.54],"values":[[0.008,0,0.081,0.99668],[0.017,0,0.093,0.99552],[0.008,0,0.081,0.99668]]},
+            "chest":{"times":[0,1.77,3.54],"values":[[0.009,0.023,0.041,0.99885],[0.004,0.036,0.049,0.99814],[0.009,0.023,0.041,0.99885]]},
+            "neck":{"times":[0,1.77,3.54],"values":[[-0.026,-0.162,0.073,0.98374],[-0.037,-0.204,0.094,0.97374],[-0.026,-0.162,0.073,0.98374]]}
+          },
+          "expressions":{"happy":{"times":[0,1.77,3.54],"values":[0.49,0.68,0.49]}}
+        },
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.092,-0.122,-0.018],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.84,"stroke":[0.042,0.105,0.015]},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.092,-0.176,-0.018],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.84,"stroke":[-0.04,0.082,0.012]},
+          {"source":"companion.leftHand","target":"companion.chest","offset":[0.147,-0.127,0.049],"pole":[1,-0.56,-0.1],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.8,"stroke":[-0.069,0.107,0.015]},
+          {"source":"companion.rightHand","target":"companion.chest","offset":[-0.147,-0.181,0.049],"pole":[-1,-0.56,-0.1],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.8,"stroke":[0.069,0.085,0.012]}
+        ]
+      },
+      "release": {
+        "name":{"ru":"Отпустить","en":"Let go"},"duration":1.04,"blend":0.59,"gaze":0,
+        "sounds":[[0.32,"BathRelease"]],
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.chest","offset":[0.306,-0.159,-0.136],"rotation":[0.5,0.5,0.5,0.5],"rotation_weight":0.35,"envelope":[0,0,0.49,1]},
+          {"source":"player.rightHand","target":"companion.chest","offset":[-0.306,-0.207,-0.136],"rotation":[0.5,-0.5,-0.5,0.5],"rotation_weight":0.35,"envelope":[0,0,0.49,1]}
+        ]
+      }
+    }
+  },
+  {
+    "version":1,"id":"wash_back","name":{"ru":"Помыть спинку","en":"Wash their back"},
+    "anchor":"bath","paired":true,"upright":true,"start":"reach","exit":"release",
+    "states":{
+      "reach":{
+        "name":{"ru":"К плечам","en":"Reach for shoulders"},"duration":1.35,"blend":0.65,"next":"down",
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.back","offset":[0.106,0.135,0]},
+          {"source":"player.rightHand","target":"companion.back","offset":[-0.106,0.125,0]}
+        ],
+        "sounds":[[0.49,"BathWashStart"]]
+      },
+      "down":{
+        "name":{"ru":"Помыть спинку","en":"Wash back"},"duration":0.96,"blend":0.91,"next":"up",
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.back","offset":[0.064,-0.076,0.008],"stroke":[0.018,0.004,-0.003]},
+          {"source":"player.rightHand","target":"companion.back","offset":[-0.115,0.102,0],"stroke":[-0.012,0.008,-0.003]}
+        ],
+        "sounds":[[0.06,"BathWashDown"]]
+      },
+      "up":{
+        "name":{"ru":"Помыть спинку","en":"Wash back"},"duration":0.96,"blend":0.91,"next":"down",
+        "contacts":[
+          {"source":"player.leftHand","target":"companion.back","offset":[0.115,0.109,0],"stroke":[0.012,0.008,-0.003]},
+          {"source":"player.rightHand","target":"companion.back","offset":[-0.064,-0.072,0.008],"stroke":[-0.018,0.004,-0.003]}
+        ],
+        "sounds":[[0.06,"BathWashUp"]]
+      },
+      "release":{"name":{"ru":"Убрать руки","en":"Lower hands"},"duration":1.16,"blend":0.58,
+        "sounds":[[0.18,"BathWashEnd"]]}
+    }
+  }
+]

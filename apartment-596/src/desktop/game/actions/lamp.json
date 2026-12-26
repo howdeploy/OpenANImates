@@ -1,0 +1,7 @@
+{
+  "target": "lamp",
+  "actions": [
+    {"ru": "Включить", "en": "Turn on", "steps": [{"motion": "on", "seconds": 0.56}]},
+    {"ru": "Выключить", "en": "Turn off", "steps": [{"motion": "off", "seconds": 0.56}]}
+  ]
+}

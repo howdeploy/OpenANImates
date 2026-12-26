@@ -1,0 +1,13 @@
+{
+  "target": "game",
+  "actions": [
+    {
+      "ru": "На столик", "en": "Set on table",
+      "steps": [{"motion": "place_game", "seconds": 1.92}]
+    },
+    {
+      "ru": "На полку", "en": "Put back",
+      "steps": [{"motion": "store_game", "seconds": 1.92}]
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "target": "chair",
+  "actions": [
+    {"ru": "Сесть", "en": "Sit", "steps": [{"motion": "sit", "seconds": 1.15}]},
+    {"ru": "Выдвинуть", "en": "Pull out", "steps": [{"motion": "pull", "seconds": 1.33}]},
+    {"ru": "Задвинуть", "en": "Push in", "steps": [{"motion": "push", "seconds": 1.33}]},
+    {"ru": "К столу", "en": "Roll in", "steps": [{"motion": "scoot_in", "seconds": 1.08}]},
+    {"ru": "Отодвинуться", "en": "Roll back", "steps": [{"motion": "scoot_out", "seconds": 1.08}]},
+    {"ru": "Встать", "en": "Stand", "steps": [{"motion": "stand", "seconds": 0.96}]}
+  ]
+}
