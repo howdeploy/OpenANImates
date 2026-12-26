@@ -5281,18 +5281,17 @@ impl App {
             }
         }
         if let Some(result) = completed {
+            // A background interaction can finish while the draft still has a submission error.
             let harness_fp = self.harness_fingerprint();
             match result {
                 Ok(text) => {
                     eprintln!("[chat] reply received ({} chars)", text.chars().count());
                     self.harness_reply_status = Some((harness_fp, Ok(())));
-                    self.chat_status.clear();
                 }
                 Err(e) => {
                     eprintln!("[chat] turn error: {e}");
                     self.harness_reply_status = Some((harness_fp, Err(e.clone())));
                     self.notice = e;
-                    self.chat_status.clear();
                 }
             }
         }
@@ -5345,15 +5344,26 @@ impl App {
                                 self.focus_draft = false;
                             }
                             if ui.memory(|m| m.has_focus(draft_id)) {
-                                send |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+                                // Consume repeats too, so holding Enter neither retries nor blurs the field.
+                                ui.input_mut(|i| i.events.retain(|event| match event {
+                                    egui::Event::Key { key: Key::Enter, pressed: true, repeat, modifiers, .. }
+                                        if modifiers.matches_logically(egui::Modifiers::NONE) => {
+                                            send |= !repeat;
+                                            false
+                                        }
+                                    _ => true,
+                                }));
                             }
                             ui.allocate_ui(egui::vec2((ui.available_width() - right_reserve).max(40.), 32.), |ui| {
                                 ui.horizontal_centered(|ui| {
                                     ui.add_space(6.);
-                                    ui.add(egui::TextEdit::singleline(&mut self.draft).id(draft_id).frame(false)
+                                    let input = ui.add(egui::TextEdit::singleline(&mut self.draft).id(draft_id).frame(false)
                                         .hint_text(egui::RichText::new(i18n::tr("Сообщение…")).color(theme::muted()))
                                         .text_color(theme::text())
                                         .desired_width(f32::INFINITY));
+                                    if input.changed() {
+                                        self.chat_status.clear();
+                                    }
                                 });
                             });
                         }
@@ -5366,6 +5376,9 @@ impl App {
                             }
                         });
                     });
+                    if !listening && !self.chat_status.is_empty() {
+                        theme::alert(ui, &self.chat_status);
+                    }
                 });
             });
         let pill_rect = field.response.rect.expand(4.);
@@ -5382,13 +5395,18 @@ impl App {
                     .handle_phrase(&mut self.state, &self.draft)
                     .map(|_| ())
             };
-            if let Err(e) = submitted {
-                eprintln!("[chat] submit error: {e}");
-            }
-            self.draft.clear();
             self.chat_screen = false;
-            self.chatting = false;
-            self.chat_status.clear();
+            match submitted {
+                Ok(()) => {
+                    self.draft.clear();
+                    self.chatting = false;
+                    self.chat_status.clear();
+                }
+                Err(error) => {
+                    self.chat_status = error;
+                    ctx.memory_mut(|m| m.request_focus(draft_id));
+                }
+            }
             ctx.request_repaint();
         }
         let outside_click = self.chatting && now - opened > 0.15
@@ -5397,6 +5415,7 @@ impl App {
         let dismiss = ctx.input(|i| i.key_pressed(Key::Escape)) || outside_click;
         if dismiss {
             self.chatting = false;
+            self.chat_status.clear();
         }
         if self.chatting || listening {
             self.ui_rects.push(pill_rect);
@@ -6615,6 +6634,55 @@ impl eframe::App for App {
         }
         self.store_profile(None);
     }
+}
+
+#[test]
+fn rejected_chat_draft_can_be_corrected_and_resent() {
+    let mut app = App {
+        chatting: true,
+        ..Default::default()
+    };
+    app.chat.dance_names = vec![("вальс".into(), 7)];
+    let ctx = egui::Context::default();
+    let frame = |app: &mut App, events| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| app.compose(ctx, false, false))
+    };
+    let enter = |pressed| egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    let _ = frame(&mut app, vec![]); // Initial area sizing pass.
+    app.focus_draft = true;
+    let _ = frame(&mut app, vec![egui::Event::Text("станцуй валь".into())]);
+    assert_eq!(app.draft, "станцуй валь");
+    let _ = frame(&mut app, vec![enter(true)]);
+    let _ = frame(&mut app, vec![enter(true)]); // Key repeat.
+    let output = frame(&mut app, vec![enter(false)]);
+    #[cfg(feature = "desktop")]
+    assert_eq!(
+        app.speech.turn.metrics.id, 1,
+        "key repeat resubmitted the draft"
+    );
+    assert_eq!(app.draft, "станцуй валь");
+    assert!(app.chatting && app.chat.requested_dance.is_none());
+    let reason = i18n::tr("Танец отсутствует в каталоге");
+    assert!(output.shapes.iter().any(|s| matches!(&s.shape,
+        egui::Shape::Text(t) if t.galley.text() == reason.as_ref())));
+
+    let _ = frame(&mut app, vec![egui::Event::Text("с".into())]);
+    assert_eq!(app.draft, "станцуй вальс");
+    assert!(app.chat_status.is_empty());
+    let _ = frame(&mut app, vec![enter(true)]);
+    assert_eq!(app.chat.requested_dance, Some(7));
+    assert!(!app.chatting && app.draft.is_empty());
 }
 
 pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
