@@ -48,18 +48,29 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $gcc = (Get-Command gcc.exe -CommandType Application -ErrorAction Stop).Source
-          $bin = Split-Path $gcc
-          $gpp = Join-Path $bin 'g++.exe'
-          $ar = Join-Path $bin 'ar.exe'
-          if (-not (Test-Path -LiteralPath $gpp -PathType Leaf) -or
-              -not (Test-Path -LiteralPath $ar -PathType Leaf)) {
-            throw 'The runner GCC distribution lacks its matching g++ or ar'
+          $gcc = $null
+          foreach ($candidate in @(Get-Command gcc.exe -CommandType Application -All -ErrorAction SilentlyContinue)) {
+            $candidatePath = $candidate.Source
+            $candidateBin = [IO.Path]::GetDirectoryName($candidatePath)
+            $candidateGpp = Join-Path $candidateBin 'g++.exe'
+            $candidateAr = Join-Path $candidateBin 'ar.exe'
+            if (-not (Test-Path -LiteralPath $candidateGpp -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $candidateAr -PathType Leaf)) {
+              continue
+            }
+            $machine = & $candidatePath -dumpmachine
+            if ($LASTEXITCODE -eq 0 -and $machine -eq 'x86_64-w64-mingw32') {
+              $gcc = $candidatePath
+              $bin = $candidateBin
+              $gpp = $candidateGpp
+              $ar = $candidateAr
+              break
+            }
           }
-          $machine = & $gcc -dumpmachine
-          if ($LASTEXITCODE -ne 0 -or $machine -ne 'x86_64-w64-mingw32') {
-            throw "Expected x86_64 MinGW GNU compiler, found $machine"
+          if ($null -eq $gcc) {
+            throw 'No x86_64 MinGW GNU compiler with matching g++ and ar was found'
           }
+          Write-Host "Using Windows GNU compiler: $gcc"
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           @(
             "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=$gcc"
