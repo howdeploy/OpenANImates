@@ -11,6 +11,8 @@ This is a source handoff of the **596 combined bathroom rollback point**. It is 
 | [Build history](HISTORY.md) and [bathroom checklist](BATH-247.md) | Which intermediate passes led here? |
 | [Credits](CREDITS.md) | Which assets were adapted and how? |
 
+The historical chapters distinguish a numbered review package, an independently built executable, and a test-only variant. A successful private native comparison does not imply that the corresponding guarded path activates in the public build. The [coverage index](HISTORY.md) identifies gaps and links to verified subsystem records. These documentation updates do not change the selected code, scene, or runtime.
+
 ## Run the review build
 
 Use **Windows x64**, Python 3.10+, Rust with the Windows GNU toolchain and LLVM MinGW. Start PowerShell in this directory. The original build used the GNU target, an x86_64 MinGW clang linker, llvm-ar and a locked Cargo dependency graph. First-time dependency resolution needs access to the crates in Cargo.lock. Do not copy an existing player profile into this directory.

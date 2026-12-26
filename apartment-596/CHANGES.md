@@ -4,6 +4,28 @@
 
 The original game-room branch already had the apartment, a phone and OpenANI OS, hand interactions, a mug, lighting, chess, media controls, furniture and a companion. The work below extends that foundation. The comparison in [FILES.md](FILES.md) distinguishes additions from retained modules. The [build trail](HISTORY.md) includes work that was revised or rolled back.
 
+## How to read this review
+
+The implementation descriptions below identify changes represented by the selected source and scene; the test suggestions describe a maintainer's review route, not a fresh end-to-end test result. Historical verification is qualified separately. Consult the [chronological record](HISTORY.md) for intermediate packages, replacements, rejected experiments and gaps. A source symbol establishes that a mechanism exists, not that it is enabled or validated in every runtime state.
+
+### Representative changes and historical evidence
+
+| Problem | Correction and player impact | Evidence and remaining check |
+|---|---|---|
+| Accidental sofa seams and unsupported wood joints | Successive mesh passes closed deep side gaps and refined the four rear support connections without filling intended cushion seams. | The early package recorded 17 matched angles at two lighting states. The cumulative package superseded earlier geometry patches. Inspect the rear, side and grazing-angle silhouettes in 596; the old captures were not from this exact executable. |
+| Detached contact shadows and light leakage | Local switch and cabinet contact shading replaced broad dark halos; door trim, thresholds and partition joints were adjusted separately from interaction targets. | Historical day/evening comparisons and door/switch endpoint checks. Walk through the open/closed door while looking back at the adjacent room; distinguish real light changes from renderer stalls. |
+| Crowded wardrobe shelves and difficult picking | Garment donor geometry was fitted to rails, clips and shelf dimensions; shelf contacts, folded stacks, shoe laces, and independent tray/door control targets were revised. | [Credits](CREDITS.md), [wardrobe controls](src/desktop/game/wardrobe_controls155.rs) and [grip zones](src/desktop/game/grip164_wardrobe.rs). Review with both doors open and with a target occluded. |
+| Ambiguous kitchen actions and displaced props | Storage, preparation, cooking, free placement and serving gained distinct states and target logic. Liquid surfaces track the vessel rather than simply remaining fixed in world space while the cup tilts. | [Placement](src/desktop/game/free_placement.rs), [cook flow](src/desktop/game/cookflow91.rs), [liquid caps](src/desktop/game/liquid_cap127.rs). Recheck cancellation and return of a held item; scripted IK completion is not a live avatar test. |
+| Bathroom controls, water and surface contact | Distinct mixer settings and outlet selection, water supply/drain transitions, local contact effects, privacy and storage focus were developed together so each state has an appropriate visible result. | [Mixer](src/desktop/game/bath_mixer254.rs), [water state](src/desktop/game/bathwater203_state.rs), [access](src/desktop/game/bath_access192.rs), and [historical checklist](BATH-247.md). Verify the hand shower, spout, overhead outlet and drawer clearance individually; the earlier checklist is not a final 596 result. |
+
+### Visual, input and accessibility boundaries
+
+- **Scene and materials:** the recovered scene is the exact selected 596 GLB; the public drink artwork is a documented distribution variant. Reproducing the same GLB does not guarantee identical frames when graphics settings or caches differ.
+- **Input and accessibility:** original window/menu issues were addressed independently of room meshes. Historical Windows checks covered Escape repeat, F10 menu access, title bar recovery and day/night persistence; verify focus, mouse capture, both languages, alternate-action discoverability and edge-of-screen menu placement again on a clean public build.
+- **Audio and external media:** some historical experiments added or revised environmental, water and object cues. The existence of a sound module does not prove its current routing. Original streaming and desktop-capture dependencies are not bundled. Verify audio, mute, playback and focus restoration separately.
+- **Performance:** the source contains guarded renderer paths and fallback behavior. Cache misses, changing door/light state and visibility can alter admission. Do not infer steady-frame performance or a quality guarantee from a compile or a screenshot. The [engine report](PERFORMANCE.md) and [measurements](TIMINGS.md) distinguish native controls, ordinary sessions and unresolved work.
+
+
 ## Living room, dining room and entry
 
 - **Sofa construction.** Multiple front, rear and side passes adjusted the seat deck, joins between the arms and back, cushion contact, rear support, fabric edging and piping. The goal was to close accidental light gaps while keeping intentional seams and the original profile. Check the rear silhouette from the entry as well as the front corners. The blanket and cushions needed clearance where the soft surfaces overlap.

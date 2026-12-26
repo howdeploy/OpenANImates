@@ -1,55 +1,57 @@
-# Bathroom · intermediate review 247
+# Bathroom – intermediate review 247
 
-Original engineering checklist in Russian. These are historical changes and test targets. Later builds revised focus, prompts, audio and reach. This is not a pass report for 596.
+Historical engineering checklist, December 2026, translated from the original Russian record. The base was the separately preserved build 241 / Room233 scene. These 49 items include changes, preservation checks, and test targets; they are not 49 newly discovered defects or a pass report for 596. Later builds revised focus, prompts, audio and reach. See [the historical chronology](HISTORY-151-267.md) and [the current limitations](README.md).
 
-| № | Область | Изменение или проверка в 247 |
-|---|---|---|
-| 1 | Три вида подачи воды | Разная форма, характер и набор струй; плавно меняется расход |
-| 2 | Локальные волны | Кольца у падения воды и от касания, с затуханием |
-| 3 | Воронка | Только под конец наполненного слива; нет при полном, пустом или закрытом сливе |
-| 4 | Конденсат | Правка дозировки/оптики; локальная протирка и сушка вытяжкой сохранены |
-| 5 | Капли на стекле | Размеры варьируются, редкие подтёки на мокрой стороне |
-| 6 | Мокрая шторка | Низ темнеет, тяжелеет локально и высыхает; тест отсутствия брызг на скрытой ткани |
-| 7 | Переход режимов | Прежняя струя затихает до смены выхода; переход слышен в источниках микшера |
-| 8 | Шланг | Сохранена проверенная траектория провиса, сглажен возврат |
-| 9 | Основной свет / зеркало / ночник | Локальный ночной путь, рабочий свет у раковины, поля ограничены ванной и апертурой |
-| 10 | Тени оснований | Тени под вещами в нише, корзиной, подносом и на нижней полке; точки креплений сохранены |
-| 11 | Швы плитки | Проверка ракурсов ниши, угла и пола; без массовой замены швов |
-| 12 | Разные материалы | Ограниченные поправки к глазури, эмали, металлу и текстилю |
-| 13 | Этикетки | Исходную пригодную геометрию сохранили; подтверждено, что обёртка уходит назад, буквы только спереди |
-| 14 | Ниша | Контактные тени и короткая тень у спинки, торец и композиция сохранены |
-| 15 | Крепления | Замеры опор и изнанки уже подходящих моделей; бессмысленной замены нет |
-| 16 | Ракурс входа | Контрольный кадр собирается ванной, нишей, зеркалом и раковиной без перепланировки |
-| 17 | Прицел и подсказка | Канал E/LMB не перехватывает соседнюю цель во время захвата ванной детали |
-| 18 | Промежуточное положение | Дверь, ящик, ткань останавливаются на промежуточной позиции; автоматизировано 25/50/75% |
-| 19 | Занятая подставка | Отличает книгу от кружки, объясняет блокировку, предмет не отбирает |
-| 20 | Пространственный звук | Раздельные струя и попадание, вытяжка у решётки, отдельные звуки смыва; тест живого микшера |
-| 21 | Ритуал ванной | Книга и кружка доступны из ванны, не исчезают на выходе; остальная последовательность существующая |
-| 22 | Дозатор | Исходная помпа опускается на 8,5 мм, капля из носика попадает в ладонь, только тогда засчитывается |
-| 23 | Оба экрана | Сценарии ткани и стекла, с каплями и без; свет проверяется отдельно |
-| 24 | Предметы + стекло + выход | Повторены комбинированные проверки; это набор сценариев, не один ручной дубль |
-| 25 | Узкие места | Проходимость с двумя открытыми ящиками и контроль двери при занятом проёме |
-| 26 | Старый/новый профиль | Проверки сохранения выбора стекла, тепла и тихого режима; сохранение временной воды не добавлялось |
-| 27 | Фокус/ввод | Нативная симуляция потери фокуса LMB проходит; физические Home→Esc и Alt+Tab отдельно не воспроизводились |
-| 28 | RTX и нагрузка | Парные ракурсы и измерение зеркального прохода; не весь игровой FPS |
-| 29 | Проход без полёта | Вход и выход по реальной walkable-карте днём и ночью; ручной сеанс с колонками не заменён автопрогоном |
-| 30 | Раковина | Точка удара сверена с чашей, брызги и три остаточные капли |
-| 31 | Унитаз | Два настоящих пэда, промежуток и край не ловят прицел; щелчок, смыв и набор воды разнесены |
-| 32 | Тумба | Направляющие двигаются с ящиками, содержимое восстановлено в обеих альтернативных тумбах |
-| 33 | Обратные стороны | Проверена геометрия снизу столешницы и чаши, за ванной и корзиной; без искусственных копий |
-| 34 | Сухая и мокрая зоны | Существующая подложка и трап измерены; между кромкой ковра и трапом 170 мм |
-| 35 | Хранение | Ниша/столешница/запасы разделены; восстановлены штатные разделители и предметы в альтернативных ящиках |
-| 36 | Прозрачность | Порядок слоёв сцены и отражения учитывает сторону стекла; непрозрачная геометрия отсекает прозрачные слои |
-| 37 | Искрение бликов | Ограниченное сглаживание особенно тонких бликов и сетки, без общего размытия |
-| 38 | Два зеркала | Плавное затухание устаревшей выборки и обновление при движении двери без второго прохода |
-| 39 | Щель двери | Свет ограничен реальным открытием; режим закрытого коридора сравнивается отдельно |
-| 40 | Камера посадки | Первый кадр начинается с текущего угла, поворот к месту плавный; полупрозрачные руки сохранены |
-| 41 | Читаемость состояний | Русский текст остаётся при скрытых обозначениях клавиш; физическая смена оконного режима не проверена |
-| 42 | Обычные действия без удержания | Короткое E для переключателей; ЛКМ удерживается для управляемого жеста |
-| 43 | Отмена/пауза | Отмена направлена на текущую деталь; позиция фиксируется при потере взаимодействия. Не все сценарии проверены реальным оконным вводом |
-| 44 | Два действия подряд | Соседнее E не перехватывает текущее LMB; проверка единственного владения предметом |
-| 45 | Житель и дверь | Проверки занятого проёма, замка и возврата полотенца; не ручная кат-сцена |
-| 46 | Выход с предметами | Отдельные случаи книги/кружки и нативные случаи полотенца/приёмной поверхности |
-| 47 | Низкий FPS | Изолированные шаги 30/60/120 FPS и скачущий dt; физический resize окна не покрыт |
-| 48 | Длинная сессия | 12 циклов набора, перелива, душа, слива, выхода и вытяжки, с проверкой затухания |
-| 49 | Соседняя комната | Сравнение контрольного кадра коридора и матрица ввода |
+| No. | Area | Change or check in 247 |
+|---:|---|---|
+| 1 | Three water outlets | Different spray shapes, flow characteristics and jet patterns; flow changes gradually. |
+| 2 | Local ripples | Rings form at water impact and touch points, then decay. |
+| 3 | Drain vortex | Appears only near the end of draining a filled tub; absent when full, empty or closed. |
+| 4 | Condensation | Adjusted amount and optics; retained local wiping and drying by ventilation. |
+| 5 | Glass droplets | Varied droplet sizes and occasional streaks on the wet side. |
+| 6 | Wet curtain | The hem darkens, becomes locally heavier and dries; checked that concealed fabric receives no splashes. |
+| 7 | Outlet transitions | The former stream subsides before switching outlets; the transition is audible in mixer sources. |
+| 8 | Hose | Retained the verified sagging path and smoothed its return. |
+| 9 | Main light, mirror light, nightlight | Local night route and task light at the basin; light fields remain bounded by the bathroom and doorway aperture. |
+| 10 | Contact shadows | Shadows under niche objects, hamper, tray and lower shelf; retained mounting points. |
+| 11 | Tile seams | Checked niche, corner and floor angles; no wholesale seam replacement. |
+| 12 | Distinct materials | Limited adjustments to glaze, enamel, metal and textiles. |
+| 13 | Labels | Retained suitable original geometry; confirmed that the wrap extends around the rear while lettering remains only on the front. |
+| 14 | Niche | Contact shadows and a short shadow near the back; retained the end and composition. |
+| 15 | Mounts | Measured supports and rear surfaces of existing suitable models; avoided unnecessary replacement. |
+| 16 | Entry viewpoint | The tub, niche, mirror and basin establish the reference composition without a layout change. |
+| 17 | Reticle and prompt | The E/LMB input channel does not capture a neighboring target while holding a bathroom component. |
+| 18 | Intermediate positions | Door, drawer and fabric stop at intermediate positions; automated checks at 25%, 50% and 75%. |
+| 19 | Occupied bath bridge | Distinguishes a book from a mug, explains why the action is blocked, and does not confiscate the item. |
+| 20 | Spatial audio | Separate water stream and impact sources, ventilation at the grille, separate flush sounds; tested the live mixer. |
+| 21 | Bath routine | Book and mug remain accessible from the tub and do not disappear on exit; retained the existing remainder of the sequence. |
+| 22 | Soap dispenser | The original pump travels 8.5 mm; a drop from its spout must reach the palm before dispensing counts. |
+| 23 | Both screens | Fabric and glass scenarios, with and without droplets; light checked separately. |
+| 24 | Objects, glass and exit | Repeated combined checks; a set of scenarios, not a single manual take. |
+| 25 | Tight passages | Passage with both drawers open and door behavior when the doorway is occupied. |
+| 26 | Old and new profiles | Checked persistence of glass choice, heat and quiet mode; temporary water persistence was not added. |
+| 27 | Focus and input | Native simulation of LMB focus loss passed; physical Home → Esc and Alt+Tab were not reproduced separately. |
+| 28 | RTX and workload | Matched viewpoints and mirror-pass timing, not full-game FPS. |
+| 29 | Walk without flight | Entry and exit on the actual walkable map by day and night; automation does not substitute for a manual session with speakers. |
+| 30 | Basin | Verified the impact point against the bowl, splashes and three residual drops. |
+| 31 | Toilet | Two actual flush pads; neither the gap nor the edge captures the reticle. Click, flush and tank refill remain separate. |
+| 32 | Vanity | Slides move with drawers; contents restored in both alternative vanity designs. |
+| 33 | Reverse surfaces | Checked geometry beneath the countertop and bowl, behind the tub and hamper; no artificial copies. |
+| 34 | Wet and dry zones | Measured the existing underlay and drain: 170 mm between rug edge and drain. |
+| 35 | Storage | Distinguished niche, countertop and reserves; restored standard dividers and contents in alternative drawers. |
+| 36 | Transparency | Scene and reflection layer order respects the side of the glass; opaque geometry occludes transparent layers. |
+| 37 | Specular shimmer | Limited smoothing for particularly thin highlights and the grid, without global blur. |
+| 38 | Two mirrors | Smooth fading of stale samples and update during door movement without a second reflection pass. |
+| 39 | Door gap | Light is limited to the actual opening; closed-corridor mode compared separately. |
+| 40 | Seated camera | The first frame starts at the current angle and turns smoothly toward the seat; retained translucent hands. |
+| 41 | State readability | Russian text remains when key hints are hidden; physical window-mode switching was not tested. |
+| 42 | Ordinary actions without holding | Short E presses toggle switches; hold LMB for a controlled physical gesture. |
+| 43 | Cancellation and pause | Cancellation applies to the current component; losing interaction freezes its position. Not every scenario used real window input. |
+| 44 | Consecutive actions | Neighboring E cannot take over the current LMB gesture; checked single ownership of an item. |
+| 45 | Resident and door | Checked an occupied doorway, lock and towel return; not a manual cutscene. |
+| 46 | Leaving with objects | Separate book and mug cases, and native towel/receiving-surface cases. |
+| 47 | Low frame rate | Isolated 30/60/120 FPS steps and irregular delta time; physical window resizing not covered. |
+| 48 | Long session | Twelve cycles of filling, overflow, showering, draining, exit and ventilation, with decay checks. |
+| 49 | Neighboring room | Compared the corridor reference frame and input matrix. |
+
+Audio was checked through a digital mixer trace without speaker output. That evidence does not substitute for a real player session, listening tests or system-level focus switching.

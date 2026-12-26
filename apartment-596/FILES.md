@@ -4,6 +4,8 @@ Paths are relative to the standalone build. Each entry compares file contents to
 
 The scene entry refers to the reconstructed GLB. Generated documentation and distribution wrappers are outside this comparison. Text comparisons ignore line endings. Expand a file to inspect named functions and types that differ from the historical source. Line numbers refer to the published copy. Changed anonymous blocks, constants and other edits are covered by the file links. A missing name may indicate a rename.
 
+The selected comparison set contains 388 paths. Each reference has 183 additions, 58 differences and 147 matches. The equal totals conceal a real difference in membership: [rig_cloth_acceptance.rs](src/desktop/rig_cloth_acceptance.rs) differs from 1936f48 but matches e031ede, while [surface.frag](src/desktop/surface.frag) matches 1936f48 but differs from e031ede. The counts describe a file comparison, not features or original lines of code.
+
 ## Changed or added files
 
 | Path | 1936f48 | e031ede | Bytes |
