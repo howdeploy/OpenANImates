@@ -49,6 +49,18 @@ cargo +stable-x86_64-pc-windows-gnu test --locked --profile room-dev --features 
 - The ignored parallel asset test passed separately with the published texture and restored scene, comparing one, two and three workers. The borrowed GLB benchmark and ordered-corner geometry test were not run. The 163 unrelated tests outside the room filter were not run.
 - No fresh interactive playthrough, clean-machine graphical runtime check, VR, macOS, Android, or sustained 144 Hz result is claimed. Native Linux Cargo checks and tests are documented separately in [LINUX.md](LINUX.md); graphical and GPU parity remain unverified. External media and live avatar integration require their own fixtures.
 
+## Final native Windows verification
+
+The exact follow-up source compiled and linked independently on native Windows x86_64 GNU (Rust/Cargo 1.100.1). The original 596 results above remain historical evidence; they are not substituted for this run.
+
+~~~powershell
+cargo test --offline --locked --profile room-dev --features room-dev --lib --bin openanimates-room-noclip -j 4
+~~~
+
+- **190 passed, 0 failed, 48 ignored, 0 filtered** in the library; the Windows binary harness also linked successfully (0 platform-specific tests in that binary).
+- A separate native formatter regression passed all seven assertions. The final portable test corrections and full Linux suite are described in [LINUX.md](LINUX.md#final-follow-up-portable-tests).
+- 103 existing library warnings remain; the test compilation reported 127 warnings, including 97 duplicates. No new graphical launch was performed and no FPS claim follows from a linked Cargo test. All three portable ignored CPU diagnostics also passed separately on the final Windows harness: parallel assets (5.95 s, exact scene and 7 atlases), borrowed scene (10 paired equality checks, 10.00 s), and ordered-corner validation (1.97 s; 9,710,217 ordered corners exactly equal under scoped audited depth flags). Total: **193 Windows tests passed, 0 failed**, counting those three explicit diagnostics in addition to the 190 default passes. Forty-five private avatar/model fixture tests remain intentionally excluded.
+
 ## Snapshot boundaries
 
 The upstream reference for the original apartment work is [1936f48](https://github.com/howdeploy/OpenANImates/commit/1936f48). The submission targets [game-room at e031ede](https://github.com/howdeploy/OpenANImates/commit/e031ede). Main has a different renderer history. This workspace does not port the new OpenXR or macOS fixes into the older Windows implementation. Keep those upstream changes when integrating.
