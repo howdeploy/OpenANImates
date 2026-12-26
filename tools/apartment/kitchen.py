@@ -356,7 +356,20 @@ for j in range(5):
 
 # Swept ash and walnut. Each section gives its centre and two half-axes.
 # Carry the grain along the bend rather than projecting it onto the room.
-def chair_rail(sections,mat,n=16):
+def chair_rail(sections,mat,n=16,rounded_tips=False):
+    end0,end1=sections[0][0],sections[-1][0]
+    if rounded_tips:
+        # Carve the end cap *inside* the original station, retaining chair
+        # envelope, player grip and the original broad crest silhouette.
+        def cap(a,b):
+            p,u,v=a
+            q,x,y=b
+            length=(q-p).length
+            scale=min(.009/length,.83)
+            return [(p.lerp(q,t*scale),u.lerp(x,t*scale)*sqrt(2*t-t*t),
+                     v.lerp(y,t*scale)*sqrt(2*t-t*t))
+                    for t in (.10,.24,.46,.70,1.)]
+        sections=cap(sections[0],sections[1])+sections[1:-1]+list(reversed(cap(sections[-1],sections[-2])))
     pts,faces,uv=[],[],[]
     length=0.
     for i,(p,u,v) in enumerate(sections):
@@ -370,9 +383,55 @@ def chair_rail(sections,mat,n=16):
             k=(i-1)*n
             a,b=k+j,k+(j+1)%n
             faces.append((a,b,b+n,a+n))
-    geometry(pts,faces,mat,uv,smooth=True)
-    geometry(pts[:n],[tuple(reversed(range(n)))],mat)
-    geometry(pts[-n:],[tuple(range(n))],mat)
+    if rounded_tips:
+        # Index the two smooth poles to the ring mesh. No detached flat caps
+        # with a different grain projection and no overlapping triangle fan.
+        start,finish=len(pts),len(pts)+1
+        pts.extend((end0,end1))
+        uv.extend(((end0.x,.5),(end0.x+length*.86,.5)))
+        last=start-n
+        for j in range(n):
+            k=(j+1)%n
+            faces.append((start,k,j))
+            faces.append((finish,last+j,last+k))
+        geometry(pts,faces,mat,uv,smooth=True)
+    else:
+        geometry(pts,faces,mat,uv,smooth=True)
+        geometry(pts[:n],[tuple(reversed(range(n)))],mat)
+        geometry(pts[-n:],[tuple(range(n))],mat)
+
+def chair_welt(path,radius,material,cloth_normal):
+    """A closed cord with a single continuous ring at the join."""
+    n=8
+    path=list(path[:-1])
+    count=len(path)
+    positions,faces,uv=[],[],[]
+    for i,p in enumerate(path):
+        prev=(p-path[(i-1)%count]).normalized()
+        following=(path[(i+1)%count]-p).normalized()
+        axis=(prev+following).normalized()
+        side=axis.cross(cloth_normal).normalized()
+        normal=side.cross(axis).normalized()
+        for j in range(n):
+            angle=tau*j/n
+            positions.append(p+radius*(normal*cos(angle)+side*sin(angle)))
+            uv.append((i/count,j/n))
+            k=(j+1)%n
+            next_i=(i+1)%count
+            faces.append((i*n+j,i*n+k,next_i*n+k,next_i*n+j))
+    geometry(positions,faces,material,uv,True)
+    # Wrap the longitudinal texture coordinates at the topological seam.
+    coords=groups[group][3]
+    first=len(coords)-4*count*n
+    for i in range(count):
+        radial=first+4*(i*n+n-1)
+        for k in (1,2):
+            coords[radial+k]=(coords[radial+k][0],0.)
+    for j in range(n):
+        a=first+4*((count-1)*n+j)
+        coords[a+2]=(1.,coords[a+2][1])
+        coords[a+3]=(1.,coords[a+3][1])
+
 
 def dining_chair(index,s):
     part("DiningChair"+str(index))
@@ -410,7 +469,7 @@ def dining_chair(index,s):
         cap=(.54,.9,1.)[min(24-abs(i),2)]
         bow.append((centre,V((0,.026+.036*c*c,s*.006*c))*cap,
                     V((s*.022*h,0,s*.022*c))*cap))
-    chair_rail(bow,ash,20)
+    chair_rail(bow,ash,24,rounded_tips=True)
     for side in (-1,1):
         # Flush dowel heads on the outside of the bent backrest.
         p=at(side*.117,.803,.012+.231*.884)
@@ -432,7 +491,11 @@ def dining_chair(index,s):
         return at(.233*x,y,.212*z-.017)
     upholstery(56,12,lambda u,v:pan(u,v,False),ash)
     upholstery(64,24,lambda u,v:pan(u,v,True),"suede.779e90")
-    tube([pan(i/96,.638,True) for i in range(97)],.0026,"fabric.e5cb97",8)
+    # Continuous closed upholstery binding. Same seam height/diameter
+    # and matching pan surface, but no doubled cap or spiking join.
+    sewn=[V(pan(i/128,.638,True)) for i in range(129)]
+    sewn[-1]=sewn[0]
+    chair_welt(sewn,.0026,"fabric.e5cb97",V((0.,1.,0.)))
 
 for index,side in enumerate((-1,1)):
     dining_chair(index,side)
