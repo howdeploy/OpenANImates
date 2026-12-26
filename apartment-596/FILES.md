@@ -4,7 +4,7 @@ Paths are relative to the standalone build. Each entry compares file contents to
 
 The scene entry refers to the reconstructed GLB. Generated documentation and distribution wrappers are outside this comparison. Text comparisons ignore line endings. Expand a file to inspect named functions and types that differ from the historical source. Line numbers refer to the published copy. Changed anonymous blocks, constants and other edits are covered by the file links. A missing name may indicate a rename.
 
-The selected comparison set contains 388 paths. Each reference has 183 additions, 58 differences and 147 matches. The equal totals conceal a real difference in membership: [rig_cloth_acceptance.rs](src/desktop/rig_cloth_acceptance.rs) differs from 1936f48 but matches e031ede, while [surface.frag](src/desktop/surface.frag) matches 1936f48 but differs from e031ede. The counts describe a file comparison, not features or original lines of code.
+The selected comparison set is frozen to the initial 596 source import (before the separate Linux launch follow-up). Links to the two subsequently adjusted desktop entry files point at that original revision so their historical symbol line numbers remain meaningful. The current Linux changes are described in [LINUX.md](LINUX.md). The selected comparison set contains 388 paths. Each reference has 183 additions, 58 differences and 147 matches. The equal totals conceal a real difference in membership: [rig_cloth_acceptance.rs](src/desktop/rig_cloth_acceptance.rs) differs from 1936f48 but matches e031ede, while [surface.frag](src/desktop/surface.frag) matches 1936f48 but differs from e031ede. The counts describe a file comparison, not features or original lines of code.
 
 ## Changed or added files
 
@@ -14,7 +14,7 @@ The selected comparison set contains 388 paths. Each reference has 183 additions
 | [Cargo.lock](Cargo.lock) | Different | Different | 121,291 |
 | [Cargo.toml](Cargo.toml) | Different | Different | 4,292 |
 | [gpu101.def](gpu101.def) | Added | Added | 83 |
-| [src/desktop/app.rs](src/desktop/app.rs) | Different | Different | 471,124 |
+| [src/desktop/app.rs](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs) | Different | Different | 471,124 |
 | [src/desktop/frame.rs](src/desktop/frame.rs) | Different | Different | 33,044 |
 | [src/desktop/game/accept_phone_anim.rs](src/desktop/game/accept_phone_anim.rs) | Added | Added | 15,236 |
 | [src/desktop/game/actions.rs](src/desktop/game/actions.rs) | Different | Different | 15,684 |
@@ -210,7 +210,7 @@ The selected comparison set contains 388 paths. Each reference has 183 additions
 | [src/desktop/i18n.rs](src/desktop/i18n.rs) | Different | Different | 53,063 |
 | [src/desktop/icons.rs](src/desktop/icons.rs) | Different | Different | 42,349 |
 | [src/desktop/leg.rs](src/desktop/leg.rs) | Different | Different | 50,353 |
-| [src/desktop/main.rs](src/desktop/main.rs) | Different | Different | 15,069 |
+| [src/desktop/main.rs](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/main.rs) | Different | Different | 15,069 |
 | [src/desktop/rig.rs](src/desktop/rig.rs) | Different | Different | 640,008 |
 | [src/desktop/rig_cloth_acceptance.rs](src/desktop/rig_cloth_acceptance.rs) | Different | Same | 90,686 |
 | [src/desktop/scene.rs](src/desktop/scene.rs) | Different | Different | 72,857 |
@@ -420,13 +420,13 @@ The selected comparison set contains 388 paths. Each reference has 183 additions
 
 **Edited region**
 
-- [App](src/desktop/app.rs#L828), [SettingsPage](src/desktop/app.rs#L364), [chat\_ui](src/desktop/app.rs#L5854), [default](src/desktop/app.rs#L997), [launch](src/desktop/app.rs#L7832), [load\_asset\_if](src/desktop/app.rs#L1614), [matches](src/desktop/app.rs#L518), [menu\_ui](src/desktop/app.rs#L2951), [on\_exit](src/desktop/app.rs#L7617), [open\_group](src/desktop/app.rs#L2574)
-- [raw\_input\_hook](src/desktop/app.rs#L6060), [restore](src/desktop/app.rs#L1322), [set\_window\_mode](src/desktop/app.rs#L2276), [settings\_ui](src/desktop/app.rs#L3308), [speaking\_rgb](src/desktop/app.rs#L99), [store\_profile](src/desktop/app.rs#L1965), [title](src/desktop/app.rs#L477), [update](src/desktop/app.rs#L6074)
+- [App](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L828), [SettingsPage](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L364), [chat\_ui](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L5854), [default](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L997), [launch](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7832), [load\_asset\_if](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L1614), [matches](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L518), [menu\_ui](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L2951), [on\_exit](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7617), [open\_group](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L2574)
+- [raw\_input\_hook](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L6060), [restore](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L1322), [set\_window\_mode](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L2276), [settings\_ui](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L3308), [speaking\_rgb](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L99), [store\_profile](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L1965), [title](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L477), [update](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L6074)
 
 **New name**
 
-- [DefSubclassProc](src/desktop/app.rs#L7761), [RemoveWindowSubclass](src/desktop/app.rs#L7760), [Resize](src/desktop/app.rs#L143), [SetWindowSubclass](src/desktop/app.rs#L7759), [arm\_passive\_window359](src/desktop/app.rs#L7784), [native\_room\_window](src/desktop/app.rs#L2932), [preview\_passive359](src/desktop/app.rs#L7739), [qa\_passive361](src/desktop/app.rs#L7637), [regress\_full\_size276](src/desktop/app.rs#L127), [route\_passive360](src/desktop/app.rs#L7695)
-- [settle\_test\_window276](src/desktop/app.rs#L140), [small346](src/desktop/app.rs#L122)
+- [DefSubclassProc](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7761), [RemoveWindowSubclass](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7760), [Resize](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L143), [SetWindowSubclass](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7759), [arm\_passive\_window359](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7784), [native\_room\_window](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L2932), [preview\_passive359](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7739), [qa\_passive361](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7637), [regress\_full\_size276](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L127), [route\_passive360](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L7695)
+- [settle\_test\_window276](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L140), [small346](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/app.rs#L122)
 
 </details>
 
@@ -2845,11 +2845,11 @@ The selected comparison set contains 388 paths. Each reference has 183 additions
 
 **New name**
 
-- [qa\_passive361](src/desktop/main.rs#L23), [route\_passive360](src/desktop/main.rs#L81)
+- [qa\_passive361](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/main.rs#L23), [route\_passive360](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/main.rs#L81)
 
 **Edited region**
 
-- [main](src/desktop/main.rs#L125)
+- [main](https://github.com/CLOSETTTY/OpenANImates/blob/2852def3cc2b1411e7e6d9efa656c88a8cfe86fd/apartment-596/src/desktop/main.rs#L125)
 
 </details>
 

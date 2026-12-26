@@ -1327,6 +1327,9 @@ impl App {
         let portable = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("openanimates-profile.json")));
+        // Do not merge a portable companion profile into the standalone Linux room.
+        #[cfg(all(target_os="linux",feature="desktop"))]
+        let portable = if std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some() { None } else { portable };
         #[cfg(all(target_os="windows",feature="room-dev"))]
         if std::env::var_os("OPENANI_ROOM_ONLY547").is_some() && !game::room_only547_allowed(){return Err("Invalid private room-only intent".into());}
         let avatar = std::env::var_os("OPENANIMATES_AVATAR")
@@ -1353,7 +1356,7 @@ impl App {
             .unwrap_or_default();
         self.ledge_settings = p.ledge;
         let launch_mode = p.window_mode;
-        #[cfg(all(target_os = "windows", feature = "desktop"))]
+        #[cfg(all(any(target_os = "windows",target_os = "linux"), feature = "desktop"))]
         let launch_mode = if std::env::var_os("OPENANIMATES_START_IN_ROOM").is_some() {
             WindowMode::Game
         } else { launch_mode };
@@ -2327,7 +2330,7 @@ impl App {
         if let Some(bridge) = &self.shoji {
             bridge.set_seat(None, None);
         }
-        let room_window = cfg!(target_os = "windows") && std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some();
+        let room_window = cfg!(any(target_os = "windows",target_os = "linux")) && std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some();
         let exact_probe276=regress_full_size276() && mode==WindowMode::Game;
         ctx.send_viewport_cmd(ViewportCommand::Decorations(room_window && (!exact_probe276 || small346())));
         let level = match mode {
@@ -2930,12 +2933,12 @@ impl App {
     }
 
     fn native_room_window(&self) -> bool {
-        #[cfg(all(target_os = "windows", feature = "desktop"))]
+        #[cfg(all(any(target_os = "windows",target_os = "linux"), feature = "desktop"))]
         {
             self.window_mode == WindowMode::Game
                 && std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some()
         }
-        #[cfg(not(all(target_os = "windows", feature = "desktop")))]
+        #[cfg(not(all(any(target_os = "windows",target_os = "linux"), feature = "desktop")))]
         { false }
     }
 
@@ -3957,7 +3960,7 @@ impl App {
                                 Graphics => {
                                     #[cfg(feature = "desktop")]
                                     if this.window_mode == WindowMode::Game {
-                                        #[cfg(target_os = "windows")]
+                                        #[cfg(any(target_os = "windows",target_os = "linux"))]
                                         if this.native_room_window() {
                                             theme::card_title(ui, "Экран");
                                             theme::card(ui, |ui| {
@@ -7849,7 +7852,9 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
             let mut app = App::default();
             #[cfg(all(feature = "desktop", target_os = "linux"))]
             {
-                app.shoji = shoji::Bridge::start(&cc.egui_ctx);
+                if std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_none() {
+                    app.shoji = shoji::Bridge::start(&cc.egui_ctx);
+                }
             }
             theme::apply(&cc.egui_ctx, app.theme_preset);
             // Optional local serif face for the printed cookbook, not redistributed.

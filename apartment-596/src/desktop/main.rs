@@ -122,6 +122,24 @@ fn route_passive360()->bool{
     {false}
 }
 
+#[cfg(target_os = "linux")]
+fn linux_room_profile(config: Option<std::path::PathBuf>, executable: Option<std::path::PathBuf>) -> Option<std::path::PathBuf> {
+    config.map(|dir| dir.join("OpenANImates").join("apartment-596").join("profile.json"))
+        .or_else(|| executable.and_then(|exe| exe.parent().map(|dir| dir.join("apartment-596-profile.json"))))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_room_profile_is_separate_from_companion_profile() {
+    use std::path::PathBuf;
+    let config=PathBuf::from("/tmp/ani-test-config");
+    let exe=PathBuf::from("/tmp/ani-test-bin/openanimates-room-noclip");
+    assert_eq!(linux_room_profile(Some(config.clone()),Some(exe.clone())),
+        Some(config.join("OpenANImates/apartment-596/profile.json")));
+    assert_eq!(linux_room_profile(None,Some(exe)),Some(PathBuf::from("/tmp/ani-test-bin/apartment-596-profile.json")));
+    assert_eq!(linux_room_profile(None,None),None);
+}
+
 fn main() -> eframe::Result {
     #[cfg(target_os = "windows")]
     if std::env::args_os().skip(1).any(|arg| arg == "--game-room") {
@@ -143,20 +161,37 @@ fn main() -> eframe::Result {
         }
     }
     #[cfg(target_os = "linux")]
-    let app_id = if openanimates::ui::shoji_input_enabled() { "AnimatesDesktop" } else { "OpenANImates" };
+    if std::env::args_os().skip(1).any(|arg| arg == "--game-room")
+        || std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some() {
+        std::env::set_var("OPENANIMATES_OPAQUE_ROOM", "1");
+        std::env::set_var("OPENANIMATES_START_IN_ROOM", "1");
+        // The standalone apartment must not load or overwrite the companion's profile.
+        // Respect an explicitly supplied review profile.
+        if std::env::var_os("OPENANIMATES_PROFILE").is_none() {
+            if let Some(profile)=linux_room_profile(dirs::config_dir(),std::env::current_exe().ok()) {
+                std::env::set_var("OPENANIMATES_PROFILE",profile);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    let app_id = if std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some() {
+        "OpenANImatesApartment596"
+    } else if openanimates::ui::shoji_input_enabled() { "AnimatesDesktop" } else { "OpenANImates" };
     #[cfg(not(target_os = "linux"))]
     let app_id = "OpenANImates";
-    let room_window = cfg!(target_os = "windows") && std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some();
+    let room_window = cfg!(any(target_os = "windows",target_os = "linux")) && std::env::var_os("OPENANIMATES_OPAQUE_ROOM").is_some();
     let viewport = eframe::egui::ViewportBuilder::default()
 
             .with_app_id(app_id)
-            .with_window_type(eframe::egui::X11WindowType::Utility)
             .with_inner_size([440., 610.])
             .with_min_inner_size([260., 300.])
             .with_title("OpenANImates")
             .with_decorations(room_window)
             .with_transparent(!room_window)
             ;
+    // A standalone Linux room is a normal application window, not a utility overlay.
+    let viewport = if cfg!(target_os = "linux") && room_window { viewport }
+        else { viewport.with_window_type(eframe::egui::X11WindowType::Utility) };
     let viewport = if room_window { viewport.with_inner_size([1100., 710.]) } else { viewport.with_always_on_top() };
     let preview_no_activate356=cfg!(all(target_os="windows",feature="room-dev"))
         && std::env::var("OPENANI_PERF_PREVIEW_NO_ACTIVATE356").as_deref()==Ok("1")
@@ -191,7 +226,7 @@ fn main() -> eframe::Result {
         && std::env::var_os("OPENANI_QA_NO_ACTIVATE154").is_some() {
         viewport.with_active(false).with_title("OpenANImates QA 154")
     } else { viewport };
-    let full_size276=cfg!(feature="room-dev") && room_window
+    let full_size276=cfg!(all(feature="room-dev",target_os="windows")) && room_window
         && std::env::var_os("OPENANI_VISUAL_QA_OUT").is_some()
         && std::env::var_os("OPENANI_QA_NO_ACTIVATE154").is_some()
         && std::env::var("OPENANI_REGRESS_FULL_SIZE272").as_deref()==Ok("1920x1080");

@@ -1,4 +1,4 @@
-# Apartment 596 · Windows game-room review
+# Apartment 596 · game-room review
 
 This is a source handoff of the **596 combined bathroom rollback point**. It is a separately buildable Cargo workspace so that the parent game's newer OpenXR and macOS changes remain intact. The root executable does not select this variant. Please review before considering integration.
 
@@ -10,10 +10,11 @@ This is a source handoff of the **596 combined bathroom rollback point**. It is 
 | [File and symbol comparison](FILES.md) | Which files differ from each upstream reference? |
 | [Build history](HISTORY.md) and [bathroom checklist](BATH-247.md) | Which intermediate passes led here? |
 | [Credits](CREDITS.md) | Which assets were adapted and how? |
+| [Linux review](LINUX.md) | How to build the portable stock room; what Linux checks and gaps remain? |
 
-The historical chapters distinguish a numbered review package, an independently built executable, and a test-only variant. A successful private native comparison does not imply that the corresponding guarded path activates in the public build. The [coverage index](HISTORY.md) identifies gaps and links to verified subsystem records. These documentation updates do not change the selected code, scene, or runtime.
+The historical chapters distinguish a numbered review package, an independently built executable, and a test-only variant. A successful private native comparison does not imply that the corresponding guarded path activates in the public build. The [coverage index](HISTORY.md) identifies gaps and links to verified subsystem records. The historical snapshot is preserved by the initial commit. The small Linux launch follow-up is documented separately in [LINUX.md](LINUX.md); it does not alter the selected scene, gameplay or renderer.
 
-## Run the review build
+## Run the Windows review build
 
 Use **Windows x64**, Python 3.10+, Rust with the Windows GNU toolchain and LLVM MinGW. Start PowerShell in this directory. The original build used the GNU target, an x86_64 MinGW clang linker, llvm-ar and a locked Cargo dependency graph. First-time dependency resolution needs access to the crates in Cargo.lock. Do not copy an existing player profile into this directory.
 
