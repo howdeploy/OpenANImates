@@ -130,7 +130,7 @@ mod tests{
     #[test] #[ignore="pinned full scene native proof, no GPU; run explicitly and serially"]
     fn actual_glb_ordered_corners(){
         use sha2::{Digest,Sha256};
-        let root=std::path::Path::new(r"X:\OfflineQA\Performance280-Lab\Room233");
+        let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop/game");
         let bytes=std::fs::read(root.join("assets/studio.glb")).unwrap();let furniture=std::fs::read(root.join("furniture.json")).unwrap();
         assert_eq!(format!("{:x}",Sha256::digest(&bytes)),"f2c27047f916e16a8c1fdc063d5d0d28de763f29b2245f17979194f50c340bbd");
         assert_eq!(format!("{:x}",Sha256::digest(&furniture)),"e3566b3a06430868d71e9287dfd6c6c520a3da027aabea01951d407ee131dc2f");

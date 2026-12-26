@@ -849,7 +849,7 @@ fn cookbook_typeset170(label:&str,ru:bool)->String{
             && w.chars().any(|c|c.is_ascii_digit())
     }
     fn unit(w:&str)->bool{
-        matches!(w,"г"|"кг"|"мг"|"л"|"мл"|"см"|"мм"|"м"|"ч"|"с"|"сек"|"мин"|"дн"|"дня"|"суток"|"год"|"года"|"лет"|
+        matches!(w,"г"|"кг"|"мг"|"л"|"мл"|"см"|"мм"|"м"|"ч"|"с"|"сек"|"мин"|"минута"|"минуты"|"минут"|"дн"|"дня"|"суток"|"год"|"года"|"лет"|
             "порция"|"порции"|"порций"|"шт"|"ложка"|"ложки"|"ложек"|"чашка"|"чашки"|"чашек"|"ст"|"чайн"|"яйцо"|"яйца"|"яиц"|
             "дней"|"грамм"|"грамма"|"граммов"|"°"|"%"|"₽"|"ккал"|"g"|"kg"|"ml"|"l"|"s"|"sec"|"min"|"h"|"tsp"|"tbsp"|"oz"|"serving"|"servings")
     }
@@ -901,6 +901,9 @@ mod cookbook_typography170_tests{
         assert_eq!(cookbook_typeset170("А если бы в чайнике было 15 %",true),"А\u{a0}если\u{a0}бы в\u{a0}чайнике было 15\u{a0}%");
         assert_eq!(cookbook_typeset170("Шу пуэр · 60 ml",false),"Шу пуэр · 60\u{a0}ml");
         assert_eq!(cookbook_typeset170("5–7 минут",true),"5-7\u{a0}минут");
+        assert_eq!(cookbook_typeset170("1 минута",true),"1\u{a0}минута");
+        assert_eq!(cookbook_typeset170("2 минуты",true),"2\u{a0}минуты");
+        assert_eq!(cookbook_typeset170("15 минут.",true),"15\u{a0}минут.");
     }
 }
 

@@ -31,3 +31,9 @@
 - <https://mint.gg/free-3d-models/varsity-letterman-jacket>
 - <https://mint.gg/free-3d-models/windbreaker-jacket>
 - <https://mint.gg/free-3d-models/zip-up-hoodie>
+
+## Historical donor research
+
+- [Room Folded Clothes Kit (Free Game 3D Assets)](https://3d.freegameui.net/en/models/room-folded-clothes-kit): early wardrobe research records attribute this CC0 source to collar, cuff, folded sleeve and layered T-shirt studies. Palettes were adapted; survival of each donor mesh in 596 is not established.
+- [Folded hoodie reference](https://3dassets.dev/assets/clothing-rail-and-wardrobe-hoodie-folded-09036d1a): evaluated and not used in the later candidate. This is an attribution of research, not a claim that it ships in 596.
+- The historical CC0 license is [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/).

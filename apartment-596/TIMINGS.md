@@ -14,7 +14,7 @@ Three archived ordinary sessions matched the executable in the desktop shortcut 
 
 The following values come from the 596 control side of the later 611b comparison. The replay executable differs from the desktop executable. Each point uses settled holds, without the full presentation path. The cost column is the renderer measurement. These results cannot establish smooth motion, application FPS or GPU headroom.
 
-| Case | Holds | Renderer p50 ms | Renderer p90 ms |
+| Case | Holds | CPU-side renderer wall p50 ms | CPU-side renderer wall p90 ms |
 |---|---:|---:|---:|
 | r50 | 24 | 4.45115 | 5.0848 |
 | r235 | 24 | 4.2124 | 4.5484 |

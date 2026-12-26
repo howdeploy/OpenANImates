@@ -306,7 +306,7 @@ thread_local!{
 fn borrow357_scene_cpu_bench(){
     use std::{time::Instant,hint::black_box};
     use sha2::{Digest,Sha256};
-    let root=std::path::Path::new(r"X:\OfflineQA\Performance280-Lab\Room233");
+    let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop/game");
     let bytes=std::fs::read(root.join("assets/studio.glb")).expect("pinned live GLB");
     let furniture=std::fs::read(root.join("furniture.json")).expect("pinned furniture");
     assert_eq!(format!("{:x}",Sha256::digest(&bytes)),"f2c27047f916e16a8c1fdc063d5d0d28de763f29b2245f17979194f50c340bbd");
@@ -606,11 +606,17 @@ impl Scene {
                     _ => &mut indices,
                 };
                 let start=destination.len();
-                let faces = reader.read_indices().ok_or("missing indices")?.into_u32();
-                if faces.len()%3!=0 { return Err(format!("{name}: incomplete triangle")); }
-                for i in faces {
-                    if i>=count { return Err(format!("{name}: vertex index out of bounds")); }
-                    destination.push(id+i);
+                // The bundled scene retains empty index accessors in Shell. Keep
+                // the vertices and primitive bookkeeping, but do not invoke the
+                // glTF iterator's count-minus-one arithmetic for an empty range.
+                let accessor=p.indices().ok_or("missing indices")?;
+                if accessor.count()!=0 {
+                    let faces = reader.read_indices().ok_or("missing indices")?.into_u32();
+                    if faces.len()%3!=0 { return Err(format!("{name}: incomplete triangle")); }
+                    for i in faces {
+                        if i>=count { return Err(format!("{name}: vertex index out of bounds")); }
+                        destination.push(id+i);
+                    }
                 }
                 // Only static storage pieces in the bundled GLB. Pickable food, drawers
                 // and all their action volumes keep their authored coordinates.

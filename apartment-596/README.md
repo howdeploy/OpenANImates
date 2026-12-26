@@ -12,7 +12,7 @@ This is a source handoff of the **596 combined bathroom rollback point**. It is 
 | [Credits](CREDITS.md) | Which assets were adapted and how? |
 | [Linux review](LINUX.md) | How to build the portable stock room; what Linux checks and gaps remain? |
 
-The historical chapters distinguish a numbered review package, an independently built executable, and a test-only variant. A successful private native comparison does not imply that the corresponding guarded path activates in the public build. The [coverage index](HISTORY.md) identifies gaps and links to verified subsystem records. The historical snapshot is preserved by the initial commit. The small Linux launch follow-up is documented separately in [LINUX.md](LINUX.md); it does not alter the selected scene, gameplay or renderer.
+The historical chapters distinguish a numbered review package, an independently built executable, and a test-only variant. A successful private native comparison does not imply that the corresponding guarded path activates in the public build. The [coverage index](HISTORY.md) identifies gaps and links to verified subsystem records. The historical snapshot is preserved by the initial commit. The Linux launch and verification follow-ups are documented separately in [LINUX.md](LINUX.md). They preserve the selected scene and guarded renderer while correcting the standalone launch path, Russian duration typography, missing public test-peer fixture, portable room-test paths and empty-index-accessor handling. The public workspace is therefore a review adaptation of 596, not a byte-identical rebuild of the historical executable.
 
 ## Run the Windows review build
 
@@ -35,9 +35,9 @@ $env:OPENANIMATES_ROOM_DIR = (Resolve-Path src/desktop/game).Path
 
 The original GLB is 184,332,368 bytes, distributed in four compressed parts. The restoration script checks size and SHA-256 before placing it next to the other game assets. An existing nonmatching scene stops the script. The runtime vertex and fragment shaders come from the room actually loaded by the shortcut. The embedded source directory alone would have selected three different files.
 
-### Verification
+### Original 596 verification (historical)
 
-Run these from the same shell before starting the application.
+Run these from the same shell before starting the application. The results immediately below describe the initial public Windows import; the final follow-up validation (including the repaired typography and Linux transport) is reported in [LINUX.md](LINUX.md#final-follow-up-portable-tests).
 
 ~~~powershell
 cargo +stable-x86_64-pc-windows-gnu test --locked --profile room-dev --features room-dev --lib ui::game::
@@ -47,7 +47,7 @@ cargo +stable-x86_64-pc-windows-gnu test --locked --profile room-dev --features 
 - Windows GNU build passed with 103 library warnings, including unused code and compiler compatibility warnings. The restore test passed for a fresh scene and a second invocation. A mismatched local file was preserved and rejected.
 - Room suite reported **71 passed, 1 failed, 3 ignored**. The failing test is [Russian cookbook typography](src/desktop/game/recipe_hud.rs#L903). The input “5–7 минут” becomes “5-7 минут” with a regular space. The test expects U+00A0 before the unit, so the range and unit can still split across lines.
 - The ignored parallel asset test passed separately with the published texture and restored scene, comparing one, two and three workers. The borrowed GLB benchmark and ordered-corner geometry test were not run. The 163 unrelated tests outside the room filter were not run.
-- No fresh interactive playthrough, clean-machine runtime check, VR, macOS, Linux, Android, or sustained 144 Hz result is claimed for this package. External media and live avatar integration require their own fixtures.
+- No fresh interactive playthrough, clean-machine graphical runtime check, VR, macOS, Android, or sustained 144 Hz result is claimed. Native Linux Cargo checks and tests are documented separately in [LINUX.md](LINUX.md); graphical and GPU parity remain unverified. External media and live avatar integration require their own fixtures.
 
 ## Snapshot boundaries
 

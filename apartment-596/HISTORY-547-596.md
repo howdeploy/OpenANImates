@@ -130,7 +130,7 @@ Combined 565 timeline instrumentation and 567 real direct warm-up in the ordinar
 
 ### 570 — Prewarmed door motion proof
 
-A detached native A/B replay moved both doors through opening and closing. All 120 of 120 candidate motion draws performed the admitted route; 64 paired sampled quality checks, pose, route, shadow and alias ledgers were exact. Maximum of the measured GPU p90 values fell from 21.76 to 14.65 ms. This fixed-camera replay did not test ordinary window presentation. **Disposition:** test-only reinforcement of the 569 path.
+A detached native A/B replay moved both doors through opening and closing. All 120 candidate replay frame records paid the admitted route, including 104 actual motion frames; 64 paired sampled quality checks, pose, route, shadow and alias ledgers were exact. Maximum of the measured GPU p90 values fell from 21.76 to 14.65 ms. This fixed-camera replay did not test ordinary window presentation. **Disposition:** test-only reinforcement of the 569 path.
 
 ## Bathroom coverage and reflection work
 
@@ -200,7 +200,7 @@ The local-bool borrow correction compiled. Actual warm acknowledgements for the 
 
 ### 584 — WC lookup-table experiment
 
-Replaced an unconditional 264-value uniform lookup path with a packed representation; the test verified exact bits and intermediate shader representation. Four completed A/B/A views were sampled exactly, with some GPU savings, but the fixture failed when the expected generic WC rim kind 49 did not actually pay. No full proof was accepted and tub CPU cost rose. **Disposition:** quarantined; do not enable as a blanket optimization.
+Replaced an unconditional 264-value uniform lookup path with a packed representation; the test verified all 264 FP32 values bit-for-bit and intermediate shader representation. Four completed A/B/A views were sampled exactly, with some GPU savings, but the fixture failed when the expected generic WC rim kind 49 did not actually pay. No full proof was accepted and tub CPU cost rose. **Disposition:** quarantined; do not enable as a blanket optimization.
 
 ### 585 — Replay actual entrance frames
 
@@ -254,7 +254,7 @@ The previous fixed camera gates did not generalize to the real doorway. The revi
 
 ### 595 — Upper bathroom wall shader
 
-The census isolated a 14,424-index upper-wall portion of BathShell that consumed up to 7.03 ms in one viewpoint. Instead of broadly reclassifying materials, the exact already linked kind-53 program was admitted for that certified wall subset. Eleven native cases, six actual targeted draws and five controls, matched exactly. GPU p90 for the severe nonmirror witness was 10.29 / 4.37 / 10.29 ms; author reference at that camera was 3.18. **Disposition:** integrated behind independent actual warm and guard in 596. See [wall admission](src/desktop/game/render/ordinary478_guard.rs#L1324).
+The census isolated a 14,424-index upper-wall portion of BathShell that consumed up to 7.03 ms in one viewpoint. Instead of broadly reclassifying materials, the exact already linked kind-53 program was admitted for that certified wall subset. Eleven native cases matched exactly: six target cases (one paid 14,424-index draw per admitted frame) and five controls. GPU p90 for the severe nonmirror witness was 10.29 / 4.37 / 10.29 ms; author reference at that camera was 3.18. **Disposition:** integrated behind independent actual warm and guard in 596. See [wall admission](src/desktop/game/render/ordinary478_guard.rs#L1324).
 
 ### 596 — Selected combined bathroom candidate
 

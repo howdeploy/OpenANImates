@@ -41,7 +41,7 @@ The comparison helper examined 200 available candidate snapshot pairs (72 numeri
 
 - The initial furniture and interaction checks belong to earlier historical packages. The current public workspace is independently buildable, not a binary drop or a complete historical archive.
 - Controlled native shader, CPU, and GPU experiments must be distinguished from ordinary displayed frame time. Several candidate reductions failed color/depth parity, produced no gain, or worsened another route. Do not add isolated timing savings together.
-- The selected 596 snapshot still needs cold-start, door transitions, mirror and opaque pass, cache portability, actual input/media, live avatar and cross-platform verification. Stable 144 FPS has not been demonstrated.
+- The selected 596 snapshot still needs cold-start, door transitions, mirror and opaque pass, cache portability, actual input/media, live avatar and cross-platform graphical acceptance. See [LINUX.md](LINUX.md) for the native Linux checks. Stable 144 FPS has not been demonstrated.
 - Original private comparison artifacts are not attached. Public code, build instructions, asset credits, documented measurements and source links support review without distributing machine-specific records.
 
 [Back to the build guide](README.md) · [Room walkthrough](CHANGES.md) · [Engine integration checklist](PERFORMANCE.md) · [File comparison](FILES.md) · [Asset provenance](CREDITS.md)

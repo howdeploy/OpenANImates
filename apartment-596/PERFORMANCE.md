@@ -11,6 +11,17 @@ The [build history](HISTORY.md) records both accepted components and unsuccessfu
 - **CPU/structural proof:** unchanged draw or interaction plans, correct packets and faster submission are necessary but not evidence of GPU throughput.
 - **Ordinary presentation:** the actual app's presented and displayed frames include callback, scheduling, driver and compositor effects. Unmatched sessions do not establish a causal speedup.
 
+## Representative engineering results
+
+These controlled comparisons describe specific tests, not the FPS of the delivered apartment. Candidate controls use identical sampled state and output checks where stated. Milestones that failed ordinary pacing or broader coverage remain explicitly unpromoted.
+
+| Milestone | Observed result | Disposition |
+|---|---|---|
+| [486](HISTORY-425-546.md#486--rejected-for-promotion) | Living GPU p90 16.18 → 10.61 → 16.23 ms (A/B/A), with exact matched color/depth comparisons. | Rejected for general promotion because the displayed/CPU cadence did not improve correspondingly. |
+| [510](HISTORY-425-546.md#510--test-only) | CPU p99 21.99 → 14.64 ms over 384 sampled poses and 2,016 exact interaction queries. | Demonstrated guarded CPU work reduction, not actual GPU/present gains or live avatar parity. |
+| [562](HISTORY-547-596.md#562--direct-draw-with-one-backup) | Target sofa GPU p90 13.02 → 8.81 → 13.04 ms in native A/B/A, with explicit fault/recovery checks and stock fallback. | Native transaction proof, not portable driver admission or stable apartment FPS. |
+| [582](HISTORY-547-596.md#582--combined-exact-main-and-mirror-proof) | Severe vanity view GPU p90 43.74 → 22.95 → 44.02 ms, with exact sampled atlas and color/depth comparisons in the controlled fixture. | Selected proof component; ordinary movement and unsupported states still need validation. |
+
 ## How the work evolved
 
 | Phase | Change and reason | Review points |
@@ -30,7 +41,7 @@ The [build history](HISTORY.md) records both accepted components and unsuccessfu
 
 The 549 experiment admitted both cached aliases but performed no accelerated draws during its ordinary session. The cause was not missing geometry: warm-up did not complete and the fence allowlist omitted that launch mode. 550 corrected the allowlist; the 551 ordinary run recorded 26/26 route cache hits, 13 actual fence signals and paid generic work. Later 559 accumulated independently verified aliases. Native program caches must be rebuilt on a compatible driver and source configuration.
 
-The 564b session revealed another startup hole: direct depth programs had their first real typed synchronization after the ready acknowledgement. 569 moved those actual paid uses into fenced startup (approximately 2.33 s direct stage and 4.10 s subsequent renderer stage in one session). It improved the two observed door-open windows, but expensive work was moved rather than eliminated. Composed-mode presentation still showed occasional very long gaps unrelated in magnitude to the measured GPU work. A private prewarmed motion benchmark cannot stand in for a real whole-window interaction trace.
+The 564b session revealed another startup hole: direct depth programs had their first real typed synchronization after the ready acknowledgement. 569 moved those actual paid uses into fenced startup (approximately 2.33 s direct stage and 4.10 s subsequent renderer stage in one session). In that session the two recorded door-open episodes had maximum displayed intervals of 24.654 and 38.104 ms, neither above 50 ms. There is no controlled ordinary A/B baseline for those episodes; expensive work was moved rather than eliminated. Composed-mode presentation still showed occasional very long gaps unrelated in magnitude to the measured GPU work. A private prewarmed motion benchmark cannot stand in for a real whole-window interaction trace.
 
 ### Main opaque shader cost, not just geometry
 
@@ -62,7 +73,7 @@ The ordinary main/direct route uses guarded exact physical ranges, compatible so
 - Portable native program-cache identity and invalidation, and exact safe fallback across different drivers and quality settings.
 - CPU submission and system presentation stalls; repeat matched visible traversal is required.
 - Avatar integration, ordinary interaction latency, startup, effective graphics/window options, and Windows versus macOS/OpenXR behavior.
-- Public Windows GNU build reported 103 library warnings; filtered room tests 71 passed, 1 failed, 3 ignored. The Russian cookbook range `5-7 минут` used an ordinary space where the test expected U+00A0. The separate parallel asset check passed; two CPU diagnostics were not run. No fresh end-to-end public playthrough or cross-platform verification is claimed.
+- Public Windows GNU build reported 103 library warnings; filtered room tests 71 passed, 1 failed, 3 ignored. The Russian cookbook range `5-7 минут` used an ordinary space where the test expected U+00A0. The separate parallel asset check passed; two CPU diagnostics were not run. No fresh end-to-end public playthrough or cross-platform graphical acceptance is claimed; native Linux Cargo results are in [LINUX.md](LINUX.md).
 
 Later work is kept in the [research-only appendix](HISTORY-547-596.md#subsequent-research-not-shipped-in-596). Most importantly, ordinary 607 was rejected after a measured CPU guard regression, and 634 did not solve the reported drops. 636 attributed much of one actual worst 634 view to two stock issue groups, while 637's seven matched native hallway positions could not establish a consistent GPU gain or regression over 596. The 638 exact issue proof was not completed at the stopping point. None of these later changes are part of the selected game snapshot.
 
