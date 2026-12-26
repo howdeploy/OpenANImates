@@ -47,14 +47,17 @@ The window uses the existing backend selection. On a session that exposes the re
 
 - Source baseline: native Debian 13 / Rust 1.95.0, after making the official Debian development libraries available to pkg-config, completed `cargo check --locked --features room-dev --bin openanimates-room-noclip -j 4`. The build reported 107 library warnings and one vendored eframe warning. No linking or window launch is implied by this result.
 - Scene restoration: first restore and repeated invocation checked the same exact scene digest. SHA-256: `f2c27047f916e16a8c1fdc063d5d0d28de763f29b2245f17979194f50c340bbd`.
-- The amended two-file Linux launch path also passed native Debian 13 / Rust 1.95.0: `cargo +1.95.0 check --locked --profile room-dev --features room-dev --bin openanimates-room-noclip -j 4`, exit 0. The full first adapted check took 2m25s; the final inherited-room-flag correction was rechecked incrementally. The same 107 existing library warnings and one vendored eframe warning remained. The exact profile-path function and its test were compiled in isolation with native `rustc --test`: 1 passed, 0 failed. This is a focused helper test, not a linked full application test. Full Cargo tests have been started but are not yet reported as complete; the check host has no usable desktop display.
+- The amended two-file Linux launch path also passed native Debian 13 / Rust 1.95.0: `cargo +1.95.0 check --locked --profile room-dev --features room-dev --bin openanimates-room-noclip -j 4`, exit 0. The full first adapted check took 2m25s; the final inherited-room-flag correction was rechecked incrementally. The same 107 existing library warnings and one vendored eframe warning remained. The exact profile-path function and its test were first compiled in isolation with native `rustc --test`: 1 passed, 0 failed.
+- The full native Cargo binary test harness then compiled, linked and executed with the final source changes: **1 passed, 0 failed** (the new Linux profile isolation test, test profile with debug information disabled).
+- The filtered native room library suite completed: **67 passed, 1 failed, 3 ignored; 163 filtered out** (exit 101). The only failing test is the same known Russian duration-spacing case as Windows, `ui::game::recipe_hud::cookbook_typography170_tests::protects_russian_words_and_units_without_splitting_names`, at [recipe_hud.rs:903](src/desktop/game/recipe_hud.rs#L903). The actual string is `5-7 минут`; the test expects a U+00A0 nonbreaking space before the unit. Linux and Windows selected test counts differ; no new Linux-specific failure was reported.
+- A linked Cargo test executable is not a graphical launch. The check host has no usable desktop display; X11/Wayland, effective GPU settings and frame timing remain untested.
 
 ~~~sh
 cargo +1.95.0 check --locked --profile room-dev --features room-dev \
   --bin openanimates-room-noclip -j 4
-cargo +1.95.0 test --locked --features room-dev \
-  --bin openanimates-room-noclip -j 4
-cargo +1.95.0 test --locked --features room-dev --lib ui::game:: -j 4
+CARGO_PROFILE_TEST_DEBUG=0 cargo +1.95.0 test --locked --features room-dev \
+  --bin openanimates-room-noclip -j 6 linux_room_profile_is_separate_from_companion_profile -- --exact
+CARGO_PROFILE_TEST_DEBUG=0 cargo +1.95.0 test --locked --features room-dev --lib -j 6 ui::game::
 ~~~
 
 ## Not run
