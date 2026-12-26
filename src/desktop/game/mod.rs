@@ -24,6 +24,7 @@ mod screens;
 mod openani_os;
 mod phone;
 mod walk;
+mod walkability;
 mod navigation;
 mod carry;
 mod touch;
@@ -574,21 +575,7 @@ impl Room {
 
     fn walkable(&self, p: Vec3) -> bool {
         if !self.carry_fits(p,self.yaw) { return false; }
-        home::inside(p.x,p.z) && self.volumes().all(|(obj,c,h)| {
-            if obj==Object::Resident && self.carry.is_some() { return true; }
-            if matches!(obj, Object::Lamp | Object::Speaker | Object::CeilingSwitch | Object::Light(_) | Object::Mug | Object::Monitor(_)) { return true; }
-            // Keep the near plane on the room side of the pleats even while the panels move.
-            if obj == Object::Curtain { return p.x > -2.56 || (p.z-WINDOW.z).abs() > 1.24; }
-            if obj == Object::HallCurtain { return p.z<9.26 || (p.x-1.23).abs()>2.69; }
-            let d = (p - c).abs() - h;
-            if obj==Object::Resident {
-                // A crouch or close interaction can end inside the normal
-                // walking clearance. Only allow steps that reduce overlap.
-                let prev=(self.eye-c).abs()-h;
-                if prev.x<=0.2 && prev.z<=0.2 && d.x.max(d.z)>prev.x.max(prev.z) {return true;}
-            }
-            d.x > 0.2 || d.z > 0.2
-        })
+        walkability::permits(self.eye,p,self.volumes(),walkability::Walker::Desktop { carrying:self.carry.is_some() })
     }
 
     fn available(&self, obj: Object) -> Vec<Action> {

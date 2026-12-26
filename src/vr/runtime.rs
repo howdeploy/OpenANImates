@@ -2,7 +2,10 @@ use super::{
     camera::{Camera, EyeCamera},
     frame::FrameTarget,
     graphics::Graphics,
+    input::{Controllers, Hand, Optical},
     lifecycle::{Backend, Event},
+    locomotion::Turn,
+    player_rig::Navigation,
     scene::Scene,
     swapchain::Stereo,
     tracking::{HeadPose, Tracking},
@@ -17,9 +20,11 @@ pub(super) struct Runtime {
     waiter: xr::FrameWaiter,
     stream: xr::FrameStream<xr::OpenGL>,
     camera: Camera,
+    turn: Turn,
     scene: Scene,
     stereo: Stereo,
     tracking: Tracking,
+    controllers: Controllers,
     session: xr::Session<xr::OpenGL>,
     instance: xr::Instance,
     // Rust drops fields in declaration order. Keep WGL alive through xrDestroySession.
@@ -29,11 +34,17 @@ pub(super) struct Runtime {
 impl Runtime {
     pub(super) fn new(frames: FrameReader) -> Result<Self> {
         let entry = xr::Entry::linked(&())?;
-        if !entry.enumerate_extensions()?.khr_opengl_enable {
+        let supported = entry.enumerate_extensions()?;
+        if !supported.khr_opengl_enable {
             return Err("Runtime lacks XR_KHR_opengl_enable".into());
         }
         let mut extensions = xr::ExtensionSet::default();
         extensions.khr_opengl_enable = true;
+        extensions.meta_touch_controller_plus = supported.meta_touch_controller_plus;
+        let apartment = frames.enabled();
+        if apartment {
+            Optical::enable(&supported, &mut extensions);
+        }
         let instance = entry.create_instance(
             &xr::ApplicationInfo {
                 application_name: "OpenANImates",
@@ -74,15 +85,21 @@ impl Runtime {
         let stereo = Stereo::new(&session, &config)?;
         let tracking = Tracking::new(&session)?;
         let scene = Scene::new(frames, colors)?;
+        let optical = apartment
+            .then(|| Optical::new(&session, system, &extensions))
+            .transpose()?;
+        let controllers = Controllers::new(&session, scene.is_grid(), optical)?;
         Ok(Self {
             blend,
             submitted_stereo: false,
             waiter,
             stream,
             camera: Camera::default(),
+            turn: Turn::configured(),
             scene,
             stereo,
             tracking,
+            controllers,
             session,
             instance,
             graphics,
@@ -105,7 +122,12 @@ impl Backend for Runtime {
                 }
                 xr::Event::InstanceLossPending(_) => return Ok(Some(Event::Lost)),
                 xr::Event::SessionStateChanged(e) => {
-                    eprintln!("OpenXR: {:?}", e.state());
+                    use std::io::Write;
+                    let _ = writeln!(std::io::stderr(), "OpenXR: {:?}", e.state());
+                    if e.state() != S::FOCUSED {
+                        self.camera.suspend();
+                    }
+                    self.controllers.focus(e.state() == S::FOCUSED);
                     match e.state() {
                         S::READY => return Ok(Some(Event::Ready)),
                         S::STOPPING => return Ok(Some(Event::Stopping)),
@@ -125,11 +147,16 @@ impl Backend for Runtime {
         self.session.end().map(|_| ())
     }
     fn request_exit(&mut self) -> std::result::Result<(), Self::Error> {
+        self.camera.suspend();
+        self.controllers.shutdown();
         self.session.request_exit()
     }
     fn frame(&mut self) -> std::result::Result<(), Self::Error> {
         let frame = self.waiter.wait()?;
-        self.submit_frame(frame.predicted_display_time, frame.should_render)
+        let result = self.submit_frame(frame.predicted_display_time, frame.should_render);
+        self.controllers.report_feedback_errors();
+        self.scene.report_touch();
+        result
     }
 }
 
@@ -138,11 +165,20 @@ impl FrameTarget for Runtime {
         self.stream.begin()
     }
 
+    fn sample_input(&mut self, time: xr::Time, render: bool) -> xr::Result<[Hand; 2]> {
+        self.controllers
+            .sample(&self.session, self.tracking.base(), time, render)
+    }
+
     fn sample_head(&mut self, time: xr::Time) -> xr::Result<Option<HeadPose>> {
         self.tracking.sample(time)
     }
 
-    fn draw_views(&mut self, time: xr::Time) -> xr::Result<Option<[xr::View; 2]>> {
+    fn draw_views(
+        &mut self,
+        time: xr::Time,
+        hands: [Hand; 2],
+    ) -> xr::Result<Option<[xr::View; 2]>> {
         let Some(spawn) = self.scene.prepare() else {
             return Ok(None);
         };
@@ -153,25 +189,39 @@ impl FrameTarget for Runtime {
             return Ok(None);
         };
         let floor = self.tracking.origin() == xr::ReferenceSpaceType::STAGE;
-        let pair = if self.scene.uses_camera() {
-            let Some(vp) = self.camera.eyes(&views, time, floor, spawn) else {
+        let (pair, world) = if self.scene.uses_camera() {
+            use xr::ViewStateFlags as F;
+            let navigation = self.scene.navigation().map(|floor| Navigation {
+                hands: &hands,
+                mode: self.turn,
+                tracked: flags.contains(F::POSITION_TRACKED | F::ORIENTATION_TRACKED),
+                floor,
+            });
+            let Some(vp) = self.camera.eyes(&views, time, floor, spawn, navigation) else {
                 return Ok(None);
             };
             vp
         } else {
-            [EyeCamera {
-                vp: glam::Mat4::IDENTITY,
-                position: glam::Vec3::ZERO,
-            }; 2]
+            (
+                [EyeCamera {
+                    vp: glam::Mat4::IDENTITY,
+                    position: glam::Vec3::ZERO,
+                }; 2],
+                glam::Mat4::IDENTITY,
+            )
         };
+        let hands = hands.map(|hand| hand.in_world(world));
+        self.scene.prepare_hands(&hands, time);
         self.stereo.draw(|eye, texture, extent, srgb| {
-            self.scene.draw(eye, texture, extent, srgb, pair[eye])
+            self.scene
+                .draw(eye, texture, extent, srgb, pair[eye], &hands)
         })?;
         Ok(Some(views))
     }
 
     fn end_frame(&mut self, time: xr::Time, views: Option<[xr::View; 2]>) -> xr::Result<()> {
         let Some(views) = views else {
+            self.camera.suspend();
             return self.stream.end(time, self.blend, &[]);
         };
         let eyes = self.stereo.layers(&views);

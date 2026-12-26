@@ -1,5 +1,7 @@
 #version 330 core
 uniform mat4 vp;
+uniform mat4 markerModel;
+uniform vec3 markerColor;
 out vec3 world;
 flat out vec3 tint;
 flat out int objectId;
@@ -25,16 +27,23 @@ void main() {
         world = vec3(uv.x,0,uv.y) * 24.0;
         tint = vec3(0.0);
     } else {
-        vec4 box = boxes[objectId-1];
-        int face = gl_VertexID / 6 - 1;
+        // Vertices 6..41 draw the calibration cubes, 42..77 a controller marker.
+        int face = (gl_VertexID / 6 - 1) % 6;
         int axis = face / 2;
         float side = (face % 2 == 0) ? 1.0 : -1.0;
         vec3 local = vec3(0);
         local[axis] = side;
         local[(axis+1)%3] = uv.x;
         local[(axis+2)%3] = uv.y;
-        world = box.xyz + local * (0.5 * box.w);
-        tint = colors[objectId-1] * (axis == 1 ? 1.0 : (axis == 0 ? 0.48 : 0.76));
+        if (gl_VertexID >= 42) {
+            world = (markerModel * vec4(local * 0.5, 1.0)).xyz;
+            tint = markerColor;
+        } else {
+            vec4 box = boxes[objectId-1];
+            world = box.xyz + local * (0.5 * box.w);
+            tint = colors[objectId-1];
+        }
+        tint *= axis == 1 ? 1.0 : (axis == 0 ? 0.48 : 0.76);
     }
     gl_Position = vp * vec4(world,1);
 }

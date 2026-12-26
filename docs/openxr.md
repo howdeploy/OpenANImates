@@ -2,8 +2,9 @@
 
 This stage exercises headset discovery, session lifetime and stereo presentation.
 The headset draws the same apartment and companion as the desktop. The
-desktop camera and controls remain independent. This stage supports physical
-head motion. It does not provide controller input or in-headset menus.
+desktop camera and controls remain independent. The headset shows tracked hands in the apartment by default. The optional
+calibration grid visualizes controller input. Object interaction, gesture
+commands and in-headset menus are outside this stage.
 
 ## Build and run
 
@@ -52,7 +53,122 @@ Desktop live asset reloads require rebuilding to appear in the headset.
 The PC HUD, desktop player body and hands are excluded. Configured avatar
 masks are rendered as solid bars projected separately for each eye.
 
+## Apartment locomotion
+
+- Center both sticks after entering VR. Walk with the left stick in the
+  horizontal direction of your gaze, up to 1.6 m/s. Diagonal input has the
+  same speed limit. Walking pauses within ten degrees of straight up or down and while
+  upside down. Turning and physical head tracking remain active.
+- Deflect the right stick horizontally to turn 30 degrees. Return it to
+  center before turning again. To use continuous turning up to 90 degrees
+  per second, set `$env:OPENANIMATES_XR_TURN = "smooth"` in PowerShell
+  before launching. Use `"snap"` to restore the default.
+- The worker moves both eyes and hands together. Virtual steps slide along
+  obstacles using the current apartment snapshot. Physical head motion
+  remains unrestricted. If a lean wedges the headset between obstacles,
+  steer back toward your last clear position. The stick can retrace the
+  overlap without entering a new obstacle. If that path is blocked, recenter.
+  Doors can still be opened from the desktop.
+- When the runtime recenters, the worker waits for tracking and tries the
+  last clear position. If blocked, it uses the start position if clear.
+  If both are occupied, it retains the last known clear location and allows
+  steps that reduce overlap. Restart XR with F9 to reset to the desktop.
+- In the headset, try a turn after a small physical step. Verify the scene
+  rotates around your head and both hands stay aligned. Walk diagonally
+  into a wall, then try a door before and after opening it on the desktop.
+  Hold a stick while opening and closing the system overlay. Movement must
+  wait for neutral. Check the same behavior after controller reconnection.
+  Optical hands and the diagnostic grid do not drive locomotion.
+
+## Apartment hands
+
+Leave `OPENANIMATES_XR_GRID` and `OPENANIMATES_XR_COLORS` unset. Start VR
+with F9 or `OPENANIMATES_VR=1`. The headset uses two [WebXR hand meshes](../src/vr/assets/README.md)
+with 25 joints each. Both eyes share a single pose sampled for the predicted
+display time. The hands use the room depth buffer before water and mist.
+
+- With controllers, check that the solid hands follow grip position and aim
+  direction. Trigger curls the index finger, squeeze curls the other three,
+  and a face button or stick click bends the thumb.
+- On Touch controllers, rest the thumb on the thumb rest, stick, X/Y or A/B
+  without pressing. Verify that the thumb changes pose. Rest the index on
+  the trigger, then pull it. Contact alone must never click or vibrate.
+  Move from A to B or X to Y and back to the thumb rest. The two thumb
+  hinges should bend further on press. Overlapping contacts switch to the
+  new surface after 16 ms. Gaps shorter than 40 ms retain the last surface.
+  With `XR_META_touch_controller_plus`, check thumb and index proximity
+  and index curl if supplied by the PC runtime. Optical poses take priority.
+- For free hands, enable hand tracking on the headset and put the controllers
+  down. The PC runtime must expose `XR_EXT_hand_tracking` for the connected
+  headset. Check individual finger movement, thumb position and wrist rotation
+  on the translucent hands. Move a hand out of view, then pick up a controller.
+- With `XR_EXT_hand_tracking_data_source`, a confirmed unobstructed hand
+  takes priority over a resting controller. Without source information,
+  optical tracking can take over when no controller grip is available.
+- Move one hand and then both hands out of view. Each missing or incomplete
+  hand should disappear even if the runtime still reports a parked controller.
+  Bring the hands back into view to restore them. To switch back to a controller,
+  pick it up, let its controls rest, then squeeze the grip or press a button.
+  Each side switches independently. A held input across tracking or focus
+  loss must be released before a new press can reclaim control.
+- Verify that hands stay aligned after recentering and F9 off/on, disappear
+  behind room objects, and leave the desktop camera and desktop hands unchanged.
+
+## Controller input
+
+The session worker creates one action set with left and right subaction paths.
+It suggests bindings for Oculus Touch, Khronos Simple Controller, Valve Index
+and HTC Vive. The runtime selects the active profile. If all profiles are
+unsupported, head tracking and stereo rendering remain available.
+
+| Profile | Primary / secondary | Trigger / squeeze | Directional input | Menu |
+| --- | --- | --- | --- | --- |
+| Touch / Touch Plus | X/Y left, A/B right | analog / analog | thumbstick and click | left |
+| Simple | unavailable | select / unavailable | unavailable | both |
+| Index | A/B per hand | analog / analog | thumbstick and click | unavailable |
+| Vive | unavailable | analog / grip click | trackpad and click | both |
+
+The [Oculus Touch profile](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/semantic_paths.adoc#semantic-paths-oculus-touch-controller-profile)
+provides contact independently of click. The optional [Touch Plus extension](https://github.com/KhronosGroup/OpenXR-Docs/blob/main/specification/sources/chapters/extensions/meta/meta_touch_controller_plus.adoc)
+adds proximity and curl. Unsupported sensor paths fall back to simpler
+bindings before the action set is attached.
+
+Each focused frame syncs both hands together. Grip and aim use the same
+base space and predicted display time as the eyes. Valid inferred poses
+are accepted. An inactive or invalid pose disappears independently.
+Neither hand reuses the previous frame. Controller input stays on the XR
+worker and sends no mouse or keyboard events to the desktop.
+
+### Hardware checks
+
+Start with `OPENANIMATES_XR_GRID=1` and leave `OPENANIMATES_XR_COLORS` unset.
+Enter the apartment and press F9 with the headset and controllers connected.
+
+1. Look at each hand. The left grip is cyan, the right is pink. Each aim ray
+   extends two metres along its own forward axis. Move your head, turn the
+   controller and recenter. Check alignment in both eyes.
+2. Release the trigger, then press it. The grip and ray turn yellow. Crossing
+   75% produces one 35 ms pulse on that hand where supported. Release to
+   25% or below to rearm. Only the grid requests feedback. It checks each
+   hand's profile after sync and requires a fresh release on a new profile.
+   Requesting exit disables input even if a late focus event arrives.
+3. Move the stick or trackpad and press it. The white marker follows the
+   input and turns green on click. A click without axis data appears
+   at the centre. Squeeze widens a white strip. Primary,
+   secondary and menu light up the three rear indicators from left to right.
+4. Disconnect one controller, open the system overlay and restore focus.
+   Check that a held trigger on return does not cause a pulse. Release,
+   press again, then toggle F9 off and on. Also try starting without controllers.
+
 ## Diagnostics
+
+Set `OPENANIMATES_XR_TRACE_TOUCH=1` for apartment diagnostics. After each
+stereo frame, stderr shows changes to thumb contact, clicks (primary,
+secondary, stick), proximity and the selected surface for each hand.
+`rest: None` means the runtime did not supply the action, while
+`rest: Some(false)` means it was active without contact. The controller
+flag is true for a controller pose, false for optical joints, and absent
+when the hand is hidden.
 
 Set `OPENANIMATES_XR_GRID=1` before launch to replace the apartment with the
 calibration scene. Looking straight up or down defers initial alignment. The

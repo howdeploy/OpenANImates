@@ -5,6 +5,7 @@ use super::{
 };
 
 use glam::Vec2;
+use super::super::walkability::Obstacles;
 
 pub(super) struct Masks {
     anchors: [Vec3; 2],
@@ -84,6 +85,7 @@ pub(in crate::ui::game) struct VrSnapshot {
     pub(super) masks: Option<Masks>,
     pub(super) frame: Arc<Frame>,
     pub(super) actor: Option<(Arc<surface_gl::Geometry>, Arc<surface_gl::Assets>)>,
+    pub(in crate::ui::game) obstacles: Obstacles,
     pub(super) spawn: (Vec3, f32),
     pub(super) mist: bool,
     pub(super) visible_wings: u8,
@@ -130,6 +132,8 @@ impl VrRenderer {
         eye: Vec3,
         [width, height]: [i32; 2],
         index: usize,
+        draw_solid: impl Fn(),
+        draw_optical: impl FnOnce(),
     ) -> Result<(), String> {
         let prepared = match index {
             0 => None,
@@ -150,7 +154,9 @@ impl VrRenderer {
         gl.clear_color(112. / 255., 160. / 255., 197. / 255., 1.);
         gl.clear(glow::COLOR_BUFFER_BIT);
         let mut draw_room = |depth| {
-            let atlas = self.pipe.draw(gl, frame, camera, depth, prepared);
+            let atlas =
+                self.pipe
+                    .draw_layers(gl, frame, camera, depth, prepared, Some(&draw_solid));
             if index == 0 {
                 self.prepared = Some(PreparedRoom { atlas });
             }
@@ -172,6 +178,9 @@ impl VrRenderer {
         } else {
             draw_room(None);
         }
+        // Translucent hands need the completed room and avatar behind them.
+        gl.viewport(0, 0, width, height);
+        draw_optical();
         // Keep water and smoke over the actor without drawing desktop body geometry.
         if wet || snapshot.mist {
             gl.viewport(0, 0, width, height);

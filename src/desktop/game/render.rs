@@ -287,6 +287,7 @@ impl Renderer {
                 room.xr_publish(Arc::new(VrSnapshot {
                     frame: frame.clone(),
                     spawn: (room.eye, room.yaw),
+                    obstacles: super::walkability::Obstacles(room.volumes().collect()),
                     masks: stereo::Masks::new(model, transform),
                     actor: actor.as_ref().map(|(_, assets, geo)| (geo.clone(), assets.clone())),
                     mist,
@@ -633,6 +634,12 @@ impl Pipeline {
     unsafe fn draw(&mut self, gl: &glow::Context, frame: &Frame, camera: Camera,
                    actor: Option<(glow::Texture,Mat4)>,
                    prepared: Option<PreparedRoom>) -> Option<surface_gl::RoomAtlas> {
+        self.draw_layers(gl,frame,camera,actor,prepared,None)
+    }
+
+    unsafe fn draw_layers(&mut self, gl: &glow::Context, frame: &Frame, camera: Camera,
+                          actor: Option<(glow::Texture,Mat4)>, prepared: Option<PreparedRoom>,
+                          before_glass: Option<&dyn Fn()>) -> Option<surface_gl::RoomAtlas> {
         if prepared.is_none() { self.upload(gl,frame); }
         let (program,mesh)=(self.program?,self.mesh.as_ref()?);
         let [Some(atlas),Some(finishes),Some(editions),Some(kitchen)]=self.atlases else { return None };
@@ -679,6 +686,15 @@ impl Pipeline {
             }
             gl.draw_arrays(glow::TRIANGLES,0,frame.avatar.len() as i32);
             gl.bind_vertex_array(Some(mesh.vao));
+        }
+        // Opaque foreground geometry must contribute depth before glass.
+        // The callback does not change the framebuffer, viewport or textures.
+        if let Some(draw) = before_glass {
+            draw();
+            gl.use_program(Some(program));
+            gl.bind_vertex_array(Some(mesh.vao));
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
         }
         gl.enable(glow::BLEND);
         gl.blend_func(glow::ONE,glow::ONE_MINUS_SRC_ALPHA);
