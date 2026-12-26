@@ -2185,12 +2185,12 @@ impl App {
         if let Some(bridge) = &self.shoji {
             bridge.set_seat(None, None);
         }
-        ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
-        let level = match mode {
+        let (level, decorated) = match mode {
             #[cfg(feature = "desktop")]
-            WindowMode::Game => egui::WindowLevel::Normal,
-            _ => egui::WindowLevel::AlwaysOnTop,
+            WindowMode::Game => (egui::WindowLevel::Normal, cfg!(target_os = "macos")),
+            _ => (egui::WindowLevel::AlwaysOnTop, false),
         };
+        ctx.send_viewport_cmd(ViewportCommand::Decorations(decorated));
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
         match mode {
             #[cfg(feature = "desktop")]
@@ -2202,8 +2202,13 @@ impl App {
                 self.breast_grab = None;
                 self.window_press = None;
                 ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(false));
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
-                ctx.send_viewport_cmd(ViewportCommand::Focus);
+                if cfg!(target_os = "macos") {
+                    // Native fullscreen moves the room to a separate Space.
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(960., 600.)));
+                } else {
+                    ctx.send_viewport_cmd(ViewportCommand::Fullscreen(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
                 ctx.request_repaint();
             }
             WindowMode::Transparent => {
@@ -5593,6 +5598,22 @@ impl App {
             self.ui_rects.push(pill_rect);
         }
     }
+}
+
+#[cfg(all(test, feature = "desktop", target_os = "macos"))]
+#[test]
+fn macos_game_mode_uses_a_regular_window() {
+    let mut app = App::default();
+    let ctx = egui::Context::default();
+    let output = ctx.run(Default::default(), |ctx| app.set_window_mode(ctx, WindowMode::Game));
+    let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(!commands.iter().any(|cmd| matches!(cmd, ViewportCommand::Fullscreen(true) | ViewportCommand::Focus)));
+    assert!(commands.iter().any(|cmd| matches!(cmd, ViewportCommand::Decorations(true))));
+    assert!(commands.iter().any(|cmd| matches!(cmd, ViewportCommand::InnerSize(size) if size.x > size.y)));
+
+    let output = ctx.run(Default::default(), |ctx| app.set_window_mode(ctx, WindowMode::Transparent));
+    let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(commands.iter().any(|cmd| matches!(cmd, ViewportCommand::Decorations(false))));
 }
 
 impl eframe::App for App {

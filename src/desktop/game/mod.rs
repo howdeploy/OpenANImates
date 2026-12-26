@@ -189,7 +189,7 @@ pub(super) struct RoomView {
     tv_input: bool,
     overlay: bool,
     panel: bool,
-    menu: bool,
+    menu: Option<egui::Pos2>,
 }
 
 pub(super) struct Room {
@@ -1149,6 +1149,9 @@ impl Room {
     }
 
     fn capture(&mut self, ctx: &egui::Context, active: bool) {
+        // A regular Mac window can regain focus without a click in the room.
+        #[cfg(target_os = "macos")]
+        let active = active && (self.captured || ctx.input(|i| i.pointer.primary_pressed()));
         if active { ctx.set_cursor_icon(egui::CursorIcon::None); }
         if active == self.captured { return; }
         self.captured = active;
@@ -1355,14 +1358,19 @@ impl Room {
             || (!native && !system && (bridge.is_some() || i.pointer.button_pressed(egui::PointerButton::Secondary))));
         let return_click = native && ctx.input(|i| i.pointer.primary_clicked()
             && i.pointer.interact_pos().is_some_and(|p| Self::return_button(rect).contains(p)));
-        let menu = focused && !blocked && cancel && self.wheel.is_none() && !monitoring;
-        if menu {
+        let open_menu = focused && !blocked && cancel && self.wheel.is_none() && !monitoring;
+        let menu = open_menu.then(|| {
             let click = ctx.input(|i| i.pointer.interact_pos());
+            // The Mac menu uses the released system pointer, not a second virtual one.
+            if cfg!(target_os = "macos") {
+                return rect.clamp(click.unwrap_or(rect.center()));
+            }
             let origin = if self.captured { rect.center() }
                 else { rect.clamp(bridge.or(click).unwrap_or(rect.center())) };
             self.menu_cursor = Some(origin);
             self.previous_pointer = click;
-        }
+            origin
+        });
         let taking_seat = self.motion.as_ref().is_some_and(|m| matches!(m.action,Action::Sit|Action::Rest|Action::SitRim|Action::Soak));
         let space = focused && !blocked && !system && ctx.input(|i| pressed(i,Key::Space));
         let stopped=space && self.interactions.reserved();
@@ -1495,7 +1503,12 @@ impl Room {
                 self.sound(if walk::rug(floor)>0.5 { "RugLand" } else { "Land" },floor);
             }
         }
-        self.capture(ctx, focused && !self.panel_open() && !self.chess.viewing() && (!blocked || menu_open)
+        let allow_capture = if cfg!(target_os = "macos") {
+            !blocked && !open_menu
+        } else {
+            !blocked || menu_open
+        };
+        self.capture(ctx, focused && !self.panel_open() && !self.chess.viewing() && allow_capture
             && !self.displays.choosing() && !self.pointer.native() && !self.pointer.phone());
         // Make room for the cup without leaving the launcher or the active app.
         let sipping=self.motion.as_ref().is_some_and(|m|m.action==Action::Drink);
@@ -1591,7 +1604,7 @@ impl Room {
         } else if self.pointer.panel().is_some() && self.wheel.is_none() {
             self.monitor_hud(ui,rect,matrix);
         } else { self.hud(ui, rect, active); }
-        if menu { self.menu_cursor } else { None }
+        menu
     }
 }
 
@@ -1613,4 +1626,27 @@ fn pressed(input: &egui::InputState, code: Key) -> bool {
     input.events.iter().any(|e| matches!(e,egui::Event::Key {
         key, pressed: true, repeat: false, ..
     } if *key==code))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn macos_room_waits_for_a_fresh_click_after_release() {
+    let mut room = Room::default();
+    let ctx = egui::Context::default();
+    let mut step = |active, events| {
+        let input = egui::RawInput { events, ..Default::default() };
+        let _ = ctx.run(input, |ctx| room.capture(ctx, active));
+        room.captured
+    };
+    let button = |pressed| egui::Event::PointerButton {
+        pos: egui::pos2(40., 60.), button: egui::PointerButton::Primary,
+        pressed, modifiers: egui::Modifiers::NONE,
+    };
+    assert!(!step(true, vec![]), "focus alone must not capture the mouse");
+    assert!(step(true, vec![button(true)]));
+    assert!(step(true, vec![button(false)]));
+    assert!(!step(false, vec![button(true)]));
+    assert!(!step(true, vec![]), "a held button is not a new click");
+    assert!(!step(true, vec![button(false)]));
+    assert!(step(true, vec![button(true)]));
 }

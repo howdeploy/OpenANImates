@@ -16,6 +16,8 @@ cargo run --locked --profile room-dev --features room-dev --bin openanimates-des
 
 Right-click the companion and choose **Window Mode → Game Mode**. Use **WASD** and the mouse to move and look around. Press **E** on an object to use it or open its action wheel. Move the mouse, use the arrow keys or scroll to highlight a sector. The center shows the selected action. Click, press **Enter** or release a held **E** to confirm. Keys **1–9** select actions clockwise starting just left of the gap at the bottom. PC control always requires a click or **Enter**. **Space** jumps or gets you up from a seat or bed. Hold the left mouse button near the companion and move across the top of the head to try a stroke. Right-click to return to the window mode menu.
 
+On macOS, Game Mode opens in a regular window. Click inside the room to take control. While looking around, press **Esc** or right-click to release the pointer and open the menu. After closing the menu or switching back from another app, click inside the room to resume.
+
 Keep both binaries up to date. The desktop app launches the adjacent `openanimates` executable for its DSH plugins.
 
 ## Hands and props
