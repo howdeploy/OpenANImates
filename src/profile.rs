@@ -179,6 +179,8 @@ pub struct Profile {
     #[serde(skip)]
     pub launch_avatar: Option<PathBuf>,
     pub zoom: f32,
+    #[serde(default)]
+    pub desktop_offset: [f32; 2],
     pub window_mode: WindowMode,
     #[serde(default)]
     pub frame: FrameSettings,
@@ -198,6 +200,9 @@ pub struct Profile {
     pub physics: PhysicsSettings,
     #[serde(default)]
     pub lighting: LightingSettings,
+    /// Maximum ordinary root-window render rate, in FPS (0 keeps the existing behavior).
+    /// Kept separate from lighting so resetting lighting does not reset this preference.
+    pub max_fps: u16,
     #[serde(default)]
     pub theme: ThemePreset,
     #[serde(default)]
@@ -509,6 +514,7 @@ impl Default for Profile {
             characters: Vec::new(),
             launch_avatar: None,
             zoom: 1.,
+            desktop_offset: [0.; 2],
             window_mode: WindowMode::default(),
             frame: FrameSettings::default(),
             ledge: LedgeSettings::default(),
@@ -521,6 +527,7 @@ impl Default for Profile {
             cloth_physics: true,
             physics: PhysicsSettings::default(),
             lighting: LightingSettings::default(),
+            max_fps: 0,
             theme: ThemePreset::default(),
             language: UiLanguage::default(),
             body_sliders_by_character: BTreeMap::new(),

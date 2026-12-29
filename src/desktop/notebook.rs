@@ -145,7 +145,7 @@ impl Notebook {
                         if self.away.cross(self.across).dot(self.normal) < 0. {
                             vertices.swap(1, 2);
                         }
-                        model.faces.push(Face {
+                        model.push_face(Face {
                             vertices,
                             color: ink,
                             target: None,

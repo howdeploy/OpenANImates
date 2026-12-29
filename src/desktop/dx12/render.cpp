@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -84,7 +86,14 @@ static_assert(sizeof(GuiVertex) == 20 && sizeof(GuiBatch) == 32);
 
 using Res = ComPtr<ID3D12Resource>;
 #include "crop.h"
+#include "sampler_layout.h"
 struct DX {
+  const bool uiOnly;
+  static bool handoffEnabled() {
+    const char *value = getenv("ANI_ATOMIC_HANDOFF");
+    return !value || strcmp(value,"0") != 0;
+  }
+  const bool atomicHandoff = !uiOnly && handoffEnabled();
   Crop crop;
   vector<bool> hairSeam;
   static bool crossesHairSeam(const Image &im) {
@@ -110,7 +119,9 @@ struct DX {
   HANDLE event = CreateEvent(0, 0, 0, 0);
   ComPtr<ID3D12RootSignature> root;
   ComPtr<ID3D12PipelineState> ps[10], cs, post[2];
-  ComPtr<ID3D12DescriptorHeap> rtv, dsv, srv, samplers;
+  ComPtr<ID3D12DescriptorHeap> rtv, dsv, srv;
+  std::vector<ComPtr<ID3D12DescriptorHeap>> samplerPages;
+  ani::SamplerLayout samplerLayout;
   Res scene, resolved, camera, bloom[2];
   vector<Res> damage;
   vector<vector<b>> lastMask;
@@ -163,6 +174,7 @@ struct DX {
     HWND window = nullptr;
     u clientW = 0, clientH = 0;
     LONG offsetX = 0, offsetY = 0;
+    bool compensated = false;
   };
   map<HWND, Surface> surfaces;
   Res uiStream;
@@ -241,9 +253,16 @@ struct DX {
     d->CreateShaderResourceView(tex.Get(), nullptr, h);
     atlas[id] = {tex, slot};
   }
+  void releaseSurface(HWND hwnd) {
+    auto it = surfaces.find(hwnd);
+    if (it != surfaces.end()) {
+      retire();
+      surfaces.erase(it);
+    }
+  }
   void attach(HWND hwnd, u w, u h, Surface &surface) {
     auto &[swap, composition, targetWindow, visual, back, window, clientW,
-           clientH, ox, oy] = surface;
+           clientH, ox, oy, compensated] = surface;
     if (window == hwnd && clientW == w && clientH == h)
       return;
     sync();
@@ -288,11 +307,13 @@ struct DX {
     }
     clientW = w;
     clientH = h;
-    note("DXGI DirectComposition %ux%u ex=%lx", w, h,
-         GetWindowLongW(hwnd, GWL_EXSTYLE));
+    note("DXGI DirectComposition %ux%u ex=%lx viewport=%s", w, h,
+         GetWindowLongW(hwnd, GWL_EXSTYLE), uiOnly ? "ui" : "avatar");
   }
 
-  void present(HWND hwnd, u outerW, u outerH, const GuiVertex *v, u nv,
+#include "surface_handoff.h"
+  // 1 = fresh frame queued; 2 = old complete visual retained; 0 = failure.
+  int present(HWND hwnd, u outerW, u outerH, const GuiVertex *v, u nv,
                const u *i, u ni, const GuiBatch *batches, u nb, b *readPixels) {
     u w = outerW, h = outerH;
     LONG x = 0, y = 0;
@@ -319,12 +340,11 @@ struct DX {
         }
     }
     retire();
-    if (surfaces.size() > 1)
-      for (auto it = surfaces.begin(); it != surfaces.end();)
-        if (!IsWindow(it->first))
-          it = surfaces.erase(it);
-        else
-          ++it;
+    for (auto it = surfaces.begin(); it != surfaces.end();)
+      if (!IsWindow(it->first))
+        it = surfaces.erase(it);
+      else
+        ++it;
     const bool probe =
         resizeProbe && nb == 1 && batches[0].tex == UINT64_MAX && !readPixels;
     if (probe) {
@@ -333,10 +353,24 @@ struct DX {
     }
     auto &surface = surfaces[hwnd];
     auto &[swap, composition, targetWindow, visual, back, window, clientW,
-           clientH, offsetX, offsetY] = surface;
+           clientH, offsetX, offsetY, compensated] = surface;
     bool changed = hwnd != window;
-    attach(hwnd, w, h, surface);
-    if (changed || x != offsetX || y != offsetY) {
+    const bool replacing = atomicHandoff && !changed && !probe &&
+        (w != clientW || h != clientH || (compensated && (x != offsetX || y != offsetY)));
+    const bool detached = replacing && handoffBudget(w,h,surface);
+    PendingSurface next;
+    if (detached) {
+      // Old back buffers and old visual deliberately remain attached.
+      if (!prepareChain(w,h,next)) {
+        finishScene();
+        return 2;
+      }
+    } else {
+      if (replacing)
+        note("epoch-atomic budget fallback %ux%u -> %ux%u",clientW,clientH,w,h);
+      attach(hwnd,w,h,surface);
+    }
+    if (!detached && (changed || x != offsetX || y != offsetY)) {
       ok(visual->SetOffsetX(float(x)));
       ok(visual->SetOffsetY(float(y)));
       ok(composition->Commit());
@@ -347,8 +381,9 @@ struct DX {
     if (!recordingScene)
       begin();
     recordingScene = false;
-    u index = swap->GetCurrentBackBufferIndex();
-    auto &bb = back[index];
+    auto &renderSwap = detached ? next.swap : swap;
+    u index = renderSwap->GetCurrentBackBufferIndex();
+    auto &bb = detached ? next.back[index] : back[index];
     transition(bb, D3D12_RESOURCE_STATE_PRESENT, target);
     auto r = dest(4 + index);
     d->CreateRenderTargetView(bb.Get(), nullptr, r);
@@ -442,13 +477,24 @@ struct DX {
     } else
       transition(bb, target, D3D12_RESOURCE_STATE_PRESENT);
     submit();
-    ok(swap->Present(0, 0));
+    const HRESULT presentResult = renderSwap->Present(0, 0);
+    if (FAILED(presentResult) && !detached)
+      ok(presentResult);
     // Overlap simulation with presentation. Retire before reusing allocator,
     // descriptors, geometry buffers or the font atlas.
     ok(q->Signal(f.Get(), ++value));
     pending = value;
-    if (serial || readPixels || probe)
+    if (serial || readPixels || probe || detached)
       retire();
+    if (detached) {
+      if (FAILED(presentResult)) {
+        note("epoch-atomic present failed HRESULT=%08x; old visual retained",presentResult);
+        return 2;
+      }
+      if (!commitChain(hwnd,surface,next,w,h,x,y))
+        return 2;
+    }
+    compensated=false;
     if (readPixels || probe) {
       void *m;
       ok(readback->Map(0, nullptr, &m));
@@ -478,6 +524,7 @@ struct DX {
     if (++presents % 180 == 1)
       note("DXGI present %u UI batches=%u atlas=%zu", presents, nb,
            atlas.size());
+    return 1;
   }
 
   ~DX() {
@@ -535,7 +582,7 @@ struct DX {
     check(WaitForSingleObject(event, 8000) == WAIT_OBJECT_0);
     ok(d->GetDeviceRemovedReason());
   }
-  DX(u count) {
+  DX(u count, bool onlyUi = false) : uiOnly(onlyUi) {
     ComPtr<IDXGIFactory6> factory;
     ok(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
     ComPtr<IDXGIAdapter1> adapter;
@@ -568,10 +615,6 @@ struct DX {
 
     step = d->GetDescriptorHandleIncrementSize(
         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    check(count <= 2048);
-    D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, count,
-                                  D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-    ok(d->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&samplers)));
     samplerStep =
         d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
     D3D12_DESCRIPTOR_RANGE dr{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 14, 4};
@@ -631,6 +674,7 @@ struct DX {
       ok(hr);
       return out;
     };
+    if (!uiOnly) {
     auto vs = compile("vs", "vs_5_0"), pixel = compile("ps", "ps_5_0"),
          comp = compile("deform", "cs_5_0");
     D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
@@ -729,16 +773,41 @@ struct DX {
     auto sh = srv->GetCPUDescriptorHandleForHeapStart();
     sh.ptr += count * step;
     d->CreateShaderResourceView(shadow.Get(), &view, sh);
+    }
+    // A settings window has only egui meshes. It never needs an avatar shader,
+    // a shadow map, scene targets or geometry buffers. Keep its renderer alive
+    // while the root avatar renderer is replaced transactionally.
     auto gv = compile("guiVS", "vs_5_0"), gp = compile("guiPS", "ps_5_0");
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC gui{};
+    gui.pRootSignature = root.Get();
+    gui.NumRenderTargets = 1;
+    gui.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    gui.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    gui.SampleDesc.Count = 1;
+    gui.SampleMask = UINT_MAX;
+    gui.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    gui.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    gui.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    gui.RasterizerState.FrontCounterClockwise = TRUE;
+    gui.RasterizerState.DepthClipEnable = TRUE;
+    gui.DepthStencilState.DepthEnable = FALSE;
+    gui.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    gui.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    auto &grt = gui.BlendState.RenderTarget[0];
+    grt.RenderTargetWriteMask = 15;
+    grt.SrcBlend = grt.SrcBlendAlpha = D3D12_BLEND_ONE;
+    grt.DestBlend = grt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    grt.BlendOp = grt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    grt.LogicOp = D3D12_LOGIC_OP_NOOP;
+    grt.BlendEnable = TRUE;
     D3D12_INPUT_ELEMENT_DESC uiLayout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 8},
         {"COLOR", 0, DXGI_FORMAT_R8G8B8A8_UNORM, 0, 16}};
-    pipe.InputLayout = {uiLayout, 3};
-    pipe.VS = {gv->GetBufferPointer(), gv->GetBufferSize()};
-    pipe.PS = {gp->GetBufferPointer(), gp->GetBufferSize()};
-    rt.BlendEnable = TRUE;
-    ok(d->CreateGraphicsPipelineState(&pipe, IID_PPV_ARGS(&guiPipeline)));
+    gui.InputLayout = {uiLayout, 3};
+    gui.VS = {gv->GetBufferPointer(), gv->GetBufferSize()};
+    gui.PS = {gp->GetBufferPointer(), gp->GetBufferSize()};
+    ok(d->CreateGraphicsPipelineState(&gui, IID_PPV_ARGS(&guiPipeline)));
     D3D12_DESCRIPTOR_HEAP_DESC gd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 2048,
                                   D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     ok(d->CreateDescriptorHeap(&gd, IID_PPV_ARGS(&guiHeap)));
@@ -750,8 +819,8 @@ struct DX {
   // ownership. Render targets, descriptor heaps, streams, depth/history and
   // command queue are independent; live composition/geometry is untouched.
   std::unique_ptr<DX> props;
-  DX(DX &shared) : d(shared.d), root(shared.root), cs(shared.cs),
-      samplers(shared.samplers),
+  DX(DX &shared) : uiOnly(false), d(shared.d), root(shared.root), cs(shared.cs),
+      samplerPages(shared.samplerPages), samplerLayout(shared.samplerLayout),
       samplerStep(shared.samplerStep), textures(shared.textures),
       step(shared.step) {
     fullScene = true;
@@ -897,6 +966,16 @@ struct DX {
     return tex;
   }
   void install(const Image *images, u count) {
+    check(count >= 14 && count % 14 == 0);
+    samplerLayout = ani::samplerLayout(count / 14, [&](u i) { return images[i].sampler; });
+    samplerPages.resize(samplerLayout.pages());
+    for (u page = 0; page < samplerPages.size(); ++page) {
+      D3D12_DESCRIPTOR_HEAP_DESC sd{D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER,
+          samplerLayout.descriptors(page), D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+      ok(d->CreateDescriptorHeap(&sd, IID_PPV_ARGS(&samplerPages[page])));
+    }
+    note("DX12 sampler tables: materials=%u unique=%zu pages=%zu", count / 14 - 1,
+         samplerLayout.patterns.size(), samplerPages.size());
     map<const b *, Res> cache;
     for (u id = 0; id < count; id++) {
       auto &im = images[id];
@@ -910,21 +989,31 @@ struct DX {
         tex = uploadTexture(im, 4);
       d->CreateShaderResourceView(tex.Get(), nullptr, cpu(id));
       textures.push_back(tex);
+    }
+    for (u id = 0; id < samplerLayout.patterns.size() * 14; ++id) {
+      u code = samplerLayout.patterns[id / 14][id % 14];
       D3D12_TEXTURE_ADDRESS_MODE wrap[] = {D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                                            D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                                            D3D12_TEXTURE_ADDRESS_MODE_MIRROR};
       D3D12_SAMPLER_DESC samp{};
-      samp.Filter = im.sampler >= 9
-                        ? D3D12_FILTER_MIN_MAG_MIP_POINT
-                        : D3D12_FILTER_ANISOTROPIC;
-      samp.MaxAnisotropy = 8;
-      samp.AddressU = wrap[im.sampler % 3];
-      samp.AddressV = wrap[(im.sampler / 3) % 3];
+      const u family = code / 9;
+      // 0/1 keep the existing policy; 2..5 are authored no-mip filters
+      // (even/odd: mag linear/nearest; 2/3: min linear, 4/5: min nearest).
+      const D3D12_FILTER filters[] = {
+        D3D12_FILTER_ANISOTROPIC, D3D12_FILTER_MIN_MAG_MIP_POINT,
+        D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D12_FILTER_MIN_LINEAR_MAG_MIP_POINT,
+        D3D12_FILTER_MIN_POINT_MAG_LINEAR_MIP_POINT, D3D12_FILTER_MIN_MAG_MIP_POINT
+      };
+      samp.Filter = filters[family];
+      samp.MaxAnisotropy = family == 0 ? 8 : 1;
+      samp.AddressU = wrap[code % 3];
+      samp.AddressV = wrap[(code / 3) % 3];
       samp.AddressW = wrap[0];
-      samp.MaxLOD = 16;
+      samp.MaxLOD = family < 2 ? 16.0f : 0.0f;
       samp.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-      auto handle = samplers->GetCPUDescriptorHandleForHeapStart();
-      handle.ptr += id * samplerStep;
+      const u pg = ani::SamplerLayout::page(id / 14);
+      auto handle = samplerPages[pg]->GetCPUDescriptorHandleForHeapStart();
+      handle.ptr += (ani::SamplerLayout::offset(id / 14) + id % 14) * samplerStep;
       d->CreateSampler(&samp, handle);
     }
     damage.resize(count / 14);
@@ -1256,7 +1345,8 @@ struct DX {
                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }
 
-    ID3D12DescriptorHeap *heaps[] = {srv.Get(), samplers.Get()};
+    u activeSamplerPage = 0;
+    ID3D12DescriptorHeap *heaps[] = {srv.Get(), samplerPages[0].Get()};
     cmd->SetDescriptorHeaps(2, heaps);
     cmd->SetGraphicsRootSignature(root.Get());
     cmd->SetGraphicsRootConstantBufferView(0, base);
@@ -1285,8 +1375,21 @@ struct DX {
           cmd->SetPipelineState(ps[pipeline].Get());
           prev = pipeline;
         }
-        auto sm = samplers->GetGPUDescriptorHandleForHeapStart();
-        sm.ptr += draw.image * 14 * samplerStep;
+        // Texture and mask descriptors remain per primitive; only sampler states
+        // are shared. Do not reorder draws (in particular translucent ranges).
+        u pattern = samplerLayout.material[draw.image];
+        u page = ani::SamplerLayout::page(pattern);
+        if (page != activeSamplerPage) {
+          activeSamplerPage = page;
+          heaps[1] = samplerPages[page].Get();
+          cmd->SetDescriptorHeaps(2, heaps);
+          // SetDescriptorHeaps invalidates descriptor tables; the material
+          // tables are rebound below and post passes set their own two tables.
+          if (pass < 2)
+            cmd->SetGraphicsRootDescriptorTable(8, extra(0));
+        }
+        auto sm = samplerPages[page]->GetGPUDescriptorHandleForHeapStart();
+        sm.ptr += ani::SamplerLayout::offset(pattern) * samplerStep;
         cmd->SetGraphicsRootDescriptorTable(10, sm);
         cmd->SetGraphicsRootDescriptorTable(6, gpu(draw.image * 14));
         cmd->SetGraphicsRootConstantBufferView(9,
@@ -1432,9 +1535,32 @@ struct DX {
   }
 };
 static DX *renderer = nullptr;
+static DX *uiRenderer = nullptr;
+extern "C" __declspec(dllexport) int ani_preserve_visual(HWND hwnd,LONG oldX,LONG oldY) {
+  try {
+    return !renderer || renderer->preserveVisual(hwnd,oldX,oldY);
+  } catch (const exception &e) {
+    note("epoch-atomic preserve failure %s",e.what());
+    return 0;
+  }
+}
 extern "C" __declspec(dllexport) void ani_close() {
+  // Avatar replacement/clear must not destroy the independent settings window.
   delete renderer;
   renderer = nullptr;
+}
+extern "C" __declspec(dllexport) void ani_close_ui() {
+  delete uiRenderer;
+  uiRenderer = nullptr;
+}
+extern "C" __declspec(dllexport) void ani_release_surface(u auxiliary, HWND hwnd) {
+  DX *context = auxiliary ? uiRenderer : renderer;
+  if (context)
+    try {
+      context->releaseSurface(hwnd);
+    } catch (const exception &e) {
+      note("surface release failure %s", e.what());
+    }
 }
 extern "C" __declspec(dllexport) int ani_setup_fx(const Image *images,
                                                   u count) {
@@ -1470,15 +1596,16 @@ extern "C" __declspec(dllexport) int ani_capture_prop(const Frame *x,b *rgba,
     note("offscreen prop failure %s",e.what());return 0;
   }
 }
-static void ensure() {
-  if (!renderer)
-    renderer = new DX(14);
+static DX &ensure(u auxiliary) {
+  DX *&context = auxiliary ? uiRenderer : renderer;
+  if (!context)
+    context = new DX(14, auxiliary != 0);
+  return *context;
 }
-extern "C" __declspec(dllexport) int ani_upload(UINT64 id, const b *data, u w,
-                                                u h) {
+extern "C" __declspec(dllexport) int ani_upload(u auxiliary, UINT64 id,
+                                                const b *data, u w, u h) {
   try {
-    ensure();
-    renderer->uiImage(id, data, w, h);
+    ensure(auxiliary).uiImage(id, data, w, h);
     return 1;
   } catch (const exception &e) {
     note("upload failure %s", e.what());
@@ -1486,21 +1613,23 @@ extern "C" __declspec(dllexport) int ani_upload(UINT64 id, const b *data, u w,
   }
 }
 extern "C" __declspec(dllexport) void ani_free(UINT64 id) {
-  if (renderer)
-    try {
-      renderer->retire();
-      renderer->atlas.erase(id);
-    } catch (...) {
-      note("texture release failed");
-    }
+  for (auto context : {renderer, uiRenderer})
+    if (context)
+      try {
+        context->retire();
+        context->atlas.erase(id);
+      } catch (...) {
+        note("texture release failed");
+      }
 }
 extern "C" __declspec(dllexport) int
-ani_present(HWND hwnd, u w, u h, const GuiVertex *v, u nv, const u *i, u ni,
-            const GuiBatch *batch, u n, b *readPixels) {
+ani_present(u auxiliary, HWND hwnd, u w, u h, const GuiVertex *v, u nv,
+            const u *i, u ni, const GuiBatch *batch, u n, b *readPixels) {
   try {
-    ensure();
-    renderer->present(hwnd, w, h, v, nv, i, ni, batch, n, readPixels);
-    return 1;
+    if (auxiliary)
+      for (u k = 0; k < n; ++k)
+        check(batch[k].tex != UINT64_MAX);
+    return ensure(auxiliary).present(hwnd, w, h, v, nv, i, ni, batch, n, readPixels);
   } catch (const exception &e) {
     note("present failure %s", e.what());
     return 0;

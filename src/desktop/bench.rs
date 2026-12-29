@@ -23,7 +23,7 @@ fn fingerprint(
 ) -> Value {
     let seed = 0xcbf29ce484222325;
     let mut geom = seed;
-    for f in &model.faces {
+    for f in model.faces() {
         for p in f.vertices {
             digest(
                 p.to_array().into_iter().flat_map(f32::to_le_bytes),
@@ -50,7 +50,7 @@ fn fingerprint(
         }
         format!("{h:016x}")
     };
-    json!({"triangles":model.faces.len(),"batches":meshes.len(),"geometry":format!("{geom:016x}"),
+    json!({"triangles":model.face_count(),"batches":meshes.len(),"geometry":format!("{geom:016x}"),
         "ordered_meshes":mesh_hash(&meshes.iter().map(AsRef::as_ref).collect::<Vec<_>>()),"shadow":mesh_hash(&[shadow]),
         "anchors":model.anchors.iter().map(|(t,p)|(format!("{t:?}"),p.to_array())).collect::<Vec<_>>(),
         "masks":masks.iter().map(|r|[r.min.x,r.min.y,r.max.x,r.max.y]).collect::<Vec<_>>()})
@@ -190,7 +190,7 @@ pub fn bench_frame(args: &[String]) -> Result<String, String> {
                     bucket.push(dt.as_secs_f64() * 1000.);
                 }
                 if i == 0 || i == frames / 2 || i + 1 == frames {
-                    let logical = View::meshes(&frame.faces, &frame.model, false, vec![]);
+                    let logical = View::meshes(frame.faces(), &frame.model, false, vec![]);
                     checks.push(json!({"frame":i,"draw_batches":frame.meshes.len(),"result":fingerprint(&frame.model,&frame.shadow,&logical,&frame.masks)}));
                 }
             }
@@ -216,3 +216,7 @@ pub fn bench_frame(args: &[String]) -> Result<String, String> {
     }
     Ok(json!({"frames":frames,"warmup":warmup,"size":[width,height],"outfit":outfit.id(),"clip":rig.clips.get(clip).map(|c|&c.name),"atlas":atlas,"modes":results}).to_string())
 }
+
+#[cfg(all(test, target_os = "windows", feature = "desktop"))]
+#[path = "gpu_bench.rs"]
+mod gpu_bench;

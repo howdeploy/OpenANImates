@@ -80,7 +80,8 @@ impl DropModel{
         let from_render=dst_q.inverse()*rot;
         let mut current=egui::Rect::NOTHING;let mut target=egui::Rect::NOTHING;
 
-        for (i,(face,stored)) in self.shell.faces.iter_mut().zip(&self.captured).enumerate(){
+        self.shell.force_eager_faces();
+        for (i,(face,stored)) in self.shell.eager_faces.iter_mut().zip(&self.captured).enumerate(){
             for j in 0..3{
                 let p=live[3*i+j];let q=dst_q*p;
                 let dst=Pos2::ZERO+((origin+v.center.to_vec2()).to_vec2()+egui::vec2(q.x,-q.y)*v.scale)*dpi_ratio;

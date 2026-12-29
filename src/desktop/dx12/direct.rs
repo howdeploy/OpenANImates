@@ -24,9 +24,13 @@ struct Batch {
     count: u32,
 }
 extern "C" {
-    fn ani_upload(tex: u64, pixels: *const u8, w: u32, h: u32) -> i32;
+    fn ani_upload(auxiliary: u32, tex: u64, pixels: *const u8, w: u32, h: u32) -> i32;
     fn ani_free(tex: u64);
+    fn ani_close_ui();
+    fn ani_release_surface(auxiliary: u32, hwnd: isize);
+    fn ani_preserve_visual(hwnd: isize, old_x: i32, old_y: i32) -> i32;
     fn ani_present(
+        auxiliary: u32,
         hwnd: isize,
         w: u32,
         h: u32,
@@ -42,16 +46,78 @@ extern "C" {
 #[derive(Default)]
 struct Ui {
     images: HashMap<u64, ([usize; 2], Vec<[u8; 4]>)>,
-    dirty: std::collections::HashSet<u64>,
+    // egui textures have one shared CPU namespace, but each renderer has its
+    // own GPU atlas. Every update is consumed independently by both.
+    dirty: [std::collections::HashSet<u64>; 2],
     frames: u32,
 }
 thread_local! {static STATE: RefCell<Ui>=RefCell::new(Ui::default());}
+/// Compensate only a successful programmatic geometry move, never a user drag.
+/// Native side is a no-op when handoff is disabled.
+pub(crate) fn preserve_visual(hwnd: isize, old_origin: [i32; 2]) -> bool {
+    unsafe { ani_preserve_visual(hwnd,old_origin[0],old_origin[1]) != 0 }
+}
 pub(super) fn invalidate() {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         let ids = s.images.keys().copied().collect();
-        s.dirty = ids;
+        // Avatar resets only invalidate its atlas; secondary UI is persistent.
+        s.dirty[0] = ids;
     });
+}
+pub(in super::super) fn close_ui() {
+    unsafe { ani_close_ui(); }
+    STATE.with(|s| {
+        let mut s=s.borrow_mut();
+        let ids=s.images.keys().copied().collect();
+        s.dirty[1]=ids;
+    });
+}
+#[cfg(test)]
+mod auxiliary_atlas_tests {
+    use super::*;
+
+    #[test]
+    fn avatar_reset_keeps_auxiliary_atlas_resident() {
+        STATE.with(|state| {
+            let mut s=state.borrow_mut();
+            *s=Ui::default();
+            s.images.insert(17, ([1, 1], vec![[255; 4]]));
+            s.dirty[1].insert(23);
+        });
+        invalidate();
+        STATE.with(|state| {
+            let mut s=state.borrow_mut();
+            assert!(s.dirty[0].contains(&17));
+            assert!(!s.dirty[1].contains(&17));
+            assert!(s.dirty[1].contains(&23));
+            assert!(s.images.contains_key(&17));
+            *s=Ui::default();
+        });
+    }
+}
+// Test-only, one-shot root backbuffer before Present, not an OS screenshot.
+#[cfg(test)]
+pub(crate) struct TestReadback {
+    pub size: [u32; 2],
+    pub rgba: Vec<u8>,
+    /// Submitted pixel-space destination quad and scissor.
+    pub avatar_quads: Vec<([i32; 4], [i32; 4])>,
+    pub presented: bool,
+}
+#[cfg(test)]
+thread_local! {
+    static TEST_READBACK_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_READBACK: RefCell<Option<TestReadback>> = const { RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn request_test_readback() {
+    TEST_READBACK.with(|r| { r.borrow_mut().take(); });
+    TEST_READBACK_ARMED.with(|a| a.set(true));
+}
+#[cfg(test)]
+pub(crate) fn take_test_readback() -> Option<TestReadback> {
+    TEST_READBACK.with(|r| r.borrow_mut().take())
 }
 fn key(id: egui::TextureId) -> u64 {
     match id {
@@ -64,6 +130,7 @@ fn screen(r: egui::Rect, p: f32) -> [i32; 4] {
 }
 pub(in super::super) fn paint(
     hwnd: isize,
+    auxiliary: bool,
     [w, h]: [u32; 2],
     scale: f32,
     items: &[egui::ClippedPrimitive],
@@ -72,6 +139,7 @@ pub(in super::super) fn paint(
     use egui::epaint::Primitive;
     STATE.with(|state| unsafe {
         let mut ui = state.borrow_mut();
+        let context=usize::from(auxiliary);
         for (id, delta) in &textures.set {
             let id = key(*id);
             let size = delta.image.size();
@@ -92,7 +160,27 @@ pub(in super::super) fn paint(
             } else {
                 ui.images.insert(id, (size, pix));
             }
-            ui.dirty.insert(id);
+            for dirty in &mut ui.dirty { dirty.insert(id); }
+        }
+        // Zero-sized calls release a closing/minimized HWND without changing
+        // either renderer, texture cache, or the other live viewport.
+        #[cfg(test)]
+        let requested = !auxiliary && TEST_READBACK_ARMED.with(|a| a.replace(false));
+        if w == 0 || h == 0 {
+            #[cfg(test)]
+            if requested {
+                TEST_READBACK.with(|r| *r.borrow_mut() = Some(TestReadback {
+                    size: [w,h], rgba: Vec::new(), avatar_quads: Vec::new(), presented: false,
+                }));
+            }
+            ani_release_surface(auxiliary as u32, hwnd);
+            for id in &textures.free {
+                let id=key(*id);
+                ui.images.remove(&id);
+                for dirty in &mut ui.dirty { dirty.remove(&id); }
+                ani_free(id);
+            }
+            return;
         }
         let mut verts = Vec::new();
         let mut indices = Vec::new();
@@ -116,6 +204,8 @@ pub(in super::super) fn paint(
                     key(mesh.texture_id)
                 }
                 Primitive::Callback(c) => {
+                    // Avatar callbacks are exclusive to the root scene.
+                    if auxiliary { continue; }
                     let Some(a) = c.callback.downcast_ref::<Avatar>() else {
                         continue;
                     };
@@ -143,10 +233,10 @@ pub(in super::super) fn paint(
                     u64::MAX
                 }
             };
-            if tex != u64::MAX && ui.dirty.remove(&tex) {
+            if tex != u64::MAX && ui.dirty[context].remove(&tex) {
                 if let Some(([width, height], pixels)) = ui.images.get(&tex) {
                     assert_ne!(
-                        ani_upload(tex, pixels.as_ptr().cast(), *width as u32, *height as u32),
+                        ani_upload(auxiliary as u32, tex, pixels.as_ptr().cast(), *width as u32, *height as u32),
                         0
                     );
                 }
@@ -160,13 +250,17 @@ pub(in super::super) fn paint(
         }
         if w > 0 && h > 0 {
             ui.frames += 1;
-            let capture = ui.frames == 90 && std::env::var_os("ANI_DX_VERIFY").is_some();
+            let verify_file = ui.frames == 90 && std::env::var_os("ANI_DX_VERIFY").is_some();
+            let capture = verify_file;
+            #[cfg(test)]
+            let capture = capture || requested;
             let mut out = if capture {
                 vec![0u8; w as usize * h as usize * 4]
             } else {
                 Vec::new()
             };
             let result = ani_present(
+                auxiliary as u32,
                 hwnd,
                 w,
                 h,
@@ -183,7 +277,19 @@ pub(in super::super) fn paint(
                 },
             );
             assert_ne!(result, 0, "DXGI present failed, see dx12.log");
-            if capture {
+            #[cfg(test)]
+            if requested {
+                let avatar_quads = batches.iter().filter(|b| b.tex == u64::MAX && b.count >= 3).map(|b| {
+                    let lo = &verts[indices[b.start as usize] as usize];
+                    let hi = &verts[indices[b.start as usize + 2] as usize];
+                    ([lo.xy[0] as i32,lo.xy[1] as i32,hi.xy[0] as i32,hi.xy[1] as i32],b.clip)
+                }).collect();
+                let rgba = if verify_file { out.clone() } else { std::mem::take(&mut out) };
+                TEST_READBACK.with(|r| *r.borrow_mut() = Some(TestReadback {
+                    size: [w,h], rgba, avatar_quads, presented: result == 1,
+                }));
+            }
+            if verify_file && result == 1 {
                 let img = image::RgbaImage::from_raw(w, h, out).unwrap();
                 eprintln!("Direct DXGI sample {:?}", img.save("direct-verify.png"));
             }
@@ -191,7 +297,7 @@ pub(in super::super) fn paint(
         for id in &textures.free {
             let id = key(*id);
             ui.images.remove(&id);
-            ui.dirty.remove(&id);
+            for dirty in &mut ui.dirty { dirty.remove(&id); }
             ani_free(id);
         }
     });

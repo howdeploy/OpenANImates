@@ -153,7 +153,7 @@ fn measure_outfit(directory: &Path, file: &str, name: &str) {
     for part in rig.parts.iter().filter(|p| p.tags.visible(&state)) {
         let triangles = part.indices.chunks_exact(3);
         if part.vertex_group == group {
-            for (tri, rendered) in triangles.clone().zip(&model.faces[face..]) {
+            for (tri, rendered) in triangles.clone().zip(&model.faces()[face..]) {
                 let ids = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
                 for (id, p) in ids.into_iter().zip(rendered.vertices) { rest[id] = p; }
                 if ids.iter().any(|&v| paint[v]) {
@@ -166,7 +166,7 @@ fn measure_outfit(directory: &Path, file: &str, name: &str) {
         }
         face += triangles.len();
     }
-    assert_eq!(face, model.faces.len());
+    assert_eq!(face, model.face_count());
     if let Some(anchors) = dynamics.skirt_settings.get(name).and_then(|s| s.anchors.as_ref()) {
         fixed = anchors.iter().copied().collect();
     }
@@ -346,13 +346,13 @@ fn measure_sleeves(directory: &Path, direction: Vec3, native_bind: bool) {
     for p in rig.parts.iter().filter(|p| p.tags.visible(&state)) {
         let triangles = p.indices.chunks_exact(3);
         if p.vertex_group == part.vertex_group {
-            for (ids, face) in triangles.clone().zip(&displayed.faces[first_face..]) {
+            for (ids, face) in triangles.clone().zip(&displayed.faces()[first_face..]) {
                 for (&v, point) in ids.iter().zip(face.vertices) { displayed_sleeve[v as usize] = point; }
             }
         }
         first_face += triangles.len();
     }
-    assert_eq!(first_face, displayed.faces.len());
+    assert_eq!(first_face, displayed.face_count());
     let mm = 1000. / rig.scale;
     let bind_error = free.iter().enumerate().filter(|(_, active)| **active)
         .map(|(v, _)| displayed_sleeve[v].distance(rest[v]) * mm).fold(0., f32::max);
@@ -575,7 +575,7 @@ fn package_cloth_interactive_faces() {
         let first = rig.parts.iter().take_while(|p| !std::ptr::eq(*p, part))
             .filter(|p| p.tags.visible(&state)).map(|p| p.indices.len() / 3).sum::<usize>();
         let corner = part.indices.iter().position(|&v| v as usize == vertex).unwrap();
-        let point = |model: &Model, c: usize| model.faces[first + c / 3].vertices[c % 3];
+        let point = |model: &Model, c: usize| model.face_vertices_at(first + c / 3)[c % 3];
         let rect = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(400., 600.));
         let view = View::for_state(rect, 1., &state, rig.turn_pivot(&state));
         let (mut cache, mut nylon) = (FrameCache::default(), Simulator::default());

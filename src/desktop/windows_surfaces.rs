@@ -254,3 +254,95 @@ mod tests {
         assert!((after.client_offset - before.client_offset).length() < 0.01);
     }
 }
+
+// Let DWM clip the avatar exactly like its supporting window, including
+// partial overlaps. Only reposition the avatar, never activate another HWND.
+#[derive(Default)]
+pub(super) struct SeatOrder { following:bool }
+impl SeatOrder {
+    pub(super) fn update(&mut self,overlay:&Overlay,id:Option<&str>){
+        let foreground=unsafe{windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()};
+        self.place(overlay,id,foreground);
+    }
+    fn place(&mut self,overlay:&Overlay,id:Option<&str>,foreground:HWND){
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindow,GetWindowLongW,GW_HWNDPREV,GWL_EXSTYLE,WS_EX_TOPMOST,
+            HWND_TOPMOST,HWND_NOTOPMOST,HWND_TOP,SWP_NOMOVE,SWP_NOOWNERZORDER,IsWindow,
+        };
+        let hwnd=overlay.hwnd;
+        let set=|after|unsafe{SetWindowPos(hwnd,after,0,0,0,0,
+            SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER)!=0};
+        let top=|w|unsafe{GetWindowLongW(w,GWL_EXSTYLE) as u32 & WS_EX_TOPMOST!=0};
+        let support=id.and_then(|s|s.strip_prefix("hwnd:"))
+            .and_then(|s|usize::from_str_radix(s,16).ok()).map(|n|n as HWND)
+            .filter(|&w|w!=hwnd && unsafe{IsWindow(w)!=0});
+        let Some(w)=support else{
+            if self.following && set(HWND_TOPMOST){self.following=false;}
+            return;
+        };
+        self.following=true;
+        // Preserve the foreground workaround only at the band boundary.
+        // A NOACTIVATE cover can be above the support without taking focus.
+        let previous=unsafe{GetWindow(w,GW_HWNDPREV)};
+        if previous==hwnd {return;}
+        if foreground==w && !top(w) && (previous.is_null() || top(previous)) {
+            if previous.is_null(){set(HWND_TOPMOST);}else{set(previous);}
+            return;
+        }
+        let band=top(w);
+        if top(hwnd)!=band && !set(if band{HWND_TOPMOST}else{HWND_NOTOPMOST}) {return;}
+        let prev=unsafe{GetWindow(w,GW_HWNDPREV)};
+        if prev==hwnd{return;}
+        // Inserting after a topmost HWND would promote a normal window.
+        let after=if prev.is_null() || top(prev)!=band {
+            if band{HWND_TOPMOST}else{HWND_TOP}
+        }else{prev};
+        set(after);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn seated_order_tracks_cover_and_restores_topmost(){
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // Use only hidden test windows and never activate them.
+    let class:Vec<u16>="STATIC\0".encode_utf16().collect();
+    unsafe{
+        let make=||CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,class.as_ptr(),std::ptr::null(),WS_POPUP,
+            0,0,320,240,std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null_mut(),std::ptr::null());
+        let support=make();let cover=make();let pet=make();
+        assert!(!support.is_null() && !cover.is_null() && !pet.is_null());
+        let flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE;
+        SetWindowPos(pet,HWND_TOPMOST,0,0,0,0,flags);
+        let mut seat=SeatOrder::default();
+        let overlay=Overlay::from_hwnd(pet,1.).unwrap();
+        let id=format!("hwnd:{:x}",support as usize);
+        SetWindowPos(support,cover,0,0,0,0,flags);
+        seat.update(&overlay,Some(&id));
+        // Windows may insert unrelated hidden helper HWNDs between the
+        // cover and our pair. Assert the order of the three test windows.
+        let higher=|a:HWND,b:HWND|{
+            let mut cursor=b;
+            for _ in 0..4096 {
+                cursor=GetWindow(cursor,GW_HWNDPREV);
+                if cursor.is_null(){return false;}
+                if cursor==a{return true;}
+            }
+            false
+        };
+        let behind=GetWindow(support,GW_HWNDPREV)==pet && higher(cover,pet);
+        SetWindowPos(cover,support,0,0,0,0,flags);
+        seat.update(&overlay,Some(&id));
+        let above=GetWindow(support,GW_HWNDPREV)==pet && higher(support,cover);
+        // Inject foreground identity so the test never has to steal focus.
+        SetWindowPos(cover,HWND_TOPMOST,0,0,0,0,flags);
+        SetWindowPos(pet,HWND_TOPMOST,0,0,0,0,flags);
+        seat.place(&overlay,Some(&id),support);
+        let covered=higher(cover,pet) && higher(pet,support);
+        DestroyWindow(support);
+        seat.update(&overlay,Some(&id));
+        let released=GetWindowLongW(pet,GWL_EXSTYLE) as u32 & WS_EX_TOPMOST!=0;
+        DestroyWindow(pet);DestroyWindow(cover);
+        assert!(behind && above && covered && released,"covered={covered} behind={behind} above={above} released={released}");
+    }
+}

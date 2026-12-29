@@ -34,6 +34,14 @@ mod correctives;
 pub(super) mod intro;
 #[path = "garment_fit.rs"]
 mod garment_fit;
+#[path = "garment_jobs.rs"]
+mod garment_jobs;
+#[cfg(test)]
+#[path = "garment_parallel_probe.rs"]
+mod garment_parallel_probe;
+#[cfg(all(test,ani_dx12))]
+#[path="mixed_neutral_probe.rs"]
+mod mixed_neutral_probe;
 
 const LIMIT: usize = 128 * 1024 * 1024;
 const LIMIT_FACES: usize = 250_000;
@@ -71,6 +79,7 @@ struct Primitive {
     passive_alpha_test: bool,
     opaque_backing: bool,
     synthetic_inner: bool,
+    garment_diagnostic: garment_classification::Diagnostic,
     grip_passthrough: bool,
     lighting: Arc<[super::material::Sample]>,
     normals: Arc<[Vec3]>,
@@ -96,12 +105,23 @@ struct Primitive {
     texture: Option<usize>,
     uv: Vec<Pos2>,
 }
+#[path = "source_classify.rs"]
+pub(super) mod source_classify;
+#[cfg(all(test,ani_dx12))]
+#[path = "referenced_slot_census.rs"]
+pub(super) mod referenced_slot_census;
+#[path = "passive_skirt.rs"]
+pub(super) mod passive_skirt;
+#[path = "passive_skirt_binding.rs"]
+mod passive_skirt_binding;
 #[path = "shoe_hardware.rs"]
 mod shoe_hardware;
 #[path = "foot_support.rs"]
 mod foot_support;
 #[path = "heel_pose.rs"]
 mod heel_pose;
+#[path = "garment_classification.rs"]
+mod garment_classification;
 fn stocking_inset(separation: Vec3, foot_weight: f32) -> Vec3 {
     // Smoothly restore the authored outline at the ankle, with full
     // correction once the foot chain has the majority of the weight.
@@ -248,6 +268,7 @@ pub struct Rig {
     pub(super) wear:super::wardrobe_interaction::Runtime,
     heel_pose:Option<heel_pose::Pair>,
     garment_fit: garment_fit::GarmentFit,
+    passive_skirts: std::collections::BTreeMap<usize,passive_skirt::Panel>,
     panel_edges: std::collections::HashMap<usize, garment_fit::PanelEdges>,
     /// The package's authored motions by name, and the one being played with its time in seconds.
     pub(super) acts: std::collections::HashMap<String, act::Act>,
@@ -1920,6 +1941,11 @@ impl Rig {
     pub(super) fn coverage(&self, index: usize) -> Option<&super::input_mask::Coverage> {
         self.textures.get(index)?.coverage.as_ref()
     }
+    /// Immutable sampler references only; scoped mask raster workers never
+    /// borrow the rig's mutable pose, dynamics, or garment-fit caches.
+    pub(super) fn coverage_table(&self)->Vec<Option<&super::input_mask::Coverage>>{
+        self.textures.iter().map(|t|t.coverage.as_ref()).collect()
+    }
     pub fn open(path: &Path) -> Result<Self, String> {
         Self::open_for_window(path,false)
     }
@@ -2255,6 +2281,7 @@ impl Rig {
                     &mesh_tags,
                     &wardrobe::extras(p.extras())?,
                 ])?;
+                let declared_role = (tags.role != Role::Plain).then_some(tags.role);
                 if tags.role == Role::Plain && infer_hair_role(mat.name(), mesh.name()) {
                     tags.role = Role::Hair;
                 } else if tags.role == Role::Plain && infer_stockings_role(mat.name(), mesh.name()) {
@@ -2542,6 +2569,7 @@ impl Rig {
                         gltf::material::AlphaMode::Mask=>texture.is_none_or(|t|textures[t].coverage.is_none()),
                         gltf::material::AlphaMode::Blend=>false,
                     },
+                    garment_diagnostic: garment_classification::Diagnostic::new(mesh.name(), n.name(), mat.name(), declared_role),
                     grip_passthrough: n.name().is_some_and(|name| {
                         let lo = name.to_ascii_lowercase();
                         lo.contains("bow") || lo.contains("ribbon")
@@ -2653,6 +2681,7 @@ impl Rig {
                     let inner_part = Primitive {
                         hardware_candidate:false,
                         synthetic_inner:true,passive_alpha_test:false,opaque_backing:false,
+                        garment_diagnostic: garment_classification::Diagnostic::new(None,None,None,Some(Role::Skin)),
                         grip_passthrough: false,
                         lighting: Arc::default(),
                         normals: parts[pi].normals.clone(),
@@ -2711,6 +2740,13 @@ impl Rig {
         let fragment_assets=if fragments{
             Some(Arc::new(super::surface_gl::Assets::new(fragment_materials,lighting_maps,super::surface_gl::Light::from_document(&doc)?)))
         }else{None};
+        if let Some(assets)=&fragment_assets {
+            for (i,p) in parts.iter().enumerate(){
+                if p.tags.role==Role::Stockings && p.opaque_backing {
+                    assets.pad_stocking(i,&p.uv,&p.indices);
+                }
+            }
+        }
         if faces == 0 {
             return Err("Сцена glTF не содержит треугольников".into());
         }
@@ -3325,6 +3361,7 @@ impl Rig {
             wear:Default::default(),
             garment_fit: Default::default(),
             panel_edges: Default::default(),
+            passive_skirts: Default::default(),
             acts: Default::default(),
             act: None,
             knock_time: None,
@@ -3343,7 +3380,7 @@ impl Rig {
         let model = rig.frame(None, &Companion::default(), None);
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
-        for p in model.faces.iter().flat_map(|f| f.vertices) {
+        for p in model.faces().iter().flat_map(|f| f.vertices) {
             if !p.is_finite() {
                 return Err("Некорректная геометрия после skinning".into());
             }
@@ -4228,6 +4265,10 @@ impl Rig {
                 skirt_bodies
             }
         };
+        let diagnostics = garment_classification::inspect(&rig, &node_names, &neutral);
+        for (part, diagnosis) in rig.parts.iter_mut().zip(diagnostics) {
+            part.garment_diagnostic = diagnosis;
+        }
         let has_authored_skirt = rig.parts.iter().any(|p| p.tags.role == Role::Skirt);
         rig.hands = [("left", 1.), ("right", -1.)]
             .into_iter()
@@ -4251,12 +4292,12 @@ impl Rig {
         for (index, part) in rig.parts.iter_mut().enumerate() {
             let end = start + part.indices.len() / 3;
             if let Some((body, hip)) = garment_frame.filter(|_| arm_garment_parts.contains(&index)) {
-                rig.arm_garments.push((index, arm_stance::measure(&model.faces[start..end], hip, body)));
+                rig.arm_garments.push((index, arm_stance::measure(&model.faces()[start..end], hip, body)));
             }
             let own = own_cloths.contains_key(&part.vertex_group);
             if own || matches!(part.tags.role, Role::Skirt | Role::Stockings) {
                 let mut rest = vec![Vec3::ZERO; part.positions.len()];
-                for (tri, face) in part.indices.chunks_exact(3).zip(&model.faces[start..end]) {
+                for (tri, face) in part.indices.chunks_exact(3).zip(&model.faces()[start..end]) {
                     for (&idx, p) in tri.iter().zip(face.vertices) {
                         rest[idx as usize] = (p - rig.center) * rig.scale;
                     }
@@ -4317,7 +4358,7 @@ impl Rig {
                     if !skirt_slots.is_empty() {
                         let mut rest = vec![Vec3::ZERO; part.positions.len()];
                         let mut used = vec![false; part.positions.len()];
-                        for (tri, face) in part.indices.chunks_exact(3).zip(&model.faces[start..end]) {
+                        for (tri, face) in part.indices.chunks_exact(3).zip(&model.faces()[start..end]) {
                             for (&idx, p) in tri.iter().zip(face.vertices) {
                                 let vi = idx as usize;
                                 rest[vi] = (p - rig.center) * rig.scale;
@@ -4419,7 +4460,7 @@ impl Rig {
                             let skirt_faces: Vec<Face> = part
                                 .indices
                                 .chunks_exact(3)
-                                .zip(&model.faces[face_start..face_end])
+                                .zip(&model.faces()[face_start..face_end])
                                 .filter(|(tri, _)| {
                                     tri.iter().any(|&vi| {
                                         part.joint_weights(vi as usize)
@@ -4534,6 +4575,7 @@ impl Rig {
         }
         rig.bound = true;
         rig.bind_footwear(&neutral,&part_skin_hints);
+        rig.bind_passive_skirts(&node_names,&neutral);
         rig.garment_fit = rig.build_garment_fit(
             &neutral,
             &node_names,
@@ -5268,7 +5310,7 @@ impl Rig {
         let mut lo = Vec3::splat(f32::INFINITY);
         let mut hi = Vec3::splat(f32::NEG_INFINITY);
         let mut hash = 0xcbf29ce484222325u64;
-        for p in pose.faces.iter().flat_map(|f| f.vertices) {
+        for p in pose.faces().iter().flat_map(|f| f.vertices) {
             if !p.is_finite() {
                 return Err("Нечисловая координата в рассчитанной позе".into());
             }
@@ -5290,18 +5332,21 @@ impl Rig {
         Ok(serde_json::json!({
             "name":self.name.as_deref().or_else(||path.file_stem().and_then(|v|v.to_str())),
             "heel_calibration":self.heel_pose.as_ref().map(|v|v.report()),
-            "vrm_version":self.version,"triangles":pose.faces.len(),"primitives":self.parts.len(),"nodes":self.rest.len(),"skins":self.skins.len(),
+            "passive_skirts": self.passive_report(),
+            "vrm_version":self.version,"triangles":pose.face_count(),"primitives":self.parts.len(),"nodes":self.rest.len(),"skins":self.skins.len(),
             "unique_positions":self.unique_positions,"unique_morph_positions":self.unique_morph_positions,
             "textures":self.textures.len(),"texture_pixels":self.textures.iter().filter_map(|t|t.pixels.as_ref()).map(|p|p.pixels.len()).sum::<usize>(),
             "morph_channels":self.weights.iter().map(Vec::len).sum::<usize>(),"clips":self.clips.iter().map(|c|&c.name).collect::<Vec<_>>(),
             "humanoid":bones,"clip":clip,"time_ms":ms,"anchors":anchors,"bounds":[lo.to_array(),hi.to_array()],
-            "bindings":self.parts.iter().enumerate().map(|(i,p)|serde_json::json!({"removable_footwear":self.wear.has_shoe_part(i),"shoe_sides":([0,1].map(|side|self.wear.side_present(i,side))),"nylon_pull":p.nylon.is_some(),"role":format!("{:?}",p.tags.role),"handles":p.cloth.targets().count(),"outfits":p.tags.outfits,"hairstyles":p.tags.hairstyles,"visible":p.tags.visible(state)})).collect::<Vec<_>>(),
+            "bindings":self.parts.iter().enumerate().map(|(i,p)|serde_json::json!({"removable_footwear":self.wear.has_shoe_part(i),"shoe_sides":([0,1].map(|side|self.wear.side_present(i,side))),"garment_diagnostic":p.garment_diagnostic,
+                "skirt_interaction":p.garment_diagnostic.skirt_binding(p.cloth.targets().any(|t| matches!(t,Target::Hem(_)))),
+                "nylon_pull":p.nylon.is_some(),"role":format!("{:?}",p.tags.role),"handles":p.cloth.targets().count(),"outfits":p.tags.outfits,"hairstyles":p.tags.hairstyles,"visible":p.tags.visible(state)})).collect::<Vec<_>>(),
             "expressions":self.expressions.iter().map(|(n,exp)|serde_json::json!({"node":n,"channels":exp.iter().map(|e|(&e.name,&e.channels)).collect::<std::collections::BTreeMap<_,_>>()})).collect::<Vec<_>>(),
             "resting_pose":if self.standing{"standing"}else{"authored"},
             "censor_anchors":pose.censor.map(|a|a.map(|p|p.to_array())),
-            "color_fnv64":format!("{:016x}",pose.faces.iter().flat_map(|f|f.color.to_array()).fold(0xcbf29ce484222325u64,|h,c|(h^u64::from(c)).wrapping_mul(0x100000001b3))),
+            "color_fnv64":format!("{:016x}",pose.faces().iter().flat_map(|f|f.color.to_array()).fold(0xcbf29ce484222325u64,|h,c|(h^u64::from(c)).wrapping_mul(0x100000001b3))),
             "geometry_fnv64":format!("{hash:016x}"),"pose_metrics":metrics,
-            "stance":{"pose":format!("{:?}",state.pose),"turn":state.turn_fraction(),"lean":if clip.is_none(){state.back_stance()}else{0.},"recoil":state.back_recoil(),"reaction":format!("{:?}",state.reaction()),"backside_faces":pose.faces.iter().filter(|f|f.target==Some(Target::Backside)).count()}
+            "stance":{"pose":format!("{:?}",state.pose),"turn":state.turn_fraction(),"lean":if clip.is_none(){state.back_stance()}else{0.},"recoil":state.back_recoil(),"reaction":format!("{:?}",state.reaction()),"backside_faces":pose.faces().iter().filter(|f|f.target==Some(Target::Backside)).count()}
         }))
     }
 
@@ -5882,8 +5927,14 @@ impl Rig {
     fn posed_part(&self, part: &Primitive, weights: &[Vec<f32>], palettes: &[Vec<Mat4>], world: &[Mat4])
         -> (Vec<Vec3>, Vec<Option<Target>>)
     {
+        self.pose_vertices::<true>(part, weights, palettes, world)
+    }
+
+    fn pose_vertices<const TARGETS: bool>(&self, part: &Primitive, weights: &[Vec<f32>], palettes: &[Vec<Mat4>], world: &[Mat4])
+        -> (Vec<Vec3>, Vec<Option<Target>>)
+    {
             let mut points = Vec::with_capacity(part.positions.len());
-            let mut targets = Vec::with_capacity(part.positions.len());
+            let mut targets = Vec::with_capacity(if TARGETS { part.positions.len() } else { 0 });
             let active = part
                 .morphs
                 .iter()
@@ -5931,7 +5982,7 @@ impl Rig {
                     )
                 };
                 points.push((p - self.center) * self.scale);
-                targets.push(target);
+                if TARGETS { targets.push(target); }
             }
             (points, targets)
     }
@@ -5981,11 +6032,36 @@ impl Rig {
         motion: Option<&super::dance::Sample>,
         metrics: Option<&mut serde_json::Value>,
         skeletal_anchors_only: bool,
+        nylon: Option<&mut super::nylon::Simulator>,
+        skirt: Option<&mut super::skirt::Simulation>,
+        grab: Option<&mut grab::Grab>,
+        model: Model,
+    ) -> Model {
+        self.evaluate_into_with_source(clip,state,reach,motion,metrics,skeletal_anchors_only,nylon,skirt,grab,model,false)
+    }
+    pub(super) fn evaluate_into_with_source(
+        &self,
+        clip: Option<(usize, f32)>,
+        state: &Companion,
+        reach: Option<(Target, Vec3)>,
+        motion: Option<&super::dance::Sample>,
+        metrics: Option<&mut serde_json::Value>,
+        skeletal_anchors_only: bool,
         mut nylon: Option<&mut super::nylon::Simulator>,
         mut skirt: Option<&mut super::skirt::Simulation>,
         mut grab: Option<&mut grab::Grab>,
         mut model: Model,
+        _lazy_source_request:bool,
     ) -> Model {
+        // Optional profiling for headless/isolated render benches, not a per-frame log in normal use.
+        let eval_profile=std::env::var_os("ANI_EVAL_PHASES").is_some();
+        let stamps:[std::cell::Cell<u64>;8]=std::array::from_fn(|_|std::cell::Cell::new(0));
+        let stamp=||eval_profile.then(std::time::Instant::now);
+        let account=|slot:usize,start:Option<std::time::Instant>|{
+            if let Some(t)=start {stamps[slot].set(stamps[slot].get()+t.elapsed().as_nanos() as u64);}
+        };
+        let eval_begin=stamp();
+        let eval_phase=eval_begin;
         // Also reject residual release targets and direct motion requests that bypass picking.
         let reach = reach.filter(|(target, _)| !target.is_limb() || !state.on_ledge());
         let mut local = self.rest.clone();
@@ -7065,6 +7141,7 @@ impl Rig {
                 .collect::<std::collections::BTreeMap<_, _>>();
             *out = serde_json::json!({"bones":bone_pose,"hands":hand_pose,"gaze":reported_gaze.to_array(),"spray":model.spray_base.filter(|_|motion.is_none()&&matches!(state.effect(),Some((crate::Effect::Spray,_)))).map(|p|serde_json::json!({"base":p.to_array(),"axis":[0,1,0],"height":0.10,"radius":0.028})),"morph_weights":weights.iter().enumerate().filter(|(_,w)|!w.is_empty()).collect::<std::collections::BTreeMap<_,_>>()});
         }
+        account(0,eval_phase);
         let group_count = self
             .parts
             .iter()
@@ -7116,14 +7193,18 @@ impl Rig {
             && motion.is_none()
             && clip.is_none()
             && state.activity() != Activity::Dance;
+        let source_context=source_classify::Context{anatomy,torso_box,chest,seat,permits_breast,
+            scale:self.scale,center:self.center};
+        let mut group_corners=vec![0usize;group_count];
         let mut remaining = vec![0usize; group_count];
         let visible = |part: &Primitive| !self.bound || part.tags.visible(state);
         let mut capacity = 0;
         for part in self.parts.iter().filter(|p| visible(p)) {
+            group_corners[part.vertex_group]+=part.indices.len();
             remaining[part.vertex_group] += 1;
             capacity += part.indices.len() / 3;
         }
-        model.faces.reserve(capacity);
+        model.eager_faces.reserve(capacity);
         model.head_axes = self.bones.get("head").map(|&id|
             (hands::rotation(world[id]) * self.rest_rotations[id].inverse()).normalize());
         if self.fragments.is_some(){
@@ -7243,10 +7324,17 @@ impl Rig {
         };
         // The frame cache also tracks where a group's points were written to model.unique.
         let pose_group = |part: &Primitive| {
+            let started=stamp();
             let (points, targets) = self.posed_part(part, &weights, &palettes, &world);
+            account(1,started);
             (points, targets, None)
         };
         let mut skirt_points = std::collections::HashMap::new();
+        // Sections with one finalized solver-output buffer may project it
+        // once, exactly like an immutable base POSITION accessor. Keep a
+        // separate index namespace from base groups (and from per-part fits).
+        let mut skirt_offsets=vec![None;group_count];
+        let share_skirt=std::env::var_os("ANI_NO_SHARED_SKIRT_PROJECTION").is_none();
         let nylon_allowed = skirt.as_deref().is_none_or(|s| s.physics().stockings_tear)
             || state.stockings_damaged()
             || nylon.as_deref().is_some_and(super::nylon::Simulator::active);
@@ -7294,6 +7382,7 @@ impl Rig {
             _ => fit_upper,
         };
         let has_hip_tris = self.garment_fit.has_hip_tris();
+        let torso_start=stamp();let torso_skin_before=stamps[1].get();
         let torso_pose = if self.parts.iter().enumerate().any(|(pi, p)| {
             visible(p) && fit_enabled(p)
                 && ((p.tags.role == Role::Skirt
@@ -7318,6 +7407,7 @@ impl Rig {
         } else {
             None
         };
+        account(2,torso_start);stamps[2].set(stamps[2].get().saturating_sub(stamps[1].get()-torso_skin_before));
         #[cfg(ani_dx12)]
         // Preserve the longest identical prefix. Any tear, new material, subdivision
         // or renderer change returns the rest of the frame to full construction.
@@ -7328,45 +7418,36 @@ impl Rig {
         let mut cache=!self.wear.any_off() && gpu_frame.is_some() && self.fragments.is_some() && !state.stockings_damaged()
             && std::env::var_os("ANI_NO_FACE_CACHE").is_none();
         #[cfg(ani_dx12)]
+        if !retain {model.lazy_source.clear_owner();}
+        #[cfg(ani_dx12)]
         if let Some(gpu)=&gpu_frame{model.run_owner=Arc::downgrade(&gpu.owner);}
+        // Dense R15 authored-map reuse is limited to complete, pristine
+        // layouts of the same rig. Independent explicit controls can force
+        // either exact reference or optimized path regardless of workload.
+        #[cfg(ani_dx12)]
+        let (metadata_enabled,mixed_bounds_enabled)=super::scene::face_cache_flags(capacity);
+        #[cfg(ani_dx12)]
+        let epoch_enabled=metadata_enabled || mixed_bounds_enabled;
+        #[cfg(ani_dx12)]
+        let previous_epoch=model.face_topology_epoch.take();
+        #[cfg(ani_dx12)]
+        let mut retain_meta=metadata_enabled && model.face_meta_cached && previous_epoch.is_some() && retain && cache;
+        #[cfg(ani_dx12)]
+        {
+            model.face_meta_cached=false;
+            model.face_meta_reused=0;
+            if !retain_meta {model.truncate_authored_meta(0);}
+        }
+        #[cfg(not(ani_dx12))]
+        let retain_meta=false;
         #[cfg(not(ani_dx12))]
         let retain = false;
-        for (part_index, part) in self.parts.iter().enumerate() {
-            if !visible(part) {
-                continue;
-            }
-            let (base, targets, offset) = groups[part.vertex_group].get_or_insert_with(|| pose_group(part));
-            let dynamic = self.skirts.get(&part.vertex_group).filter(|_| !original_mode && skirt.is_some());
-            let cloth = dynamic.is_some() || part.cloth.targets().any(|t| state.permits_target(t));
-            let smooth_cloth_normals = cloth
-                && !part.normals.is_empty()
-                && (dynamic.is_some()
-                    || matches!(state.activity(), Activity::Lift(_))
-                    || reach.is_some_and(|(t, _)| {
-                        matches!(t, Target::Hem(_) | Target::Stocking { .. })
-                    }));
-            let cloth_normals = if has_lighting && smooth_cloth_normals {
-                Some(
-                    part.indices
-                        .chunks_exact(3)
-                        .map(|tri| {
-                            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| base[i as usize]);
-                            (b - a).cross(c - a).normalize_or_zero()
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            } else {
-                None
-            };
-            let mut deformed;
-            let cloth_enabled = dynamic
-                .map(|m| skirt.as_deref().map_or(true, |s| s.enabled_for(m.kind)))
-                .unwrap_or_else(|| fit_enabled(part));
-            let skirt_posed = if let (Some(mesh), Some(simulation)) = (
-                dynamic,
-                skirt.as_deref_mut().filter(|_| cloth_enabled),
-            ) {
-                let points = skirt_points.entry(part.vertex_group).or_insert_with(|| {
+        let passive = if !self.passive_skirts.is_empty() && fit_lower {
+            self.passive_driver(&world).and_then(|(hip,driver)|skirt.as_deref_mut().filter(|s|!s.is_original_mode() && s.enabled_for(super::skirt::PhysicsKind::LowerCloth)).map(|s|(hip,s.passive_flow(driver))))
+        } else {None};
+        // The simulation still runs serially in the original first-occurrence group order.
+        // Only immutable already-posed material inputs can be prepared on scoped workers.
+        let pose_dynamic=|part:&Primitive,mesh:&super::skirt::Mesh,simulation:&mut super::skirt::Simulation,base:&[Vec3]|->Vec<Vec3>{
                     let mut controls = Vec::new();
                     let members = || self.parts.iter().filter(|p| p.vertex_group == part.vertex_group && visible(p));
                     let hem_grab = reach.filter(|(target, _)| matches!(target, Target::Hem(_))
@@ -7404,6 +7485,230 @@ impl Rig {
                         }
                         None => simulation.pose(part.vertex_group, mesh, &self.fabric.0, base, &controls, &skirt_bodies, self.scale),
                     }
+        };
+        let fit_context=garment_jobs::Context{fit:&self.garment_fit,panel_edges:&self.panel_edges,
+            passive_panels:&self.passive_skirts,torso:torso_pose.as_deref(),fit_upper,fit_lower,has_hip_tris,passive,scale:self.scale};
+        let mut prepared_garment=std::collections::HashMap::<usize,garment_jobs::Prepared>::new();
+        let policy=garment_jobs::policy();
+        if policy.workers>=2 {
+            let start=stamp();let skin_before=stamps[1].get();
+            let moving=reach.is_some()||clip.is_some()||motion.is_some()||state.animated()||self.live_pose.is_some()
+                ||self.warmup.is_some()||self.act.is_some()||self.knock_time.is_some()||self.wear.pose.animating();
+            let cold_probe=policy.may_adapt&&moving&&fit_context.cold_generation();
+            // Some materials across different groups can share the immutable pose, but a
+            // per-part animate path must remain serial (including the GL in-place last part).
+            let mut candidates=Vec::new();let mut adaptive_candidates=Vec::new();let mut nearest_heavy=0usize;
+            for (i,p) in self.parts.iter().enumerate(){
+                if !visible(p){continue;}
+                let cost=fit_context.estimate_cost(i,p.tags.role,&p.indices,policy.tuned);
+                let alt_cost=if cold_probe&&!policy.tuned{fit_context.estimate_cost(i,p.tags.role,&p.indices,true)}else{cost};
+                if cost<1500 && (!cold_probe||alt_cost<1500){continue;}
+                let dynamic=self.skirts.get(&p.vertex_group).filter(|_|!original_mode&&skirt.is_some());
+                let cloth=dynamic.is_some()||p.cloth.targets().any(|t|state.permits_target(t));
+                let enabled=dynamic.map(|m|skirt.as_deref().map_or(true,|s|s.enabled_for(m.kind))).unwrap_or_else(||fit_enabled(p));
+                let from_dynamic=dynamic.is_some()&&enabled&&skirt.is_some();
+                if from_dynamic||!cloth||!enabled{
+                    if cost>=1500{candidates.push((i,from_dynamic,cost,p.positions.len()));}
+                    if cold_probe&&alt_cost>=1500{
+                        adaptive_candidates.push((i,from_dynamic,alt_cost,p.positions.len()));
+                        nearest_heavy+=usize::from(fit_context.nearest_heavy(i,p.tags.role));
+                    }
+                }
+            }
+            // Count only eligible full closest-query fits on an active cold torso.
+            // The retained-row budget must still allow five genuine heavy jobs.
+            let expanded=if cold_probe&&nearest_heavy>=8 {
+                let plan=garment_jobs::select_candidates(adaptive_candidates,5,true);
+                (plan.iter().filter(|x|fit_context.nearest_heavy(x.0,self.parts[x.0].tags.role)).take(5).count()==5).then_some(plan)
+            }else{None};
+            let promoted=expanded.is_some();
+            let (workers,tuned_cost,plan)=if let Some(plan)=expanded{(5,true,plan)}else{(policy.workers,policy.tuned,garment_jobs::select_candidates(candidates,policy.workers,policy.tuned))};
+            garment_jobs::note_policy(workers,tuned_cost,promoted,nearest_heavy,cold_probe,plan.len());
+            if plan.len()>=2 {
+                let try_hot=garment_jobs::hot_gate()&&reach.is_none()&&clip.is_none()&&motion.is_none()
+                    &&!state.animated()&&self.live_pose.is_none()&&self.warmup.is_none()&&self.act.is_none()
+                    &&self.knock_time.is_none()&&!self.wear.pose.animating();
+                #[cfg(all(test,ani_dx12))]mixed_neutral_probe::plan(workers,&plan);
+                // R43 certified the original neutral serial relocation only
+                // for this fail-closed gate. R46 additionally needs the real
+                // R44 cold five-lane independent material queue, no extra lanes.
+                #[cfg(ani_dx12)]
+                let mut mixed_permit={
+                    use super::skirt::mixed_neutral;
+                    if mixed_neutral::requested()&&!original_mode&&reach.is_none()
+                        &&state.activity()==Activity::Idle&&state.contact.is_none()&&state.effect().is_none()&&!state.stockings_damaged()
+                        &&!self.wear.pose.animating()&&!self.wear.shoe_off(0)&&!self.wear.shoe_off(1)
+                        
+                        &&nylon.as_deref().is_none_or(|n|!n.active())
+                        &&skirt.as_deref().is_some_and(|s|s.neutral_mixed_allowed()){
+                        fit_context.mixed_permit(&plan,workers,try_hot)
+                    }else{None}
+                };
+                #[cfg(ani_dx12)]let mut mixed_parts=Vec::<usize>::new();
+                #[cfg(ani_dx12)]if mixed_permit.is_some(){
+                    use super::skirt::mixed_neutral;
+                    // Select precisely the same first qualifying authored part
+                    // per dynamic group as the original late/prefill loop.
+                    // Bound additional retained rows/jobs before any base or
+                    // mutable state is moved; unsupported route stays original.
+                    let mut rows=plan.iter().map(|p|p.3).fold(0usize,usize::saturating_add);
+                    let simulation=skirt.as_deref().unwrap();let mut over=false;
+                    for (i,p) in self.parts.iter().enumerate(){
+                        if !visible(p)||skirt_points.contains_key(&p.vertex_group)
+                            ||mixed_parts.iter().any(|&j|self.parts[j].vertex_group==p.vertex_group){continue;}
+                        let Some(mesh)=self.skirts.get(&p.vertex_group)else{continue;};if !simulation.enabled_for(mesh.kind){continue;}
+                        rows=rows.saturating_add(p.positions.len());
+                        if rows>mixed_neutral::MAX_RETAINED_ROWS||mixed_parts.len()>=mixed_neutral::MAX_GROUPS{over=true;break;}
+                        mixed_parts.push(i);
+                    }
+                    if over||mixed_parts.is_empty(){mixed_parts.clear();mixed_permit=None;}
+                }
+                if plan.iter().any(|p|p.1){
+                    // Fill every eligible dynamic group in old order, including ones not
+                    // assigned to a worker, before any material-only work. No anchors here.
+                    for (i,p) in self.parts.iter().enumerate(){
+                        if !visible(p)||skirt_points.contains_key(&p.vertex_group){continue;}
+                        let (Some(mesh),Some(simulation))=(self.skirts.get(&p.vertex_group).filter(|_|!original_mode),skirt.as_deref_mut()) else{continue;};
+                        if !simulation.enabled_for(mesh.kind){continue;}
+                        let (base,_,_)=groups[p.vertex_group].get_or_insert_with(||pose_group(p));
+                        skirt_points.insert(p.vertex_group,pose_dynamic(p,mesh,simulation,base));
+                        #[cfg(all(test,ani_dx12))]mixed_neutral_probe::group(p.vertex_group,true,false);
+                    }
+                }
+                // Immutable current bases remain serial and use the exact
+                // proof-certified authored first occurrence (no worker Rig).
+                #[cfg(ani_dx12)]for &i in &mixed_parts{let p=&self.parts[i];groups[p.vertex_group].get_or_insert_with(||pose_group(p));}
+                for &(i,from_dynamic,_,_) in &plan {if !from_dynamic{let p=&self.parts[i];groups[p.vertex_group].get_or_insert_with(||pose_group(p));}}
+                let tasks=plan.iter().map(|&(i,from_dynamic,_,_)|{let p=&self.parts[i];let points=if from_dynamic{skirt_points[&p.vertex_group].as_slice()}else{groups[p.vertex_group].as_ref().unwrap().0.as_slice()};garment_jobs::Task{part:i,role:p.tags.role,indices:&p.indices,points}}).collect::<Vec<_>>();
+                let costs=plan.iter().map(|p|p.2).collect::<Vec<_>>();
+                #[cfg(ani_dx12)]let mut mixed_points=Vec::new();
+                #[cfg(ani_dx12)]let results=if let Some(permit)=mixed_permit{
+                    use super::skirt::mixed_neutral;
+                    // Same current fabric/normalized collision input selection
+                    // as pose_dynamic's empty-control branch. No Rig or state
+                    // references are captured by the worker closure.
+                    let inputs=mixed_parts.iter().map(|&i|{
+                        let p=&self.parts[i];let id=p.vertex_group;
+                        let (fabric,owned)=match self.fabrics.get(&id){
+                            Some((fabric,ids))=>(fabric,std::borrow::Cow::Owned(ids.iter().filter_map(|&i|bodies.get(i)).map(|&body|self.normalized_body(body)).collect())),
+                            None=>(&self.fabric.0,std::borrow::Cow::Borrowed(skirt_bodies.as_ref())),
+                        };
+                        mixed_neutral::Input{id,mesh:&self.skirts[&id],fabric,points:groups[id].as_ref().unwrap().0.as_slice(),bodies:owned,scale:self.scale}
+                    }).collect::<Vec<_>>();
+                    if let Some(tx)=mixed_neutral::Batch::new(skirt.as_deref_mut().unwrap(),inputs){
+                        let group_costs=tx.jobs().iter().map(mixed_neutral::Job::cost_hint).collect::<Vec<_>>();
+                        let (fitted,done)=fit_context.batch_mixed(&tasks,&costs,permit,tx.jobs(),&group_costs,&mixed_neutral::Job::solve);
+                        mixed_points=tx.commit(done);
+                        mixed_neutral::note_activation(mixed_points.len());
+                        #[cfg(all(test,ani_dx12))]for (id,_) in &mixed_points{mixed_neutral_probe::group(*id,false,true);}
+                        fitted
+                    }else{fit_context.batch(&tasks,&costs,workers,try_hot)}
+                }else{fit_context.batch(&tasks,&costs,workers,try_hot)};
+                #[cfg(not(ani_dx12))]let results=fit_context.batch(&tasks,&costs,workers,try_hot);
+                for (task,result) in tasks.iter().zip(results){prepared_garment.insert(task.part,result);}
+                // `tasks` borrowed the original dynamic points in other paths.
+                // Mixed groups enter the same existing cache only after all
+                // workers joined and the original Simulation owns them again.
+                #[cfg(ani_dx12)]{drop(tasks);for (id,points) in mixed_points{assert!(skirt_points.insert(id,points).is_none());}}
+            }
+            account(3,start);stamps[3].set(stamps[3].get().saturating_sub(stamps[1].get()-skin_before));
+        }
+        // Preserve the original no-seat gate. The additional route is a
+        // current procedural ledge pose only, not an arbitrary back/seat
+        // classifier or a partially entering seat without the same context.
+        #[cfg(ani_dx12)]
+        let seated_lazy = state.on_ledge() && seat && pelvis.is_some()
+            && super::scene::lazy_source::seated_enabled();
+        #[cfg(ani_dx12)]
+        let seat_trace = state.on_ledge() && super::scene::lazy_source::seated_trace();
+        #[cfg(ani_dx12)]
+        let seat_full_only=seated_lazy && super::scene::lazy_source::seated_full_only();
+        // Retain the single R37 mode chooser and its actual append limits.
+        // Only a genuine R38 seat with R40 full-only can deny slots; ordinary
+        // R35 full, R36 slots and R37 adaptive choices remain independent.
+        #[cfg(ani_dx12)]
+        let (previous_copy_mode,prior_full_bytes,prior_copy_bytes,trace_referenced,previous_copy_affordable)={
+            use super::scene::lazy_source as source;
+            let cost=|slots:bool|source::copy_cost(prior.iter().filter(|r|r.start.is_none()).map(|r|{
+                let part=self.parts.get(r.part)?;
+                Some(if slots{
+                    let section=&gpu_frame.as_ref()?.owner.sections.get(r.part)?.0;
+                    if section.slot.len()!=part.positions.len(){return None}
+                    section.vertices.len()
+                }else{part.positions.len()})
+            }));
+            let requested=_lazy_source_request && cache && retain && retain_meta
+                && !state.censor() && ((pelvis.is_none() && !seat) || seated_lazy) && !has_lighting && !use_atlas
+                && model.notebook.is_none() && model.can.is_none() && state.effect().is_none()
+                && (model.hide_shadow || (model.ground.is_some() && self.fragments.as_ref().is_some_and(|a|a.lit())));
+            let inspect=seat_trace&&_lazy_source_request;
+            let referenced=(requested||inspect)&&source::select_referenced(source::referenced_enabled(),seated_lazy,seat_full_only);
+            let adaptive=(requested||inspect)&&source::adaptive_enabled();
+            let mode=source::choose_copy_mode(requested,referenced,adaptive,||cost(false),||cost(true));
+            if inspect{
+                // Diagnostic only: display the same attempted policy even
+                // if another prior gate prevented begin. No extra cost scan
+                // on default or timed path. The current mode is the chooser's
+                // result; the larger cap is NEVER selected by full-only.
+                let full=cost(false);
+                let try_slots=referenced&&(!adaptive||!full.is_some_and(|n|n<=source::COPY_LIMIT));
+                let selected=if try_slots{cost(true)}else{full};
+                (mode,full,selected,try_slots,selected.is_some_and(|n|n<=source::copy_cap(try_slots)))
+            }else{(mode,None,None,false,false)}
+        };
+        #[cfg(ani_dx12)]
+        let mut seat_counts=(0usize,0usize,0usize,0usize); // accepted runs, support runs, old corners, first-use IDs
+        #[cfg(ani_dx12)]
+        let mut seat_copy_peak=0usize;
+        #[cfg(ani_dx12)]
+        model.begin_lazy_source_mode(previous_copy_mode);
+        #[cfg(ani_dx12)]
+        let seat_began=seat_trace && model.lazy_source.active();
+        #[cfg(all(test,ani_dx12))]
+        let mut slot_census=referenced_slot_census::Census::begin(
+            !state.censor() && pelvis.is_none() && !seat && !has_lighting && !use_atlas
+            && model.notebook.is_none() && model.can.is_none() && state.effect().is_none()
+            && (model.hide_shadow || (model.ground.is_some() && self.fragments.as_ref().is_some_and(|a|a.lit()))));
+        for (part_index, part) in self.parts.iter().enumerate() {
+            if !visible(part) {
+                continue;
+            }
+            let (base, targets, offset) = groups[part.vertex_group].get_or_insert_with(|| pose_group(part));
+            let fabric_start=stamp();
+            let dynamic = self.skirts.get(&part.vertex_group).filter(|_| !original_mode && skirt.is_some());
+            let cloth = dynamic.is_some() || part.cloth.targets().any(|t| state.permits_target(t));
+            let smooth_cloth_normals = cloth
+                && !part.normals.is_empty()
+                && (dynamic.is_some()
+                    || matches!(state.activity(), Activity::Lift(_))
+                    || reach.is_some_and(|(t, _)| {
+                        matches!(t, Target::Hem(_) | Target::Stocking { .. })
+                    }));
+            let cloth_normals = if has_lighting && smooth_cloth_normals {
+                Some(
+                    part.indices
+                        .chunks_exact(3)
+                        .map(|tri| {
+                            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| base[i as usize]);
+                            (b - a).cross(c - a).normalize_or_zero()
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            };
+            let mut deformed;
+            let cloth_enabled = dynamic
+                .map(|m| skirt.as_deref().map_or(true, |s| s.enabled_for(m.kind)))
+                .unwrap_or_else(|| fit_enabled(part));
+            let skirt_posed = if let (Some(mesh), Some(simulation)) = (
+                dynamic,
+                skirt.as_deref_mut().filter(|_| cloth_enabled),
+            ) {
+                let points=skirt_points.entry(part.vertex_group).or_insert_with(||{
+                    let points=pose_dynamic(part,mesh,simulation,base);
+                    #[cfg(all(test,ani_dx12))]mixed_neutral_probe::group(part.vertex_group,false,false);
+                    points
                 });
                 part.cloth.append_anchors(points, state, &mut model.anchors);
                 &*points
@@ -7419,38 +7724,13 @@ impl Rig {
             } else {
                 &*base
             };
-            let panel_enabled = if part.tags.role == Role::Skirt { fit_lower } else { fit_upper };
-            let panel = self.panel_edges.get(&part_index).filter(|_| panel_enabled)
-                .and_then(|edges| edges.fit(skirt_posed));
-            let fabric_points = panel.as_deref().unwrap_or(skirt_posed);
-            let fitted_garment = if part.tags.role == Role::Skirt && fit_lower {
-                let run_skin = torso_pose.is_some()
-                    && has_hip_tris
-                    && garment_fit::GarmentFit::wants_skirt_skin_guard(&part.indices);
-                let run_shell = self.garment_fit.has_shell_guard(part_index);
-                if run_skin || run_shell {
-                    let mut pts = fabric_points.to_vec();
-                    let mut changed = false;
-                    if run_skin {
-                        if let Some(tp) = torso_pose.as_ref() {
-                            self.garment_fit.apply_skirt_skin_guard(
-                                tp, &mut pts, &part.indices, 0.0025 * self.scale,
-                            );
-                            changed = pts.as_slice() != fabric_points;
-                        }
-                    }
-                    let shell_changed = run_shell
-                        && self.garment_fit.apply_shell_guard(part_index, &mut pts);
-                    (shell_changed || changed).then_some(pts)
-                } else {
-                    None
-                }
-            } else {
-                torso_pose.as_ref().filter(|_| fit_enabled(part))
-                    .and_then(|tp| self.garment_fit.apply(part_index, tp, fabric_points))
-            };
-            let garment_deformed = fitted_garment.is_some() || panel.is_some();
-            let points: &[Vec3] = fitted_garment.as_deref().unwrap_or(fabric_points);
+            let garment_jobs::Prepared{panel,fitted_garment,draped}=prepared_garment.remove(&part_index)
+                .unwrap_or_else(||fit_context.prepare(&garment_jobs::Task{part:part_index,role:part.tags.role,indices:&part.indices,points:skirt_posed}));
+            let fabric_points=panel.as_deref().unwrap_or(skirt_posed);
+            let fitted_points=fitted_garment.as_deref().unwrap_or(fabric_points);
+            let garment_deformed = fitted_garment.is_some() || panel.is_some() || draped.is_some();
+            let points: &[Vec3]=draped.as_deref().unwrap_or(fitted_points);
+            account(3,fabric_start);
             let fitting=[0,1].map(|i|self.wear.shoe_off(i) && self.wear.pose.equip_preview(i));
             if self.wear.has_shoe_part(part_index) && fitting!=[false,false] {
                 for (fi,t) in part.indices.chunks_exact(3).enumerate(){
@@ -7467,6 +7747,7 @@ impl Rig {
             if let Some(book) = model.notebook.as_mut() {
                 book.clear_hand_surface(points, targets);
             }
+            let nylon_start=stamp();
             let allow_nylon = skirt.as_deref().is_none_or(|s| s.physics().stockings_tear)
                 || state.stockings_damaged()
                 || nylon.as_deref().is_some_and(super::nylon::Simulator::active);
@@ -7484,9 +7765,20 @@ impl Rig {
                 model.nylon_pose.insert(part_index, points.to_vec());
             }
             let nylon_normals = part.nylon.as_ref().zip(nylon_points.as_deref()).map(|(mesh, points)| mesh.normals(points));
+            account(4,nylon_start);
+            let surface_start=stamp();
+            let partial_shoe=self.wear.has_shoe_part(part_index)&&self.wear.any_off();
             let mut own_offset = None;
-            let offset = if cloth || garment_deformed { &mut own_offset } else { offset };
-            let start = if points.len() < part.indices.len()
+            let no_part_override=!garment_deformed && !partial_shoe &&
+                nylon_points.is_none() && nylon_mask.is_none();
+            let shared_skirt=share_skirt && dynamic.is_some() && cloth_enabled &&
+                no_part_override && std::ptr::eq(points.as_ptr(),skirt_posed.as_ptr());
+            let offset=if shared_skirt {&mut skirt_offsets[part.vertex_group]}
+                else if cloth || garment_deformed {&mut own_offset}else{offset};
+            let shared = !cloth && no_part_override &&
+                std::ptr::eq(points.as_ptr(),base.as_ptr());
+            let corners = if shared || shared_skirt {group_corners[part.vertex_group]} else {part.indices.len()};
+            let start = if points.len() < corners
                 && model.unique.len() + points.len() <= 1_000_000
             {
                 Some(*offset.get_or_insert_with(|| {
@@ -7633,15 +7925,8 @@ impl Rig {
                     // Shader reads (position delta, reference, fitted) by section-local slot.
                     let rotate=garment_deformed || smooth_cloth_normals;
                     let reference=if smooth_cloth_normals {base.as_slice()} else {skirt_posed};
-                    gpu.dynamic[gpu.table+part_index]=[gpu.dynamic.len() as f32,if rotate {3.} else {1.},normal_eps_sq,0.];
-                    gpu.dynamic.reserve(section.vertices.len()*if rotate {3}else{1});
-                    for &i in &section.vertices{
-                        gpu.dynamic.push((points[i]-base[i]).extend(0.).to_array());
-                        if rotate {
-                            gpu.dynamic.push(reference[i].extend(0.).to_array());
-                            gpu.dynamic.push(points[i].extend(0.).to_array());
-                        }
-                    }
+                    gpu.append_correction(part_index,base,points,rotate.then_some(reference),
+                        &part.indices,normal_eps_sq,std::env::var_os("ANI_FORCE_DENSE_CORRECTIONS").is_some());
                 }
             }
             let part_surface_tex = part.texture.map(|idx| {
@@ -7672,7 +7957,7 @@ impl Rig {
                 gpu.primitives.push((part_index,part.indices.len()/3,color,part_skin_bias,part_surface_tex.is_some()));
             }
             #[cfg(ani_dx12)]
-            { cache &= part.nylon.is_none(); }
+            { cache &= !partial_shoe && nylon_points.is_none() && nylon_mask.is_none(); }
             #[cfg(ani_dx12)]
             let run=super::scene::FaceRun{part:part_index,start,surface:part_surface_tex,
                 double_sided:part_double_sided,skin:part_skin_bias,gpu_normals:gpu_normal_only};
@@ -7681,13 +7966,61 @@ impl Rig {
             #[cfg(ani_dx12)]
             if cache {model.face_runs.push(run);}
             #[cfg(ani_dx12)]
-            let first_face=model.faces.len();
+            let first_face=model.face_count();
             #[cfg(ani_dx12)]
-            if !retain {
-                model.indexed.truncate(first_face);
-                model.surfaces.truncate(first_face);
-                model.fragment_faces.truncate(first_face);
+            {
+                if retain_meta && !retain {
+                    // Once the prefix diverges, old output face indices no
+                    // longer identify the same authored shoe/chart entries.
+                    model.truncate_authored_meta(first_face);
+                    retain_meta=false;
+                }
+                if retain_meta {
+                    // cache's preconditions exclude hidden shoe subsets,
+                    // damaged/skipped triangles and refined nylon children.
+                    model.face_meta_reused+=part.indices.len()/3;
+                }
+                if !retain {
+                    model.indexed.truncate(first_face);
+                    model.surfaces.truncate(first_face);
+                    model.fragment_faces.truncate(first_face);
+                }
             }
+            account(5,surface_start);
+            let face_start=stamp();
+            #[cfg(ani_dx12)]
+            if model.lazy_source.active(){
+                if cache && retain && retain_meta && gpu_normal_only && !partial_shoe
+                    && nylon_points.is_none() && nylon_mask.is_none()
+                    // The support predicate must visit only rendered, original
+                    // unsplit source IDs. The normal lazy run guards above
+                    // exclude hidden/damaged/refined triangles; independently
+                    // certify the exact first-use ordering before appending.
+                    && support.is_none_or(|_|model.lazy_source.certify_seat_support(part_index,&section,&part.indices,points.len()))
+                    && model.append_lazy_run(part_index,&part.indices,targets,|fi|part.cloth.target(fi),
+                        points,start,part.tags.role,color,source_context,state,Some(&section))
+                {
+                    if seat_trace{seat_counts.0+=1;seat_copy_peak=seat_copy_peak.max(model.lazy_source.copied_bytes());}
+                    if let Some((center,length,front))=support{
+                        model.ledge_support=super::scene::lazy_source::reduce_seated_support(model.ledge_support,
+                            points,&part.indices,&section,center,length,front,lying);
+                        if seat_trace{seat_counts.1+=1;seat_counts.2+=part.indices.len();seat_counts.3+=section.vertices.len();}
+                    }
+                    account(6,face_start);
+                    remaining[part.vertex_group]-=1;
+                    if remaining[part.vertex_group]==0{groups[part.vertex_group]=None;}
+                    continue;
+                }
+                // Failed late proof or bounded mixed-copy budget: restore the
+                // exact prefix before existing eager loop, never resimulate.
+                model.force_eager_faces();
+            }
+            #[cfg(all(test,ani_dx12))]
+            let slot_snapshot=slot_census.as_mut().and_then(|c|c.capture(part,points,start,&section,first_face,[
+                cache && retain && retain_meta,
+                gpu_normal_only && !has_lighting,
+                !partial_shoe && nylon_points.is_none() && nylon_mask.is_none(),
+            ]));
             for (fi, t, shoe_side) in self.wear.attached_faces(part_index, &part.indices) {
                 let [a, b, c] = [t[0] as usize, t[1] as usize, t[2] as usize];
                 let target = if targets[a] == targets[b] || targets[a] == targets[c] {
@@ -7756,10 +8089,10 @@ impl Rig {
                         }
                     }
                     if let Some(mask_uv) = mask_uv {
-                        model.nylon_faces.insert(model.faces.len(),super::nylon::Face {part:part_index,source:fi,bary,mask_uv});
+                        model.nylon_faces.insert(model.eager_faces.len(),super::nylon::Face {part:part_index,source:fi,bary,mask_uv});
                     }
-                    if part.grip_passthrough {
-                        model.grip_passthrough.insert(model.faces.len());
+                    if !retain_meta && part.grip_passthrough {
+                        model.grip_passthrough.insert(model.eager_faces.len());
                     }
                     if self.fragments.is_some() && !(retain && gpu_normal_only) {
                         let mut corners = if gpu_normal_only {[Vec3::ZERO;3]}else if let Some(smooth) = cloth_vertex_normals.as_deref() {
@@ -7781,7 +8114,7 @@ impl Rig {
                         if let Some((child, normals)) = child.zip(nylon_normals.as_deref()) {
                             corners = child.ids.map(|i| normals[i]);
                         }
-                        if retain {model.fragment_faces[model.faces.len()].normals=corners;}else{model.fragment_faces.push(super::surface_gl::Face{part:part_index,ids:[a,b,c],blend:split.then_some(bary),normals:corners,double_sided:part_double_sided,skin:part_skin_bias});}
+                        if retain {model.fragment_faces[model.eager_faces.len()].normals=corners;}else{model.fragment_faces.push(super::surface_gl::Face{part:part_index,ids:[a,b,c],blend:split.then_some(bary),normals:corners,double_sided:part_double_sided,skin:part_skin_bias});}
                     }
                     if has_lighting {
                         model.lighting.push((!part.lighting.is_empty()).then(|| {
@@ -7834,69 +8167,8 @@ impl Rig {
                             }
                         }
                     }
-                    let cloth_below_waist = cloth.filter(|t| {
-                        if !matches!(t, Target::Hem(_)) {
-                            return true;
-                        }
-                        match (anatomy, torso_box) {
-                            (Some(body), Some((hips_p, bottom_y, _, span, ..))) => {
-                                let p = (points[a] + points[b] + points[c]) / (3. * self.scale) + self.center;
-                                (p - hips_p).dot(body.up) < bottom_y + 0.10 * span
-                            }
-                            _ => true,
-                        }
-                    });
-                    // A garment can cover the seat. Keep the hanging hem
-                    // grabbable below that region and don't hit through hair.
-                    let back_tap = seat && !matches!(part.tags.role, Role::Hair)
-                        && !target.is_some_and(|t| t.is_limb() || t==Target::Head)
-                        && anatomy.is_some_and(|body| {
-                            let p=(vertices[0]+vertices[1]+vertices[2])/(3.*self.scale)+self.center;
-                            body.seat(p)
-                        });
-                    let target = back_tap.then_some(Target::Backside).or(cloth_below_waist).or_else(|| {
-                        if let Some(t) = target {
-                            if t != Target::Torso {
-                                if matches!(t, Target::Breast { .. }) && !permits_breast {
-                                    return Some(Target::Torso);
-                                }
-                                return state.permits_target(t).then_some(t);
-                            }
-                        }
-                        if matches!(part.tags.role, Role::Hair | Role::Stockings) { return None; }
-                        let Some(body) = anatomy else { return target; };
-                        let p = (points[a] + points[b] + points[c]) / (3. * self.scale) + self.center;
-                        if permits_breast {
-                            if let (Some(center), Some((_, _, _, span, half_w, _))) = (chest, torso_box) {
-                                let d = p - center;
-                                let x = d.dot(body.side);
-                                let y = d.dot(body.up);
-                                if d.dot(body.front) > 0.06 * span
-                                    && (x.abs() / (0.78 * half_w)).powi(2) + (y / (0.18 * span)).powi(2) < 1.
-                                {
-                                    return Some(Target::Breast { left: x >= 0. });
-                                }
-                            }
-                        }
-                        if let Some((hips_p, bottom_y, neck_y, _span, half_w, half_d)) = torso_box {
-                            let d = p - hips_p;
-                            let y = d.dot(body.up);
-                            if target == Some(Target::Torso) {
-                                return (y >= bottom_y).then_some(Target::Torso);
-                            }
-                            if target.is_none()
-                                && y >= bottom_y
-                                && y <= neck_y
-                                && d.dot(body.side).abs() <= half_w
-                                && d.dot(body.front).abs() <= half_d
-                            {
-                                return Some(Target::Torso);
-                            }
-                            return None;
-                        }
-                        let height = (p - body.center).dot(body.up) / body.length;
-                        target.filter(|_| height >= 0.06)
-                    });
+                    let target=source_classify::resolve(source_context,part.tags.role,target,cloth,
+                        [points[a],points[b],points[c]],vertices,|t|state.permits_target(t));
                     if use_atlas {
                         model.draw_faces.push(part.atlas.get(fi).copied().flatten().map(|mut surface| {
                             surface.uv = uv(surface.uv);
@@ -7906,11 +8178,11 @@ impl Rig {
                     if !retain {model
                         .indexed
                         .push(start.filter(|_| !split).map_or([u32::MAX; 3], |s| [s + t[0], s + t[1], s + t[2]]));}
-                    if let Some(side)=shoe_side {
-                        model.shoe_sides.insert(model.faces.len(),side);
-                        model.wearable_faces.insert(model.faces.len(),super::wardrobe_interaction::Kind::Footwear);
+                    if let Some(side)=shoe_side.filter(|_|!retain_meta) {
+                        model.shoe_sides.insert(model.eager_faces.len(),side);
+                        model.wearable_faces.insert(model.eager_faces.len(),super::wardrobe_interaction::Kind::Footwear);
                     }
-                    model.faces.push(Face {
+                    model.eager_faces.push(Face {
                         vertices,
                         color: face_color,
                         target,
@@ -7925,8 +8197,13 @@ impl Rig {
                     }));}
                 }
             }
+            account(6,face_start);
+            #[cfg(all(test,ani_dx12))]
+            if let (Some(c),Some(snapshot))=(&mut slot_census,&slot_snapshot){
+                c.verify(snapshot,part,&section,points,&model,part_index);
+            }
             #[cfg(ani_dx12)]
-            if cache && model.faces.len()-first_face!=part.indices.len()/3{
+            if cache && model.face_count()-first_face!=part.indices.len()/3{
                 model.face_runs.pop();
                 cache=false;
             }
@@ -7937,9 +8214,14 @@ impl Rig {
         }
         #[cfg(ani_dx12)]
         {
-        model.indexed.truncate(model.faces.len());
-        model.surfaces.truncate(model.faces.len());
-        model.fragment_faces.truncate(model.faces.len());
+        model.indexed.truncate(model.face_count());
+        model.surfaces.truncate(model.face_count());
+        model.fragment_faces.truncate(model.face_count());
+        // A trailing hidden material may leave the entire surviving prefix
+        // identical while removing its old authored suffix.
+        if retain_meta && prior.len()!=model.face_runs.len() {
+            model.truncate_authored_meta(model.face_count());
+        }
         }
         // Fit the invisible receiver to the supporting shoe only in a grounded stance.
         // Authored motion and airborne grabs keep the fixed rest floor.
@@ -7972,7 +8254,7 @@ impl Rig {
             let mut bmin = Vec3::splat(f32::INFINITY);
             let mut bmax = Vec3::splat(f32::NEG_INFINITY);
             let mut has_breast = false;
-            for face in &model.faces {
+            for face in model.faces() {
                 if matches!(face.target, Some(Target::Breast { .. })) {
                     for &p in &face.vertices {
                         bmin = bmin.min(p);
@@ -8021,7 +8303,48 @@ impl Rig {
             model.animate_props(state);
         }
         #[cfg(ani_dx12)]
-        { model.gpu_skin = gpu_frame.map(Arc::new); }
+        {
+            // Complete identity proves stable authored charts/source IDs, not
+            // stable poses, normals, targets, masks, or screen-space depths.
+            // Appended props and incomplete material runs receive no epoch.
+            if epoch_enabled && cache && !model.face_runs.is_empty() &&
+                model.nylon_masks.is_empty() && model.indexed.len()==model.face_count() &&
+                model.surfaces.len()==model.face_count() && model.fragment_faces.len()==model.face_count() &&
+                gpu_frame.as_ref().is_some_and(|gpu|gpu.primitives.iter().map(|p|p.1).sum::<usize>()==model.face_count()) {
+                static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1);
+                model.face_topology_epoch=if retain && prior.len()==model.face_runs.len() {
+                    previous_epoch.or_else(||Some(NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)))
+                }else{Some(NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed))};
+                model.face_meta_cached=metadata_enabled;
+            }
+            model.gpu_skin = gpu_frame.map(Arc::new);
+        }
+        if let Some(t)=eval_begin{
+            use std::sync::atomic::{AtomicU32,Ordering};
+            static N:AtomicU32=AtomicU32::new(0);
+            let n=N.fetch_add(1,Ordering::Relaxed);
+            if n<3||n%30==0{
+                let all=t.elapsed().as_nanos() as u64;
+                let measured: u64=stamps[..7].iter().map(|x|x.get()).sum();
+                stamps[7].set(all.saturating_sub(measured));
+                let ms=|i:usize|stamps[i].get() as f64/1e6;
+                eprintln!("ANI eval CPU ms total={:.3} bones={:.3} skin={:.3} garment_prepare={:.3} fabric={:.3} nylon={:.3} surface={:.3} faces={:.3} other={:.3}",
+                    all as f64/1e6,ms(0),ms(1),ms(2),ms(3),ms(4),ms(5),ms(6),ms(7));
+            }
+        }
+        #[cfg(ani_dx12)]
+        if seat_trace{
+            let (runs,support_runs,corners,ids)=seat_counts;
+            eprintln!("ANI_LAZY_SEAT requested={} gate={} began={} complete={} runs={runs} support_runs={support_runs} authored_corners={corners} unique_ids={ids} support={} seat={} pelvis={} copy_affordable={} full_only={} backing={} prior_full_bytes={} prior_copy_bytes={} actual_copied_peak={seat_copy_peak}",
+                _lazy_source_request,seated_lazy,seat_began,model.lazy_source.active(),model.ledge_support.is_some(),seat,pelvis.is_some(),previous_copy_affordable,
+                seat_full_only,if !_lazy_source_request{"none"}else if trace_referenced{"referenced"}else{"full"},
+                prior_full_bytes.map_or(-1i128,|n|n as i128),prior_copy_bytes.map_or(-1i128,|n|n as i128));
+        }
+        #[cfg(ani_dx12)]
+        model.lazy_source.trace_completed();
+        #[cfg(all(test,ani_dx12))]
+        if let Some(c)=slot_census{c.finish();}
+        garment_fit::report_contact_profile();
         model
     }
     #[cfg(any(test, all(feature = "desktop", not(target_os = "android"))))]
@@ -8090,6 +8413,7 @@ pub fn inspect_model(args: &[String], use_profile: bool) -> Result<String, Strin
     let mut reach = None;
     let mut state = Companion::default();
     let mut materials = false;
+    let mut passive_probe=false;
     let mut material_faces = std::collections::BTreeSet::<usize>::new();
     let profile = if use_profile {
         let p = crate::profile::Profile::load(path)?;
@@ -8100,6 +8424,7 @@ pub fn inspect_model(args: &[String], use_profile: bool) -> Result<String, Strin
     };
     while !args.is_empty() {
         match args {
+            [flag, rest @ ..] if flag == "--passive-skirt-check" => {passive_probe=true;args=rest;}
             [flag, rest @ ..] if flag == "--materials" => {
                 materials = true;
                 args = rest;
@@ -8179,15 +8504,16 @@ pub fn inspect_model(args: &[String], use_profile: bool) -> Result<String, Strin
             .ok_or("Профиль выбрал встроенный манекен")?,
         None => path,
     };
-    let rig = Rig::open(path)?;
+    let mut rig = Rig::open(path)?;
     let mut report = rig.report(path, clip, time, reach, &state)?;
+    if passive_probe {report["passive_skirt_motion"]=rig.passive_motion_probe(&state,clip);}
     report["outfit"] = state.outfit_id().into();
     report["hairstyle"] = state.hairstyle.clone().into();
     if materials {
         let model = rig.frame(clip.map(|id| (id, time as f32 / 1000.)), &state, reach);
         if material_faces
             .last()
-            .is_some_and(|&i| i >= model.faces.len())
+            .is_some_and(|&i| i >= model.face_count())
         {
             return Err("Индекс грани вне модели".into());
         }
@@ -8214,7 +8540,7 @@ pub fn inspect_model(args: &[String], use_profile: bool) -> Result<String, Strin
             entry.2 += usize::from(s.ao < 1.);
             entry.3 += usize::from(colors.get(&i).is_some_and(|v| v.1 != [0; 3]));
             if first || material_faces.contains(&i) {
-                let [a, b, c] = model.faces[i].vertices;
+                let [a, b, c] = model.faces()[i].vertices;
                 let geom = (b - a).cross(c - a).normalize_or_zero();
                 let mut normal = view.rot()
                     * if m.normal == Vec3::ZERO {
@@ -8225,7 +8551,7 @@ pub fn inspect_model(args: &[String], use_profile: bool) -> Result<String, Strin
                 if (view.rot() * geom).z < 0. {
                     normal = -normal;
                 }
-                samples.push(serde_json::json!({"face":i,"material":s.index,"normal_world":m.normal.to_array(),"geometric_world":geom.to_array(),"normal_camera":normal.to_array(),"toon":s.toon.is_some(),"unlit":s.unlit,"ao":s.ao,"specular_rgb":s.spec.to_array(),"exponent":s.power,"base":model.faces[i].color.to_array(),"diffuse_rgba":colors.get(&i).map(|v|v.0),"highlight_rgb":colors.get(&i).map(|v|v.1)}));
+                samples.push(serde_json::json!({"face":i,"material":s.index,"normal_world":m.normal.to_array(),"geometric_world":geom.to_array(),"normal_camera":normal.to_array(),"toon":s.toon.is_some(),"unlit":s.unlit,"ao":s.ao,"specular_rgb":s.spec.to_array(),"exponent":s.power,"base":model.faces()[i].color.to_array(),"diffuse_rgba":colors.get(&i).map(|v|v.0),"highlight_rgb":colors.get(&i).map(|v|v.1)}));
             }
         }
         report["material_lighting"] = serde_json::json!({"counts":groups.iter().map(|(&id,&(faces,normals,occluded,highlights))|
@@ -8910,7 +9236,7 @@ mod tests {
             app.state.effect(),
             Some((crate::Effect::Change, _))
         ));
-        assert_eq!(socks.faces.len() + 513, cloak.faces.len());
+        assert_eq!(socks.faces().len() + 513, cloak.faces().len());
         assert!(!socks
             .anchors
             .iter()
@@ -8922,12 +9248,12 @@ mod tests {
             .unwrap()
             .0;
         app.state.tear(hole).unwrap();
-        assert!(rig.frame(None, &app.state, None).faces.len() < socks.faces.len());
+        assert!(rig.frame(None, &app.state, None).face_count() < socks.face_count());
         app.state.hairstyle = "short".into();
         app.state.reset_stockings();
         assert_eq!(
-            rig.frame(None, &app.state, None).faces.len() + 1,
-            socks.faces.len()
+            rig.frame(None, &app.state, None).face_count() + 1,
+            socks.face_count()
         );
     }
     #[test]
@@ -8940,8 +9266,8 @@ mod tests {
         let origin = base.anchor(hem).unwrap();
         let held = rig.frame(None, &s, Some((hem, origin + Vec3::Y * 0.18)));
         assert!(held.anchor(hem).unwrap().y > origin.y + 0.16);
-        assert_eq!(held.faces[512].vertices, base.faces[512].vertices);
-        assert!(base.faces[512].target.is_none());
+        assert_eq!(held.faces()[512].vertices, base.faces()[512].vertices);
+        assert!(base.faces()[512].target.is_none());
         s.advance(1000);
         assert_eq!(
             held.anchor(hem),
@@ -8965,8 +9291,8 @@ mod tests {
         let (hole, _) = patches(true).nth(24).unwrap();
         s.tear(hole).unwrap();
         let torn = rig.frame(None, &s, None);
-        assert!(torn.faces.len() < base.faces.len());
-        assert!(torn.faces.iter().all(|f| f.target != Some(hole)));
+        assert!(torn.face_count() < base.face_count());
+        assert!(torn.faces().iter().all(|f| f.target != Some(hole)));
         let edge=patches(true).find(|(t,_)|matches!((hole,t),(Target::Stocking{row:a,col:b,..},Target::Stocking{row:c,col:d,..}) if a==*c&&(b+1)%16==*d)).unwrap();
         let reach = Some((edge.0, edge.1 - Vec3::X * 0.4));
         let pulled = rig.frame(None, &s, reach);
@@ -8978,26 +9304,26 @@ mod tests {
         s.tear(patches(false).next().unwrap().0).unwrap();
         assert_eq!(rig.frame(None, &s, reach).anchor(edge.0), Some(displaced));
         s.reset_stockings();
-        assert_eq!(rig.frame(None, &s, None).faces.len(), base.faces.len());
+        assert_eq!(rig.frame(None, &s, None).faces().len(), base.faces().len());
         s.act(crate::Action::Color(crate::HairColor::Pink)).unwrap();
         s.advance(1400);
         let pink = rig.frame(None, &s, None);
         assert_ne!(
-            pink.faces[pink.faces.len() - 2].color,
-            base.faces[base.faces.len() - 2].color
+            pink.faces()[pink.faces().len() - 2].color,
+            base.faces()[base.faces().len() - 2].color
         );
         s.press(Target::Head).unwrap();
         s.advance(500);
         s.move_by(20).unwrap();
         let expression = rig.frame(None, &s, None);
-        let a = pink.faces.last().unwrap();
-        let b = expression.faces.last().unwrap();
+        let a = pink.faces().last().unwrap();
+        let b = expression.faces().last().unwrap();
         assert!(b.vertices[0].y > a.vertices[0].y && b.vertices[1].y < a.vertices[1].y);
         s.wear(crate::Outfit::Top);
         s.advance(650);
         assert_eq!(
-            rig.frame(None, &s, None).faces.len() + 513,
-            base.faces.len()
+            rig.frame(None, &s, None).faces().len() + 513,
+            base.faces().len()
         );
     }
     #[test]
@@ -9032,7 +9358,7 @@ mod tests {
             let (frame, _, times) = app
                 .frame
                 .prepare(r, &app.state, None, None, None, view, None);
-            (frame.model.faces.len(), times)
+            (frame.model.face_count(), times)
         };
         let (count, _) = render(&mut app);
         assert_eq!(render(&mut app).1, [std::time::Duration::ZERO; 4]);
@@ -9391,15 +9717,15 @@ mod tests {
         let mut settled = Value::Null;
         let restored = rig.evaluate(None, &s, None, None, Some(&mut settled));
         assert_eq!(back, settled);
-        assert_eq!(idle.faces[0].vertices, restored.faces[0].vertices);
+        assert_eq!(idle.faces()[0].vertices, restored.faces()[0].vertices);
         let sample = super::super::dance::Sample::default();
         let back_authored = rig.frame_motion(None, &s, None, Some(&sample));
         s.turn_to(crate::Pose::Front);
         s.advance(Companion::TURN_MS);
         let front_authored = rig.frame_motion(None, &s, None, Some(&sample));
         assert_eq!(
-            back_authored.faces[0].vertices,
-            front_authored.faces[0].vertices
+            back_authored.faces()[0].vertices,
+            front_authored.faces()[0].vertices
         );
         assert_eq!(rig.frame(None, &s, None).anchors, front.anchors);
     }
@@ -9432,9 +9758,9 @@ mod tests {
             let mut metrics = Value::Null;
             let talk = r.evaluate(None, &state, None, None, Some(&mut metrics));
             assert!(
-                rest.faces
+                rest.faces()
                     .iter()
-                    .zip(&talk.faces)
+                    .zip(talk.faces())
                     .any(|(a, b)| a.vertices != b.vertices),
                 "{version}"
             );
@@ -9445,11 +9771,11 @@ mod tests {
             }
             let external = super::super::dance::Sample::default();
             let authored = r.frame_motion(None, &state, None, Some(&external));
-            assert_eq!(rest.faces[0].vertices, authored.faces[0].vertices);
+            assert_eq!(rest.faces()[0].vertices, authored.faces()[0].vertices);
             r.speech = Default::default();
             assert_eq!(
-                rest.faces[0].vertices,
-                r.frame(None, &state, None).faces[0].vertices
+                rest.faces()[0].vertices,
+                r.frame(None, &state, None).faces()[0].vertices
             );
         }
     }
@@ -9480,10 +9806,10 @@ mod tests {
             rig.live_pose=Some(Arc::new(crate::openani::Pose::decode(&serde_json::to_vec(&wire).unwrap(),10).unwrap()));
             let live=rig.frame(None,&state,None);
             assert!(live.anchor(Target::LeftHand).unwrap().distance(actual)<1e-5);
-            assert_eq!(live.faces[0].vertices,animated.faces[0].vertices);
-            assert_eq!(rig.frame_motion(None,&state,None,Some(&sample)).faces[0].vertices,animated.faces[0].vertices);
+            assert_eq!(live.faces()[0].vertices,animated.faces()[0].vertices);
+            assert_eq!(rig.frame_motion(None,&state,None,Some(&sample)).faces()[0].vertices,animated.faces()[0].vertices);
             rig.live_pose=None;
-            assert_eq!(rig.frame(None,&state,None).faces[0].vertices,neutral.faces[0].vertices);
+            assert_eq!(rig.frame(None,&state,None).faces()[0].vertices,neutral.faces()[0].vertices);
         }
     }
 
@@ -9792,13 +10118,13 @@ mod tests {
             let rig = Rig::decode(&bytes, Path::new(".")).unwrap();
             assert_eq!(rig.clips[0].name, "Сдвиг");
             let state = Companion::default();
-            let rest = &rig.frame(None, &state, None).faces[0];
-            let moved = &rig.frame(Some((0, 0.5)), &state, None).faces[0];
+            let rest = rig.frame(None, &state, None).face_at(0);
+            let moved = rig.frame(Some((0, 0.5)), &state, None).face_at(0);
             assert_eq!(moved.target, Some(Target::LeftHand));
             assert!((moved.vertices[0].x - rest.vertices[0].x - 0.5).abs() < 0.0001);
             assert!((moved.vertices[1].x - rest.vertices[1].x - 1.).abs() < 0.0001);
             assert_eq!(
-                rig.frame(None, &state, None).faces[0].vertices,
+                rig.frame(None, &state, None).faces()[0].vertices,
                 rest.vertices
             );
         }
@@ -9875,11 +10201,11 @@ mod tests {
             [egui::pos2(0., 0.), egui::pos2(1., 0.), egui::pos2(0., 1.)]
         );
         assert!(
-            (rest.faces[0].vertices[2].y - animated.faces[0].vertices[2].y - 0.2).abs() < 0.0001
+            (rest.faces()[0].vertices[2].y - animated.faces()[0].vertices[2].y - 0.2).abs() < 0.0001
         );
         assert_eq!(
-            rest.faces[0].vertices,
-            rig.frame(None, &state, None).faces[0].vertices
+            rest.faces()[0].vertices,
+            rig.frame(None, &state, None).faces()[0].vertices
         );
     }
 
@@ -9944,7 +10270,7 @@ mod tests {
                 "{part:?}"
             );
             if !foot {
-                assert_ne!(pose.faces[0].vertices, rest.faces[0].vertices);
+                assert_ne!(pose.faces()[0].vertices, rest.faces()[0].vertices);
             } else {
                 let support = if sign > 0. {
                     Target::RightFoot
@@ -10171,7 +10497,7 @@ mod tests {
                 state.advance(16);
                 grab.set(grab::Input { rotation: Quat::IDENTITY, pixels: rig.pixels(270.), now_ms: state.now() });
                 let m = rig.evaluate_inner(None, &state, None, None, Some(&mut last_metrics), false, Some(&mut nylon), Some(&mut sim), Some(&mut grab));
-                assert!(m.faces.iter().flat_map(|f| f.vertices).all(|v| v.is_finite()), "{path}: non-finite vertex in idle");
+                assert!(m.faces().iter().flat_map(|f| f.vertices).all(|v| v.is_finite()), "{path}: non-finite vertex in idle");
             }
             let rest_right_hand = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab).anchor(Target::RightHand).unwrap();
             let head_pos = rig.frame_interactive(None, &state, None, None, &mut nylon, &mut sim, &mut grab).anchor(Target::Head).unwrap();

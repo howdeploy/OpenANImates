@@ -163,15 +163,15 @@ fn raster(model:&Model, view:View, size:[usize;2], scale:f32,
         let [a,b,c]=pts.map(|p|Pos2::ZERO+p.to_vec2()*scale);
         let area=cross(b-a,c-a);if area.abs()<1e-5{continue;}
         let lo=a.min(b).min(c);let hi=a.max(b).max(c);
-        let zs=model.faces[face].vertices.map(|p|(view.rot()*p).z);
+        let zs=model.face_vertices_at(face).map(|p|(view.rot()*p).z);
         let surface=model.surfaces.get(face).copied().flatten();
         let texture=surface.and_then(|s|textures.base.get(&s.source)).zip(surface);
-        let verts=model.faces[face].vertices.map(|p|view.rot()*p);
+        let verts=model.face_vertices_at(face).map(|p|view.rot()*p);
         let tag=model.fragment_faces.get(face).copied();
         if tag.is_some_and(|t|textures.paint.culls(t,(verts[1]-verts[0]).cross(verts[2]-verts[0]).z)){continue;}
         let uv=surface.map_or([glam::Vec2::ZERO;3],|s|s.uv.map(|p|glam::Vec2::new(p.x,p.y)));
         let paint=tag.and_then(|t|textures.paint.face(t,verts,t.normals.map(|n|view.rot()*n),uv));
-        let vertex=model.faces[face].color.to_srgba_unmultiplied();
+        let vertex=model.face_meta_at(face).0.to_srgba_unmultiplied();
         let col=color.to_array();
         for y in (lo.y.floor().max(0.) as usize)..(hi.y.ceil().max(0.) as usize).min(h){
             for x in (lo.x.floor().max(0.) as usize)..(hi.x.ceil().max(0.) as usize).min(w){
@@ -313,7 +313,7 @@ fn complete_shoe_normals(model:&mut Model,_source:&Model){
     }
     if !model.fragment_faces.iter().any(|t|t.normals.iter().any(|n|n.length_squared()<1e-8)){return;}
     let mut sum=std::collections::HashMap::<(usize,usize),Vec3>::new();
-    for (f,t) in model.faces.iter().zip(&model.fragment_faces){
+    for (f,t) in model.faces().iter().zip(&model.fragment_faces){
         let [a,b,c]=f.vertices;let n=(b-a).cross(c-a);
         if !n.is_finite(){continue;}
         for k in 0..3{*sum.entry((t.part,t.ids[k])).or_default()+=n;}
@@ -383,7 +383,7 @@ impl DropModel {
     pub(super) fn from_frame_with(frame:&Model, view:View, client_origin:Pos2, screen:Rect, docks:&[Surface],scale:f32,
         textures:&ShoeTextures,side:usize,gpu:Option<&ShoeGpu<'_>>)->Option<Self>{
         let mut model=frame.extract_wearable_side(Kind::Footwear,Some(side))?;
-        let bounds=model.faces.iter().flat_map(|f| f.vertices).map(|p|{
+        let bounds=model.faces().iter().flat_map(|f| f.vertices).map(|p|{
             let p=view.rot()*p;view.center+egui::vec2(p.x,-p.y)*view.scale
         }).fold(Rect::NOTHING,|r,p|r.union(Rect::from_min_max(p,p)));
         if !bounds.is_positive() || !screen.is_positive()||scale<=0.{return None;}
@@ -418,7 +418,7 @@ impl DropModel {
             size,scale,checked_floor:std::time::Instant::now(),
             source_center:center,raster_center,raster_ratio:ratio,
             motion:ShoeMotion::new(start,sole,desktop_floor-sole).with_outline(outline),
-            dressing:Default::default(),captured:model.faces.iter().map(|f|f.vertices).collect(),
+            dressing:Default::default(),captured:model.faces().iter().map(|f|f.vertices).collect(),
             captured_normals:model.fragment_faces.iter().map(|t|t.normals).collect(),
             shell:model,capture_view:preview,tick_at:None,desktop:screen})
     }
@@ -554,7 +554,7 @@ mod tests {
     }
     #[test] fn native_bitmap_has_transparent_background_and_premultiplied_color(){
         let mut model=Model::default();
-        model.faces.push(super::super::scene::Face{
+        model.push_face(super::super::scene::Face{
             vertices:[Vec3::new(-0.2,-0.2,0.),Vec3::new(0.2,-0.2,0.),Vec3::new(0.,0.2,0.)],
             color:egui::Color32::from_rgba_unmultiplied(25,220,35,180),target:None
         });

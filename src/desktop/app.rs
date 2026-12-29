@@ -24,9 +24,20 @@ pub use articulation::{inspect_speech, SpeechPose, SpeechTrack};
 mod dance;
 #[path = "frame.rs"]
 mod frame;
+#[cfg(any(test, ani_fps_pacing))]
+#[allow(dead_code)] // The same pure scheduler also builds inside the staged eframe adapter.
+mod frame_pacing;
 #[path = "input_mask.rs"]
 mod input_mask;
+#[cfg(all(feature="desktop",target_os="windows"))]
+mod window_transition;
+#[cfg(all(feature="desktop",target_os="windows"))]
+mod desktop_canvas;
+#[cfg(all(feature="desktop",target_os="windows"))]
+mod mode_input;
 mod wardrobe_interaction;
+mod inspect_turn;
+mod menu_layout;
 pub use input_mask::inspect_input_mask;
 #[path = "ik.rs"]
 mod ik;
@@ -176,7 +187,7 @@ struct Switch {
 }
 
 struct Menu {
-    anchor: Pos2,
+    anchor: menu_layout::Anchor,
     group: Option<usize>,
     row: usize,
     /// The row is being chosen with the keys: it is lit without the pointer on it.
@@ -806,10 +817,18 @@ struct App {
     /// The scale on screen; it follows `target_zoom`.
     zoom: f32,
     #[cfg(all(feature="desktop",target_os="windows"))]
+    desktop_canvas: desktop_canvas::Canvas,
+    #[cfg(all(feature="desktop",target_os="windows"))]
     dropped_shoes:[Option<wardrobe_interaction::DropModel>;2],
     #[cfg(all(feature="desktop",target_os="windows"))]
     shoe_controls:wardrobe_interaction::FootwearControls,
+    #[cfg(all(feature="desktop",target_os="windows"))]
+    seat_order: windows_surfaces::SeatOrder,
+    #[cfg(all(feature="desktop",target_os="windows"))]
+    transition: window_transition::Runtime,
+    inspect_turn: inspect_turn::Turntable,
     target_zoom: f32,
+    desktop_offset: [f32; 2],
     /// When the transparent window was last asked to cover its monitor, and how many times.
     spanned: Option<(Instant, u8)>,
     window_mode: WindowMode,
@@ -917,6 +936,7 @@ struct App {
     global_ptt: bool,
     physics: crate::profile::PhysicsSettings,
     lighting: crate::profile::LightingSettings,
+    max_fps: u16,
     behavior: BehaviorSettings,
     theme_preset: crate::profile::ThemePreset,
     ui_language: crate::profile::UiLanguage,
@@ -969,10 +989,18 @@ impl Default for App {
             dance_catalog_path: None,
             zoom: 1.,
     #[cfg(all(feature="desktop",target_os="windows"))]
+            desktop_canvas: Default::default(),
+    #[cfg(all(feature="desktop",target_os="windows"))]
             dropped_shoes:[None,None],
             #[cfg(all(feature="desktop",target_os="windows"))]
             shoe_controls:Default::default(),
+    #[cfg(all(feature="desktop",target_os="windows"))]
+            seat_order: Default::default(),
+    #[cfg(all(feature="desktop",target_os="windows"))]
+            transition: Default::default(),
+            inspect_turn: Default::default(),
             target_zoom: 1.,
+            desktop_offset: [0.; 2],
             spanned: None,
             window_mode: WindowMode::default(),
             frame_settings: FrameSettings::default(),
@@ -1060,6 +1088,7 @@ impl Default for App {
             global_ptt: true,
             physics: crate::profile::PhysicsSettings::default(),
             lighting: crate::profile::LightingSettings::default(),
+            max_fps: 0,
             behavior: BehaviorSettings::default(),
             theme_preset: crate::profile::ThemePreset::default(),
             ui_language: crate::profile::UiLanguage::default(),
@@ -1127,9 +1156,9 @@ fn popup(
     let root = root_ids.is_some();
     // The panel fades in and settles the last few pixels; its rows follow one after another.
     let shown = theme::appear(ctx, opened, 0., theme::OPEN);
-    let area = egui::Area::new(egui::Id::new(id))
-        .fixed_pos(pos + egui::vec2(0., (1. - shown) * -6.))
-        .order(egui::Order::Foreground)
+    let area = menu_layout::area(egui::Id::new(id),
+        pos + egui::vec2(0., (1. - shown) * -6.),
+        cfg!(all(feature="desktop",target_os="windows")))
         .show(ctx, |ui| {
             ui.set_opacity(shown);
             let mut pick = None;
@@ -1274,6 +1303,7 @@ impl App {
             .map(|p| crate::dsh::session_root(p).join("desktop"));
         self.target_zoom = p.zoom.clamp(ZOOM.0, ZOOM.1);
         self.zoom = self.target_zoom;
+        self.desktop_offset = p.desktop_offset.map(|v| if v.is_finite() { v.clamp(-0.5, 0.5) } else { 0. });
         self.frame_settings = p.frame.clone();
         self.frame_bg_input = self
             .frame_settings
@@ -1285,6 +1315,9 @@ impl App {
         self.set_window_mode(ctx, p.window_mode);
         self.physics = p.physics;
         self.lighting = p.lighting.normalized();
+        self.max_fps = p.max_fps;
+        #[cfg(ani_fps_pacing)]
+        { self.max_fps = frame_pacing::normalize_fps(self.max_fps); }
         self.frame.set_physics(self.physics);
         self.behavior = p.behavior;
         self.theme_preset = p.theme;
@@ -1520,6 +1553,8 @@ impl App {
     #[cfg(all(feature="desktop",target_os="windows"))]
         {self.dropped_shoes=[None,None];self.shoe_controls=Default::default();}
         self.mesh = next;
+    #[cfg(all(feature="desktop",target_os="windows"))]
+        {self.desktop_canvas=Default::default();}
         self.window_press=None;
         self.frame = Default::default();
         self.loaded_path = label;
@@ -1788,11 +1823,13 @@ impl App {
         current.capture(&self.state, &self.chat);
         current.hide_censor_bars = self.state.hide_censor_bars;
         current.zoom = self.target_zoom;
+        current.desktop_offset=self.desktop_offset;
         current.window_mode = self.window_mode;
         current.frame = self.frame_settings.clone();
         current.ledge = self.ledge_settings;
         current.physics = self.physics;
         current.lighting = self.lighting;
+        current.max_fps = self.max_fps;
         current.cloth_physics = self.physics.any();
         current.behavior = self.behavior;
         current.theme = self.theme_preset;
@@ -1825,9 +1862,18 @@ impl App {
         }
         self.changed = None;
     }
-    fn open_menu(&mut self, pos: Pos2) {
+    fn menu_client_origin(&self,ctx:&egui::Context)->Option<[i32;2]>{
+        #[cfg(all(feature="desktop",target_os="windows"))]
+        if ctx.viewport_id()==egui::ViewportId::ROOT {
+            return self.transition.root_origin();
+        }
+        let _=ctx;
+        None
+    }
+    fn open_menu(&mut self,ctx:&egui::Context,pos:Pos2) {
+        let anchor=menu_layout::Anchor::capture(pos,ctx.screen_rect(),ctx.pixels_per_point(),self.menu_client_origin(ctx));
         self.menu = Some(Menu {
-            anchor: pos,
+            anchor,
             group: None,
             row: 0,
             keys: false,
@@ -2048,12 +2094,22 @@ impl App {
         false
     }
 
+    /// Settings can live in their own native viewport. Window/scene controls still
+    /// operate on the avatar root, including its monitor, rather than the menu.
+    fn avatar_monitor_size(ctx: &egui::Context) -> Option<egui::Vec2> {
+        ctx.input(|i| {
+            i.raw.viewports.get(&egui::ViewportId::ROOT)
+                .and_then(|v| v.monitor_size)
+                .or(i.viewport().monitor_size)
+        })
+    }
+
     fn position_framed_window(&self, ctx: &egui::Context) {
         let size = egui::vec2(self.frame_settings.width, self.frame_settings.height);
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::InnerSize(size));
+        if let Some(monitor) = Self::avatar_monitor_size(ctx) {
             let pos = backdrop::corner_position(monitor, size, self.frame_settings.corner);
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos));
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::OuterPosition(pos));
             #[cfg(all(feature = "desktop", target_os = "linux"))]
             if let Some(bridge) = &self.shoji {
                 bridge.request_move(pos);
@@ -2070,6 +2126,8 @@ impl App {
             let _=self.state.release();
             self.contact=None;
         }
+    #[cfg(all(feature="desktop",target_os="windows"))]
+        if self.input_native.enabled() || self.transition.active(){self.transition.request(self.window_mode,mode);}
         self.window_mode = mode;
         self.spanned = None;
         self.ledge.clear();
@@ -2077,19 +2135,20 @@ impl App {
         if let Some(bridge) = &self.shoji {
             bridge.set_seat(None, None);
         }
-        ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
-        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Decorations(false));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+    #[cfg(all(feature="desktop",target_os="windows"))]
+        if self.input_native.enabled() || self.transition.active(){ctx.request_repaint();return;}
         match mode {
             WindowMode::Transparent => {
                 #[cfg(all(feature = "desktop", target_os = "linux"))]
                 if self.shoji.is_some() {
                     return;
                 }
-                let target = ctx
-                    .input(|i| i.viewport().monitor_size)
+                let target = Self::avatar_monitor_size(ctx)
                     .map(|m| egui::vec2((m.x - 48.).clamp(480., 900.), (m.y - 48.).clamp(620., 940.)))
                     .unwrap_or(egui::vec2(760., 860.));
-                ctx.send_viewport_cmd(ViewportCommand::InnerSize(target));
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::InnerSize(target));
             }
             WindowMode::Framed => {
                 #[cfg(all(feature = "desktop", target_os = "linux"))]
@@ -2663,7 +2722,9 @@ impl App {
         let char_labels: Vec<&str> = characters.iter().map(|(n, _, _)| n.as_str()).collect();
         let can_outfits = self.can_select_outfit();
         let screen = self.visible_screen(ctx);
+        let origin=self.menu_client_origin(ctx);
         let Some(menu) = &mut self.menu else { return };
+        let click=menu.anchor.local(ctx.screen_rect(),ctx.pixels_per_point(),origin);
         let mut clips: Vec<_> = vec!["Остановить танец"];
         match &self.mesh {
             Some(Resource::Animated(r)) => clips.extend(r.clips.iter().map(|c| c.name.as_str())),
@@ -2770,13 +2831,13 @@ impl App {
         };
         let stride = panel_width + MENU_GAP;
         let needed = if compact { panel_width } else { panel_width + stride };
-        let space_right = (screen.right() - margin) - menu.anchor.x;
-        let space_left = menu.anchor.x - (screen.left() + margin);
+        let space_right = (screen.right() - margin) - click.x;
+        let space_left = click.x - (screen.left() + margin);
         let left = !compact && space_right < needed && (space_left >= needed || space_left > space_right);
         let raw_x = if left {
-            menu.anchor.x - panel_width
+            click.x - panel_width
         } else {
-            menu.anchor.x
+            click.x
         };
         let min_x = screen.left() + margin + if !compact && left { stride } else { 0. };
         let max_x = screen.right() - margin - panel_width - if !compact && !left { stride } else { 0. };
@@ -2791,7 +2852,7 @@ impl App {
         };
         let anchor = Pos2::new(
             raw_x.clamp(min_x, max_x.max(min_x)),
-            top(menu.anchor.y, visible_groups.len(), root_rules_h),
+            top(click.y, visible_groups.len(), root_rules_h),
         );
         let now = ctx.input(|i| i.time);
         let just_opened = menu.opened.is_none();
@@ -3008,7 +3069,50 @@ impl App {
         }
     }
 
+    fn detached_settings(ctx: &egui::Context) -> bool {
+        cfg!(all(feature = "desktop", target_os = "windows")) && !ctx.embed_viewports()
+    }
+
     fn settings_ui(&mut self, ctx: &egui::Context) {
+        if self.settings && Self::detached_settings(ctx) {
+            ctx.show_viewport_immediate(
+                egui::ViewportId::from_hash_of("companion independent settings"),
+                egui::ViewportBuilder::default()
+                    .with_title(format!("OpenANImates · {}", i18n::tr("Настройки")))
+                    .with_inner_size(egui::vec2(900., 700.))
+                    .with_decorations(false)
+                    .with_resizable(false)
+                    .with_transparent(false)
+                    .with_window_level(egui::WindowLevel::AlwaysOnTop),
+                |settings_ctx, class| {
+                    if class != egui::ViewportClass::Embedded {
+                        if settings_ctx.input(|i| i.viewport().close_requested()) {
+                            self.settings = false;
+                            self.panel_drag = None;
+                            self.panel_press = None;
+                            if self.contact.is_none() {
+                                self.wayland_drag_started = None;
+                            }
+                            if self.mesh.is_none() {
+                                settings_ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Close);
+                            }
+                            settings_ctx.request_repaint_of(egui::ViewportId::ROOT);
+                            return;
+                        }
+                        // This viewport is UI only. Never invoke the avatar scene
+                        // callback here: the DX12 renderer owns one avatar scene.
+                        settings_ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                            settings_ctx.screen_rect(), 0., egui::Color32::from_rgb(20, 22, 29));
+                    }
+                    self.settings_ui_contents(settings_ctx);
+                },
+            );
+            return;
+        }
+        self.settings_ui_contents(ctx);
+    }
+
+    fn settings_ui_contents(&mut self, ctx: &egui::Context) {
         let opened_id = egui::Id::new("settings opened");
         let placed_id = egui::Id::new("settings placed");
         if !self.settings {
@@ -3048,7 +3152,7 @@ impl App {
         let margin = 16.;
         let total_w = (visible.width() - 2. * margin).clamp(320., 860.);
         let total_h = (visible.height() - 48.).clamp(320., 620.);
-        let char_x = screen.center().x + self.stage_offset.x;
+        let char_x = screen.center().x + if ctx.viewport_id() == egui::ViewportId::ROOT { self.stage_offset.x } else { 0. };
         let char_gap = 120.;
         let min_x = visible.left() + margin;
         let max_x = (visible.right() - total_w - margin).max(min_x);
@@ -3141,7 +3245,8 @@ impl App {
             // Wayland does not always report the monitor size; the overlay is fullscreen there.
             None => cfg!(target_os = "linux"),
         };
-        let move_os_window = self.window_mode != WindowMode::Transparent || !covers_monitor;
+        let menu_is_detached = ctx.viewport_id() != egui::ViewportId::ROOT;
+        let move_os_window = menu_is_detached || self.window_mode != WindowMode::Transparent || !covers_monitor;
         // Interactive widgets inside the title strip (EN/RU switcher, search box) keep their own
         // clicks: the OS-window drag never starts under them.
         let mut drag_blockers: Vec<egui::Rect> = Vec::new();
@@ -3253,6 +3358,17 @@ impl App {
                                             if windows_renderer::settings(ui, &mut this.lighting) {
                                                 this.frame.invalidate();
                                             }
+                                            #[cfg(ani_fps_pacing)]
+                                            theme::card(ui, |ui| {
+                                                theme::choices(ui, "Максимальная частота кадров", &mut this.max_fps, &[
+                                                    (0, "Без ограничения"),
+                                                    (30, "30 FPS"), (60, "60 FPS"), (90, "90 FPS"),
+                                                    (120, "120 FPS"), (144, "144 FPS"), (160, "160 FPS"), (240, "240 FPS"),
+                                                ]);
+                                                theme::note(ui, "Ограничивает обычную отрисовку, не меняя качество и скорость анимаций.");
+                                            });
+                                            #[cfg(all(target_os = "windows", feature = "desktop", not(ani_fps_pacing)))]
+                                            theme::note(ui, "Ограничитель FPS доступен в Windows-сборке с обновлённым оконным адаптером. OpenGL сохраняет обычный VSync.");
                                             theme::card_title(ui, "Окно и масштаб");
                                             theme::card(ui, |ui| {
                                                 if !cfg!(target_os = "android") {
@@ -3282,8 +3398,22 @@ impl App {
                                                         if let Some(msg)=this.shoe_controls.message{theme::note(ui,msg);}
                                                     }
                                                 }
+                                                let old_camera = (this.target_zoom, this.desktop_offset);
                                                 let zoom = format!("{:.0}%", this.target_zoom * 100.);
                                                 theme::slider(ui, "Масштаб персонажа", &mut this.target_zoom, ZOOM.0..=ZOOM.1, &zoom);
+                                                for (label, value) in ["Смещение персонажа по X", "Смещение персонажа по Y"].into_iter().zip(&mut this.desktop_offset) {
+                                                    let percent = format!("{:+.0}%", *value * 100.);
+                                                    theme::slider(ui, label, value, -0.5..=0.5, &percent);
+                                                }
+                                                if theme::quiet(ui, "Сбросить положение и масштаб").clicked() {
+                                                    this.desktop_offset = [0.; 2];
+                                                    this.target_zoom = 1.;
+                                                }
+                                                if old_camera != (this.target_zoom, this.desktop_offset) {
+                                                    #[cfg(feature = "desktop")]
+                                                    { this.last_input_region = None; }
+                                                    ctx.request_repaint_of(egui::ViewportId::ROOT);
+                                                }
                                                 if this.ledges_available() {
                                                     theme::rule(ui);
                                                     ui.horizontal_wrapped(|ui| {
@@ -5161,13 +5291,17 @@ impl App {
         // overlay the OS window *is* the screen, so the egui area moves instead (see `movable`
         // above) and this path stays off.
         if move_os_window {
-            let header = Rect::from_min_size(
+            let mut header = Rect::from_min_size(
                 shown.response.rect.min,
                 egui::vec2(
                     (shown.response.rect.width() - PANEL_DRAG_CLOSE_GUARD).max(24.),
                     PANEL_DRAG_STRIP_H,
                 ),
             );
+            if menu_is_detached {
+                header.min = screen.min;
+                header.max.x = screen.right() - PANEL_DRAG_CLOSE_GUARD;
+            }
             let pointer = ctx.input(|i| i.pointer.interact_pos());
             let primary_down = ctx.input(|i| i.pointer.primary_down());
             let over_control = pointer.is_some_and(|p| {
@@ -5200,9 +5334,12 @@ impl App {
                 && !editing
                 && ctx.input(|i| i.pointer.primary_pressed())
             {
+                // Let Windows move its independent settings window itself. A
+                // native title drag crosses mixed-DPI displays without feeding
+                // the avatar's coordinates or ledge state into the menu.
                 match (
                     ctx.input(|i| i.viewport().outer_rect),
-                    self.global_cursor(ctx),
+                    if menu_is_detached { None } else { self.global_cursor(ctx) },
                 ) {
                     // Root-cursor move: sampled in virtual-desktop coordinates, so the window crosses
                     // monitors 1:1 without feeding its own motion back into the sample.
@@ -5215,7 +5352,7 @@ impl App {
                 (self.panel_press, pointer, self.wayland_drag_started)
             {
                 if press.distance(p) >= 4. {
-                    self.ledge.clear();
+                    if !menu_is_detached { self.ledge.clear(); }
                     self.wayland_drag_started = Some(Instant::now());
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                     ctx.request_repaint();
@@ -5224,8 +5361,8 @@ impl App {
                 (self.panel_drag, self.global_cursor(ctx))
             {
                 let target = origin + (cursor - start);
-                if self.ledge.active_id().is_none() || cursor.distance(start) >= 4. {
-                    self.ledge.clear();
+                if menu_is_detached || self.ledge.active_id().is_none() || cursor.distance(start) >= 4. {
+                    if !menu_is_detached { self.ledge.clear(); }
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(target));
                     ctx.request_repaint();
                 }
@@ -5242,16 +5379,19 @@ impl App {
             self.notice.clear();
             self.request_avatar_change(ctx, choice);
         }
-        let outside_click = now - opened > 0.15
+        let outside_click = !menu_is_detached
+            && self.panel_drag.is_none() && self.panel_press.is_none()
+            && now - opened > 0.15
             && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
         if self.mesh.is_none() {
             if close {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, ViewportCommand::Close);
             }
         } else if close || outside_click {
             self.settings = false;
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
-        if self.settings {
+        if self.settings && !menu_is_detached {
             self.ui_rects.push(shown.response.rect.expand(4.));
         }
     }
@@ -5480,6 +5620,22 @@ impl App {
 }
 
 impl eframe::App for App {
+    #[cfg(all(feature="desktop",target_os="windows"))]
+    fn raw_input_hook(&mut self,ctx:&egui::Context,input:&mut egui::RawInput){
+        let enabled=self.input_native.enabled();
+        if input.viewport_id==egui::ViewportId::ROOT {
+            desktop_canvas::physical_window(self.transition.handle(),enabled && self.window_mode==WindowMode::Transparent);
+        }
+        self.transition.pre_input(ctx,input,self.window_mode,enabled);
+        if enabled && self.window_mode==WindowMode::Transparent {
+            let Some(hwnd)=self.transition.native_canvas() else{return};
+            let popup_busy=self.menu.is_some()||menu_layout::opening(input);
+            self.desktop_canvas.pre_input(ctx,input,hwnd,self.zoom.max(self.target_zoom),
+                self.window_press.is_some()||self.contact.is_some()||self.panel_drag.is_some()||popup_busy);
+        }
+    }
+    #[cfg(ani_fps_pacing)]
+    fn root_max_fps(&self) -> u16 { self.max_fps }
     #[cfg(ani_dx12)]
     fn native_painter(&self) -> eframe::NativePainter { surface_gl::direct::paint }
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
@@ -5603,7 +5759,7 @@ impl eframe::App for App {
         if !self.chatting && !self.settings && self.contact.is_none() {
             if let Some(position) = bridge_menu {
                 if !self.ui_rects.iter().any(|r| r.contains(position)) {
-                    self.open_menu(position);
+                    self.open_menu(ctx,position);
                 }
             }
         }
@@ -5615,10 +5771,31 @@ impl eframe::App for App {
         let placed = self.shoji.is_some(); // ShojiWM sizes the enlarged transparent overlay to the full output
         #[cfg(all(feature = "desktop", not(any(target_os = "linux", target_os = "android"))))]
         let placed = false;
+    #[cfg(all(feature="desktop",target_os="windows"))]
+        {
+            match self.transition.bind(_frame) {
+                window_transition::Sync::Unchanged=>{},
+                window_transition::Sync::Unavailable=>{
+                    self.window_mode=self.transition.previous();
+                    self.last_input_region=None;
+                    ctx.request_repaint();
+                }
+                window_transition::Sync::Restored(mode)=>{
+                    self.last_input_region=None;
+                    if mode==WindowMode::Transparent {
+                        self.desktop_canvas.resume(ctx.screen_rect().size(),self.zoom.max(self.target_zoom));
+                    }
+                }
+            }
+        }
+    #[cfg(all(feature="desktop",target_os="windows"))]
+        let scene_mode=self.transition.frame_mode(self.window_mode);
+        #[cfg(not(all(feature="desktop",target_os="windows")))]
+        let scene_mode=self.window_mode;
         // Keep transparent overlay strictly smaller than a single monitor on non-Shoji WMs so they
         // never lock/pin it to one output, allowing free multi-monitor dragging without clipping.
         #[cfg(all(feature = "desktop", not(target_os = "android")))]
-        if (self.window_mode == WindowMode::Transparent || self.overlay_framed()) && self.input_native.enabled() && !placed {
+        if !cfg!(target_os="windows") && (self.window_mode == WindowMode::Transparent || self.overlay_framed()) && self.input_native.enabled() && !placed {
             let (asked, tries) = self.spanned.map_or((None, 0), |(at, tries)| (Some(at), tries));
             let due = asked.is_none_or(|at| at.elapsed() > Duration::from_millis(400));
             if let Some(size) = ctx.input(|i| i.viewport().monitor_size).filter(|_| due && tries < 12) {
@@ -5651,18 +5828,24 @@ impl eframe::App for App {
         let mut shoe_targets=wardrobe_interaction::FootTargets::default();
         #[cfg(all(feature="desktop",target_os="windows"))]
         let mut shoe_drawn=[false;2];
-        let blocked = self.menu.is_some() || self.settings || self.chatting;
+        let blocked = self.menu.is_some() || (self.settings && !Self::detached_settings(ctx)) || self.chatting;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::TRANSPARENT))
             .show(ctx, |ui| {
                 let screen_rect = ui.max_rect();
-                let rect = if self.window_mode == WindowMode::Framed && self.overlay_framed() {
-                    backdrop::card_rect(screen_rect, &self.frame_settings)
-                } else {
-                    screen_rect
-                };
-                if self.window_mode == WindowMode::Framed {
-                    self.backdrop.paint(ctx, ui, rect, &self.frame_settings);
+                #[cfg(all(feature="desktop",target_os="windows"))]
+                let mode_layout=self.transition.layout(screen_rect,Self::avatar_monitor_size(ctx).unwrap_or(screen_rect.size()),
+                    ctx.pixels_per_point(),scene_mode,self.overlay_framed(),&self.frame_settings);
+                #[cfg(all(feature="desktop",target_os="windows"))]
+                let (rect,portrait_alpha)=(mode_layout.draw,mode_layout.portrait_alpha);
+                #[cfg(not(all(feature="desktop",target_os="windows")))]
+                let (rect,portrait_alpha)=(
+                    if scene_mode==WindowMode::Framed && self.overlay_framed(){backdrop::card_rect(screen_rect,&self.frame_settings)}else{screen_rect},
+                    if scene_mode==WindowMode::Framed{1.}else{0.});
+                if portrait_alpha>0. {
+                    let mut layer=ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    layer.multiply_opacity(portrait_alpha);
+                    self.backdrop.paint(ctx,&layer,rect,&self.frame_settings);
                 }
                 let menu_rect = Rect::from_min_size(
                     rect.left_top() + egui::vec2(12., 12.),
@@ -5678,7 +5861,7 @@ impl eframe::App for App {
                 self.menu_button = Some(button.id);
                 self.ui_rects.push(button.rect);
                 if button.clicked() {
-                    self.open_menu(menu_rect.left_bottom() + egui::vec2(0., 4.));
+                    self.open_menu(ctx,menu_rect.left_bottom() + egui::vec2(0., 4.));
                 }
                 }
                 let pointer = ctx.input(|i| i.pointer.interact_pos());
@@ -5698,6 +5881,12 @@ impl eframe::App for App {
                 #[cfg(not(all(feature = "desktop", target_os = "linux")))]
                 let shoji_cursor_pos: Option<Pos2> = None;
                 let global_pointer = shoji_cursor_pos.or(native_cursor_pos);
+                // During click-through the last egui hover can still point at an
+                // old position. Resolve wheel hits against the current client point.
+                #[cfg(all(feature="desktop",target_os="windows"))]
+                let pointer=if ctx.input(|i|i.raw_scroll_delta.y!=0. && !i.pointer.primary_down()){
+                    native_cursor_pos.or(pointer)
+                }else{pointer};
                 let egui_primary_down = ctx.input(|i| i.pointer.primary_down());
                 let explicit_primary_release = ctx.input(|i| {
                     i.events.iter().any(|e| {
@@ -5729,7 +5918,7 @@ impl eframe::App for App {
                     _ => None,
                 })).or_else(|| pointer.filter(|_| ctx.input(|i| i.pointer.primary_pressed())));
                 if !blocked && ctx.input(|i|i.key_pressed(Key::F10)){
-                    self.open_menu(pointer.unwrap_or(rect.center()));
+                    self.open_menu(ctx,pointer.unwrap_or(rect.center()));
                 }
                 let over_button = show_button && pointer.is_some_and(|p| menu_rect.contains(p));
                 #[cfg(feature = "desktop")]
@@ -5754,32 +5943,37 @@ impl eframe::App for App {
                     // The compositor hands the wheel over apart from the pointer: an open list takes it.
                     ctx.input_mut(|i| i.smooth_scroll_delta.y += bridge_wheel as f32 * MENU_ROW);
                 }
-                if clear {
-                    // One notch of the wheel is a tenth, at most four notches a frame.
-                    let notches = if bridge_ready {
-                        bridge_wheel as f32
-                    } else {
-                        ctx.input(|i| i.raw_scroll_delta.y) * 0.0015 / 1.1_f32.ln()
-                    };
-                    let pinch = ctx.input(|i| i.multi_touch().map_or(1., |touch| touch.zoom_delta));
-                    self.target_zoom = (self.target_zoom * 1.1_f32.powf(notches.clamp(-4., 4.)) * pinch)
-                        .clamp(ZOOM.0, ZOOM.1);
-                }
-                self.zoom += (self.target_zoom - self.zoom) * (1. - (-14. * ms as f32 / 1000.).exp());
+                // Only a wheel event delivered to this view can become a turn. Menus keep their input.
+                let inspection = if clear && !bridge_ready {
+                    let line = ctx.options(|o| o.line_scroll_speed);
+                    ctx.input(|i| inspect_turn::Wheel::from_events(
+                        &i.events, line, i.screen_rect().height(), inspect_turn::left_alt_only,
+                    ))
+                } else {
+                    inspect_turn::Wheel::default()
+                };
+                self.zoom += (self.target_zoom - self.zoom) * (1. - (-14. * (ms as f32 / 1000.).min(0.05)).exp());
                 if (self.target_zoom - self.zoom).abs() > 1e-4 {
                     ctx.request_repaint();
                 } else {
                     self.zoom = self.target_zoom;
                 }
                 // The portrait frame keeps its own zoom and offset.
-                let zoom = if self.window_mode == WindowMode::Framed {
+                let zoom = if scene_mode == WindowMode::Framed {
                     self.frame_settings.zoom
                 } else {
                     self.zoom
                 };
-                let mut view = View::new(rect, zoom * self.state.distance_scale(), Pose::Front);
-                if self.window_mode == WindowMode::Framed {
-                    backdrop::apply_view(&mut view, rect, &self.frame_settings);
+                #[cfg(not(all(feature="desktop",target_os="windows")))]
+                let camera_rect = rect;
+    #[cfg(all(feature="desktop",target_os="windows"))]
+                // Interpolate to the same physical camera used on the first idle frame.
+                let camera_rect = if self.input_native.enabled() && scene_mode == WindowMode::Transparent {
+                    self.desktop_canvas.camera(mode_layout.camera, ctx.pixels_per_point())
+                } else { mode_layout.camera };
+                let mut view = View::new(camera_rect, zoom * self.state.distance_scale(), Pose::Front);
+                if scene_mode == WindowMode::Framed {
+                    backdrop::apply_view(&mut view, camera_rect, &self.frame_settings);
                 } else {
                     if self.state.ledge_seat_blend > 0.
                         && self.playback.is_none() && self.performing.is_none()
@@ -5795,6 +5989,9 @@ impl eframe::App for App {
                         }
                     }
                     view.center += self.stage_offset;
+                    if scene_mode == WindowMode::Transparent {
+                        view.center += camera_rect.size() * egui::vec2(self.desktop_offset[0], self.desktop_offset[1]);
+                    }
                 }
                 let pivot = match &self.mesh {
                     Some(Resource::Animated(rig)) => rig.turn_pivot(&self.state),
@@ -5802,6 +5999,17 @@ impl eframe::App for App {
                     None => Model::mannequin_turn_pivot(&self.state),
                 };
                 view.turn(&self.state, pivot);
+                let before = self.inspect_turn.yaw;
+                if self.inspect_turn.step(ms as f32 * 0.001) {
+                    ctx.request_repaint();
+                }
+                if self.inspect_turn.yaw != before {
+                    #[cfg(feature = "desktop")]
+                    { self.last_input_region = None; }
+                }
+                if self.inspect_turn.yaw != 0.0 {
+                    view.turn_about(self.inspect_turn.yaw, pivot);
+                }
                 // Match LinuxKnock.cs: cubic smoothstep `weight`, SmoothDamp hips anchor (`0.15s`),
                 // `LookHeight = 0.47m`, `CloseDistance = 1.75m`, and ShojiWM `lower` + vertical shift compensation.
                 let dt_knock = (ms as f32 / 1000.).clamp(1e-4, 0.1);
@@ -5889,6 +6097,8 @@ impl eframe::App for App {
                     let target = p0.lerp(p1, close);
                     view.center = target - egui::vec2(q.x, -q.y) * view.scale;
                 }
+    #[cfg(all(feature="desktop",target_os="windows"))]
+                self.transition.present(&mut view,screen_rect,ctx.pixels_per_point(),mode_layout);
                 let view = view;
                 let sample = self.playback.as_ref().map(|p| p.motion.sample(p.elapsed()));
                 #[cfg(feature = "desktop")]
@@ -6045,7 +6255,7 @@ impl eframe::App for App {
                     }
     #[cfg(all(feature="desktop",target_os="windows"))]
                     if let Some(at)=press.filter(|_|clear && !self.state.hammer && self.contact.is_none() && !ctx.input(|i|i.modifiers.ctrl)) {
-                        if let Some(side)=input_mask::shoe_hit(&frame.faces,&frame.model,r,at,view) {
+                        if let Some(side)=input_mask::shoe_hit(frame.faces(),&frame.model,r,at,view) {
                             match wardrobe_interaction::DropModel::from_window(_frame,&frame.model,view,ctx.pixels_per_point(),at,&r.wear_images,side,shoe_gpu.as_ref()){
                                 Ok((drop,screen_press,targets))=>{carry_request=Some((drop,screen_press));shoe_targets=targets;}
                                 Err((tag,msg))=>self.shoe_controls.note(tag,msg),
@@ -6101,23 +6311,23 @@ impl eframe::App for App {
                         }
                     };
                     let stage_painter = ui.painter().with_clip_rect(rect);
+    #[cfg(all(feature="desktop",target_os="windows"))]
+                    if !self.transition.active() && scene_mode==WindowMode::Transparent && self.input_native.enabled() {
+                        self.desktop_canvas.observe(&frame.model,view,rect,camera_rect.size(),zoom);
+                    }
                     if let Some(change) = &mut self.avatar_change {
-                        change.update_geometry(&frame.model, view, &frame.faces);
+                        change.update_geometry(&frame.model, view, frame.faces());
                     }
                     #[cfg(ani_dx12)]
                     let renderer = self.gpu.as_ref();
                     #[cfg(not(ani_dx12))]
                     let renderer = self.gpu.as_ref().map(|(_,renderer)| renderer);
                     if let (Some(renderer),Some(assets))=(renderer,&r.fragments){
-                        let corner_radius = if self.window_mode == WindowMode::Framed {
-                            backdrop::FRAME_RADIUS as f32
-                        } else {
-                            0.
-                        };
+                        let corner_radius=backdrop::FRAME_RADIUS as f32 * portrait_alpha;
                         frame.paint_gl(&stage_painter,renderer,assets,view,rect,corner_radius,self.lighting);
                     }else{frame.paint(&stage_painter);}
                     #[cfg(feature = "desktop")]
-                    if self.window_mode == WindowMode::Framed {
+                    if scene_mode == WindowMode::Framed {
                         body = std::sync::Arc::from([rect]);
                         self.last_input_region = None;
                     } else if !drag && self.input_native.enabled() {
@@ -6154,7 +6364,7 @@ impl eframe::App for App {
                     // The hold lifts a foot of a rigged model by itself.
                     let foot_grip: Option<FootGrip> = None;
                     let nylon_hit = press.filter(|_| self.physics.stockings_tear && clear && foot_grip.is_none() && hand.is_none())
-                        .and_then(|p| input_mask::nylon_hit(&frame.faces, &frame.model, r, p, view, ctx.pixels_per_point(), &self.nylon));
+                        .and_then(|p| input_mask::nylon_hit(frame.faces(), &frame.model, r, p, view, ctx.pixels_per_point(), &self.nylon));
                     let hit = if hand.is_some() { hit } else { nylon_hit.map_or(hit, |(target, _)| Some(Some(target))) };
                     let hit = foot_grip.map_or(hit, |grip| Some(Some(grip.target)));
                     let anchor = foot_grip.map(|grip| grip.start)
@@ -6169,6 +6379,10 @@ impl eframe::App for App {
                         let projected = view.rot() * point;
                         let screen = view.center + egui::vec2(projected.x, -projected.y) * view.scale;
                         ledge_probe_local = Some(screen - ctx.screen_rect().min - self.stage_offset);
+                    }
+    #[cfg(all(feature="desktop",target_os="windows"))]
+                    if !self.transition.active() && scene_mode==WindowMode::Transparent && self.input_native.enabled() {
+                        self.desktop_canvas.observe(model,view,rect,camera_rect.size(),zoom);
                     }
                     if let Some(change) = &mut self.avatar_change {
                         change.update_geometry(model, view, &faces);
@@ -6212,6 +6426,29 @@ impl eframe::App for App {
                             self.dropped_shoes[side]=Some(prop);
                             self.shoe_controls.note("button_remove","Обувь снята.");self.frame.invalidate();ctx.request_repaint();
                         }}
+                    }
+                }
+                // Use the rendered mesh hit, not the rectangular overlay or global cursor.
+                let inspect_hit = hit.is_some() && !primary_down && pointer.is_some_and(|p| rect.contains(p));
+                let wheel_hit=inspect_hit && ctx.input(|i|i.pointer.hover_pos().is_some());
+                if self.inspect_turn.input(inspection, wheel_hit) { ctx.request_repaint(); }
+                if clear {
+                    // One notch of the wheel is a tenth, at most four notches a frame.
+                    let notches = if bridge_ready {
+                        bridge_wheel as f32
+                    } else {
+                        ctx.input(|i|inspect_turn::zoom_points(wheel_hit,i.modifiers.alt || (i.raw_scroll_delta.y!=0. && inspect_turn::left_alt_only()),&i.events,i.raw_scroll_delta.y)) * 0.0015 / 1.1_f32.ln()
+                    };
+                    let pinch = ctx.input(|i| i.multi_touch().map_or(1., |touch| touch.zoom_delta));
+                    let multiplier=1.1_f32.powf(notches.clamp(-4.,4.))*pinch;
+                    if scene_mode == WindowMode::Framed {
+                        let prior = self.frame_settings.zoom;
+                        self.frame_settings.zoom = (prior * multiplier).clamp(0.5, 2.5);
+                        if self.frame_settings.zoom != prior { ctx.request_repaint(); }
+                    } else {
+                        let prior=self.target_zoom;
+                        self.target_zoom=(prior*multiplier).clamp(ZOOM.0,ZOOM.1);
+                        if self.target_zoom!=prior{ctx.request_repaint();}
                     }
                 }
                 self.state.nylon_torn = self.nylon.damaged();
@@ -6258,11 +6495,11 @@ impl eframe::App for App {
                     if touch_wait {
                         ctx.request_repaint_after(Duration::from_millis(30));
                     }
-                    let framed_hit = self.window_mode == WindowMode::Framed
+                    let framed_hit = scene_mode == WindowMode::Framed
                         && pointer.is_some_and(|p| rect.contains(p));
                     if (!bridge_ready && (hit.is_some() || framed_hit) && ctx.input(|i| i.pointer.secondary_clicked())) || long_touch {
                         if let Some(p) = pointer {
-                            self.open_menu(p);
+                            self.open_menu(ctx,p);
                         }
                     }
                     if press.is_some() {
@@ -6283,6 +6520,7 @@ impl eframe::App for App {
                             (_, Some(Some(_))) if self.state.hammer => {}
                             (Some(p), Some(Some(Target::Torso))) if !self.state.hammer && !ctx.input(|i| i.any_touches())
                                 && self.state.press(Target::Torso).is_ok() => {
+                                self.inspect_turn.lock();
                                 self.window_press = Some((p, true));
                                 self.contact = Some((Target::Torso, Vec3::ZERO));
                                 self.releasing = None;
@@ -6346,7 +6584,7 @@ impl eframe::App for App {
                                 }
                             }
                             (Some(p), None)
-                                if self.window_mode == WindowMode::Framed && !ctx.input(|i| i.any_touches()) =>
+                                if scene_mode == WindowMode::Framed && !ctx.input(|i| i.any_touches()) =>
                             {
                                 self.window_press = Some((p, false));
                             }
@@ -6356,7 +6594,7 @@ impl eframe::App for App {
                 }
                 let drag_allowed = clear && self.contact.is_none_or(|(t, _)| t == Target::Torso);
                 if let Some((start, torso)) = self.window_press.filter(|_| drag_allowed) {
-                    let seeking = torso && self.window_mode == WindowMode::Transparent
+                    let seeking = torso && scene_mode == WindowMode::Transparent
                         && self.ledge_settings.enabled && self.ledges_available();
                     #[cfg(feature = "desktop")]
                     let root_cursor = self.input_native.global_cursor_root(ctx.pixels_per_point());
@@ -6401,14 +6639,18 @@ impl eframe::App for App {
                         }
                     } else if let Some((origin, cursor)) = global.filter(|_| primary_down || releasing) {
                         // Keep the unsnapped trajectory independent of any previous pose/overlay move.
-                        let (origin, first) = *self.drag_win_origin.get_or_insert((origin, cursor));
+                        // Keep both drag anchors in physical pixels across WM_DPICHANGED.
+                        let units = if cfg!(target_os="windows") { ctx.pixels_per_point() } else { 1. };
+                        let cursor = cursor * units;
+                        let (origin, first) = *self.drag_win_origin.get_or_insert((origin * units, cursor));
                         let total = cursor - first;
-                        if self.torso_drag_last.is_some() || total.length() >= 4. {
+                        if self.torso_drag_last.is_some() || total.length() >= 4. * units {
                             let step = cursor - self.torso_drag_last.replace(cursor).unwrap_or(first);
                             if torso && step.x != 0. {
-                                self.state.torso_intent = (step.x / 18.).clamp(-1., 1.);
+                                self.state.torso_intent = (step.x / (18. * units)).clamp(-1., 1.);
                             }
-                            let target = origin + total;
+                            let target = (origin + total) / units;
+                            let cursor = cursor / units;
                             if seeking {
                                 #[cfg(all(feature = "desktop", any(target_os = "windows", target_os = "linux")))]
                                 { ledge_drag = Some((target, cursor)); }
@@ -6431,7 +6673,7 @@ impl eframe::App for App {
                                 self.state.torso_intent = (delta.x / 18.).clamp(-1., 1.);
                             }
                             if delta.length_sq() > 0.01 {
-                                if self.window_mode == WindowMode::Transparent && shoji_full {
+                                if scene_mode == WindowMode::Transparent && shoji_full {
                                     let max_x = (screen_rect.width() * 0.50).max(80.);
                                     let max_y = (screen_rect.height() * 0.48).max(80.);
                                     self.stage_offset.x = (self.stage_offset.x + delta.x).clamp(-max_x, max_x);
@@ -6560,8 +6802,10 @@ impl eframe::App for App {
                 if let Some(change) = &mut self.avatar_change {
                     change.paint(ui.painter(), rect);
                 }
-                if self.window_mode == WindowMode::Framed {
-                    self.backdrop.paint_border(ui.painter(), rect);
+                if portrait_alpha>0. {
+                    let mut layer=ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    layer.multiply_opacity(portrait_alpha);
+                    self.backdrop.paint_border(layer.painter(),rect);
                 }
             });
         #[cfg(all(feature="desktop",target_os="windows"))]
@@ -6716,16 +6960,23 @@ impl eframe::App for App {
         #[cfg(all(feature = "desktop", any(target_os = "windows", target_os = "linux")))]
         {
             let perched = snap.is_some() && ledge_half_height.is_some();
+            #[cfg(target_os="windows")]
+            if let Some(overlay)=windows_surfaces::Overlay::from_frame(_frame,ctx.pixels_per_point()){
+                let follow=perched && ledge_drag.is_none() && self.menu.is_none() && !self.settings && !self.chatting
+                    && self.window_mode==WindowMode::Transparent;
+                self.seat_order.update(&overlay,snap.as_ref().filter(|_|follow).map(|s|s.surface_id.as_str()));
+            }
             if let Some(snap) = snap {
                 if let Some(height) = ledge_half_height.filter(|&h| snap.new_surface || !self.state.ledge_seated
                     || (ledge_drag.is_some() && self.state.ledge_style.is_some_and(LedgeStyle::lying)
                         && !snap.room_to_lie(h))) {
                     self.state.ledge_style = Some(snap.choose_style(height, &self.state));
                 }
-                ctx.request_repaint_after(Duration::from_millis(100));
+                ctx.request_repaint_after(Duration::from_millis(if cfg!(target_os="windows"){16}else{100}));
             } else {
                 self.ledge.clear();
             }
+            self.inspect_turn.seat_transition(self.state.ledge_seated, perched);
             if self.state.ledge_seated != perched {
                 ctx.request_repaint();
             }
@@ -6786,7 +7037,10 @@ impl eframe::App for App {
     fn on_exit(&mut self, #[cfg(not(ani_dx12))] _: Option<&eframe::glow::Context>) {
         self.end_performance();
         #[cfg(ani_dx12)]
-        if let Some(renderer) = self.gpu.take() { unsafe { renderer.clear(); } }
+        {
+            if let Some(renderer) = self.gpu.take() { unsafe { renderer.clear(); } }
+            surface_gl::direct::close_ui();
+        }
         #[cfg(not(ani_dx12))]
         if let Some((gl,renderer))=self.gpu.take(){unsafe{renderer.destroy(&gl);}}
         #[cfg(not(target_os = "android"))]
@@ -6850,6 +7104,76 @@ fn rejected_chat_draft_can_be_corrected_and_resent() {
     assert!(!app.chatting && app.draft.is_empty());
 }
 
+#[cfg(all(test,feature="desktop",target_os="windows"))]
+mod menu_popup_tests{
+    use super::*;
+    #[test] fn actual_popup_reopens_near_edge_without_previous_height_clamp(){
+        let ctx=egui::Context::default();
+        let screen=Rect::from_min_size(Pos2::ZERO,egui::vec2(800.,500.));
+        let target=egui::pos2(550.,378.);
+        let long=vec!["A previous much longer menu row";24];
+        let short=["First","Second"];
+        for i in 0..5{
+            let (bounds,pos,labels,room)=if i<2{
+                (Rect::from_min_size(Pos2::ZERO,egui::vec2(1200.,900.)),
+                  egui::pos2(40.,40.),long.as_slice(),420.)
+            }else{(screen,target,short.as_slice(),360.)};
+            let _=ctx.run(egui::RawInput{screen_rect:Some(bounds),time:Some(i as f64),..Default::default()},|ctx|{
+                let (_,_,_,rect)=popup(ctx,"qa cached menu",pos,labels,None,None,None,None,false,room,220.,-10.);
+                if i>=2{
+                    assert!((rect.min-target).length()<1.0,"first popup frame was displaced by cached size: {rect:?}");
+                    assert!(screen.contains_rect(rect),"manual content bounds must fit: {rect:?}");
+                }
+            });
+        }
+    }
+}
+
+#[cfg(all(test, feature = "desktop", target_os = "windows"))]
+mod independent_settings_tests {
+    use super::*;
+
+    #[test]
+    fn embedded_fallback_keeps_the_panel_in_the_avatar_window() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(true);
+        assert!(!App::detached_settings(&ctx));
+        ctx.set_embed_viewports(false);
+        assert!(App::detached_settings(&ctx));
+    }
+
+    #[test]
+    fn framing_command_from_settings_targets_the_avatar_monitor_and_window() {
+        let ctx = egui::Context::default();
+        let root = egui::ViewportId::ROOT;
+        let settings = egui::ViewportId::from_hash_of("companion independent settings");
+        let monitor = egui::vec2(1920., 1080.);
+        let other_monitor = egui::vec2(3840., 2160.);
+        let mut input = egui::RawInput::default();
+        input.viewport_id = settings;
+        input.viewports.get_mut(&root).unwrap().monitor_size = Some(monitor);
+        input.viewports.insert(settings, egui::ViewportInfo {
+            parent: Some(root),
+            monitor_size: Some(other_monitor),
+            ..Default::default()
+        });
+        let app = App::default();
+        let output = ctx.run(input, |ctx| {
+            assert_eq!(ctx.viewport_id(), settings);
+            assert_eq!(App::avatar_monitor_size(ctx), Some(monitor));
+            app.position_framed_window(ctx);
+        });
+        let root_commands = &output.viewport_output[&root].commands;
+        let expected_size = egui::vec2(app.frame_settings.width, app.frame_settings.height);
+        let expected_position = backdrop::corner_position(monitor, expected_size, app.frame_settings.corner);
+        assert!(root_commands.iter().any(|c| matches!(c, ViewportCommand::InnerSize(s) if *s == expected_size)));
+        assert!(root_commands.iter().any(|c| matches!(c, ViewportCommand::OuterPosition(p) if *p == expected_position)));
+        assert!(!output.viewport_output.get(&settings).is_some_and(|o| o.commands.iter().any(
+            |c| matches!(c, ViewportCommand::InnerSize(_) | ViewportCommand::OuterPosition(_))
+        )));
+    }
+}
+
 pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
     #[cfg(target_os = "android")]
     let dir = options
@@ -6897,7 +7221,9 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
                 app.settings = true;
                 app.settings_page = SettingsPage::Avatar;
             }
-            #[cfg(feature = "desktop")]
+            #[cfg(all(feature="desktop",target_os="windows"))]
+            app.transition.bind_creation(cc);
+            #[cfg(feature="desktop")]
             if let Err(e) = app.input_native.open(cc) {
                 app.notice = format!("{} Сквозной ввод недоступен: {e}", app.notice)
                     .trim()
@@ -6906,4 +7232,32 @@ pub fn launch(options: eframe::NativeOptions) -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+
+// DX12 ships the validated preset. Explicit overrides still allow A/B checks.
+fn perf_level(value: Result<String, std::env::VarError>, max: u8) -> u8 {
+    match value {
+        Err(std::env::VarError::NotPresent) => u8::from(cfg!(ani_dx12)),
+        Ok(s) if max == 1 => u8::from(s == "1"),
+        Ok(s) => s.parse().ok().filter(|&v| v <= max).unwrap_or(0),
+        Err(_) => 0,
+    }
+}
+
+fn perf_enabled(name: &str) -> bool {
+    perf_level(std::env::var(name), 1) == 1
+}
+
+#[test]
+fn renderer_performance_defaults_and_overrides() {
+    for max in [1, 3] {
+        assert_eq!(perf_level(Err(std::env::VarError::NotPresent), max), u8::from(cfg!(ani_dx12)));
+        assert_eq!(perf_level(Ok("0".into()), max), 0);
+        assert_eq!(perf_level(Ok("1".into()), max), 1);
+        assert_eq!(perf_level(Ok("bad".into()), max), 0);
+        assert_eq!(perf_level(Ok("4".into()), max), 0);
+    }
+    assert_eq!(perf_level(Ok("3".into()), 3), 3);
+    assert_eq!(perf_level(Ok("3".into()), 1), 0);
 }

@@ -280,6 +280,10 @@ impl<'app> DirectWinitApp<'app> {
 }
 
 impl WinitApp for DirectWinitApp<'_> {
+    fn root_max_fps(&self) -> u16 {
+        self.running.as_ref().map_or(0, |r| r.app.root_max_fps())
+    }
+
     fn egui_ctx(&self) -> Option<&egui::Context> {
         self.running.as_ref().map(|r| &r.integration.egui_ctx)
     }
@@ -523,7 +527,7 @@ impl DirectWinitRunning<'_> {
             viewport_output,
         } = full_output;
 
-        windows.remove_viewports_not_in(&viewport_output);
+        windows.remove_viewports_not_in(&viewport_output, *painter);
 
         let WindowState { viewports, .. } = &mut *windows;
 
@@ -545,6 +549,7 @@ impl DirectWinitRunning<'_> {
             if let raw_window_handle::RawWindowHandle::Win32(win) = handle.as_raw() {
                 painter(
                     win.hwnd.get(),
+                    viewport_id != ViewportId::ROOT,
                     screen_size_in_pixels,
                     pixels_per_point,
                     &clipped_primitives,
@@ -583,7 +588,7 @@ impl DirectWinitRunning<'_> {
             integration.post_rendering(&window);
         }
 
-        windows.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output);
+        windows.handle_viewport_output(event_loop, &integration.egui_ctx, &viewport_output, *painter);
 
         integration.report_frame_time(frame_timer.total_time_sec()); // don't count auto-save time as part of regular frame time
 
@@ -859,7 +864,19 @@ impl WindowState {
     pub(crate) fn remove_viewports_not_in(
         &mut self,
         viewport_output: &ViewportIdMap<ViewportOutput>,
+        painter: crate::NativePainter,
     ) {
+        // Explicitly detach DirectComposition resources before the HWND dies.
+        for (id, viewport) in &self.viewports {
+            if viewport_output.contains_key(id) { continue; }
+            if let Some(window) = &viewport.window {
+                if let Ok(handle) = window.window_handle() {
+                    if let raw_window_handle::RawWindowHandle::Win32(win) = handle.as_raw() {
+                        painter(win.hwnd.get(), *id != ViewportId::ROOT, [0, 0], 1.0, &[], &Default::default());
+                    }
+                }
+            }
+        }
         // GC old viewports
         self.viewports
             .retain(|id, _| viewport_output.contains_key(id));
@@ -874,6 +891,7 @@ impl WindowState {
         event_loop: &ActiveEventLoop,
         egui_ctx: &egui::Context,
         viewport_output: &ViewportIdMap<ViewportOutput>,
+        painter: crate::NativePainter,
     ) {
         profiling::function_scope!();
 
@@ -919,7 +937,7 @@ impl WindowState {
         // Create windows for any new viewports:
         self.initialize_all_windows(event_loop);
 
-        self.remove_viewports_not_in(viewport_output);
+        self.remove_viewports_not_in(viewport_output, painter);
     }
 }
 
@@ -1084,6 +1102,7 @@ fn render_immediate_viewport(
         if let raw_window_handle::RawWindowHandle::Win32(win) = handle.as_raw() {
             painter(
                 win.hwnd.get(),
+                viewport_id != ViewportId::ROOT,
                 screen_size_in_pixels,
                 pixels_per_point,
                 &clipped_primitives,
@@ -1095,6 +1114,6 @@ fn render_immediate_viewport(
     egui_winit.handle_platform_output(window, platform_output);
 
     event_loop_context::with_current_event_loop(|event_loop| {
-        windows.handle_viewport_output(event_loop, egui_ctx, &viewport_output);
+        windows.handle_viewport_output(event_loop, egui_ctx, &viewport_output, painter);
     });
 }

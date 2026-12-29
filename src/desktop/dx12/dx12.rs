@@ -36,6 +36,35 @@ struct Frame {
     masks: *const Image,
     count: u32,
 }
+// Armed only by the explicit hidden correctness test. Hash actual FFI
+// payloads immediately before ani_frame, never production draws or a
+// user's screen. Layout serial is CPU upload identity, not visual input.
+#[cfg(test)]
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub(in super::super) struct TestFrameFingerprint {
+    pub payload:[[u8;32];9],
+    pub layout_serial:u32,
+}
+#[cfg(test)]
+thread_local!{
+    static FRAME_HASH_REQUEST:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
+    static FRAME_HASH:std::cell::RefCell<Option<TestFrameFingerprint>>=const{std::cell::RefCell::new(None)};
+}
+#[cfg(test)]
+pub(in super::super) fn request_test_frame_fingerprint(){
+    FRAME_HASH.with(|v|v.borrow_mut().take());FRAME_HASH_REQUEST.with(|v|v.set(true));
+}
+#[cfg(test)]
+pub(in super::super) fn take_test_frame_fingerprint()->Option<TestFrameFingerprint>{
+    FRAME_HASH.with(|v|v.borrow_mut().take())
+}
+#[cfg(test)]
+unsafe fn hash_ffi_pod<T>(data:&[T])->[u8;32]{
+    use sha2::Digest;
+    // All callers below supply fully initialized, padding-free ABI arrays.
+    sha2::Sha256::digest(std::slice::from_raw_parts(data.as_ptr().cast::<u8>(),
+        std::mem::size_of_val(data))).into()
+}
 extern "C" {
     fn ani_setup_fx(images: *const Image, n: u32) -> i32;
     fn ani_frame(frame: *const Frame) -> i32;
@@ -311,6 +340,7 @@ unsafe fn submit(g: &Geometry, a: &Assets, w: i32, h: i32, r: egui::Rect, corner
             let id = range.material.min(a.materials.len());
             let m = a.materials.get(id).unwrap_or(&fallback);
             let mut params = [0f32; 12];
+            params[2] = bit(m.maps[0].is_some_and(|map| map.sampler >= 18));
             params[3] = materials[id][2][3];
             params[0] = if id == a.materials.len() && i >= g.solid.len() {
                 2.
@@ -442,6 +472,30 @@ unsafe fn submit(g: &Geometry, a: &Assets, w: i32, h: i32, r: egui::Rect, corner
         // No skin validation, atlas upload, presentation or global renderer state transitions.
         return ani_capture_prop(&f,out.as_mut_ptr(),out.len(),u32::from(reference));
     }
+    #[cfg(test)]
+    if FRAME_HASH_REQUEST.with(|v|v.replace(false)){
+        use sha2::Digest;
+        let mut logical_data=f.data;
+        let serial=logical_data[46][0].to_bits();
+        logical_data[46][0]=0.;
+        let mut mask_hash=sha2::Sha256::new();
+        for m in &masks{
+            mask_hash.update([u8::from(!m.pixels.is_null())]);
+            for v in [m.width,m.height,m.sampler]{mask_hash.update(v.to_le_bytes());}
+            if !m.pixels.is_null(){
+                // Native mask format is RG8, from a live Vec<[u8;2]>.
+                let n=m.width as usize*m.height as usize*2;
+                mask_hash.update(std::slice::from_raw_parts(m.pixels,n));
+            }
+        }
+        let dimensions=[f.nv,f.ni,f.ns,f.nd,f.nfixed,f.ndynamic,f.width,f.height,f.count];
+        let fingerprint=TestFrameFingerprint{payload:[
+            hash_ffi_pod(&g.vertices),hash_ffi_pod(&g.indices),hash_ffi_pod(&draws),
+            hash_ffi_pod(fixed),hash_ffi_pod(dynamic),hash_ffi_pod(&logical_data),
+            hash_ffi_pod(&materials),mask_hash.finalize().into(),hash_ffi_pod(&dimensions)],
+            layout_serial:serial};
+        FRAME_HASH.with(|v|*v.borrow_mut()=Some(fingerprint));
+    }
     let status = ani_frame(&f);
     if status == 1 && f.ni > 0 {
         static FIRST: std::sync::Once = std::sync::Once::new();
@@ -483,12 +537,12 @@ fn dx12_offscreen_shoe_same_shader(){
     let mut model=super::super::scene::Model{metre:1.,hide_shadow:true,..Default::default()};
     for (depth,shift) in [(0.01,-0.05),(0.06,0.06)]{
         let vertices=[Vec3::new(-0.2+shift,-0.2,depth),Vec3::new(0.25+shift,-0.15,depth),Vec3::new(shift,0.25,depth)];
-        let i=model.faces.len();
-        model.faces.push(super::super::scene::Face{vertices,color:egui::Color32::WHITE,target:None});
+        let i=model.face_count();
+        model.push_face(super::super::scene::Face{vertices,color:egui::Color32::WHITE,target:None});
         model.fragment_faces.push(super::Face{part:0,ids:[0,1,2],blend:None,normals:[Vec3::Z,Vec3::new(0.4,0.,0.9),Vec3::new(-0.3,0.3,0.9)],double_sided:true,skin:false});
         model.surfaces.push(Some(super::super::scene::Surface{source:0,texture:None,gloss:[0;3],uv:[egui::pos2(0.,0.),egui::pos2(1.,0.),egui::pos2(0.5,1.)]}));
         model.indexed.push([u32::MAX;3]);
-        assert_eq!(model.faces.len(),i+1);
+        assert_eq!(model.face_count(),i+1);
     }
     let assets=Arc::new(Assets::new(vec![m],[(0,image),(1,sphere)].into(),None));
     let renderer=super::Renderer::new();

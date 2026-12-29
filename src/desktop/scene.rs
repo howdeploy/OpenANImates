@@ -7,6 +7,10 @@ use std::f32::consts::{PI, TAU};
 use std::io::Read;
 use std::path::Path;
 
+#[cfg(ani_dx12)]
+#[path = "lazy_source.rs"]
+pub(super) mod lazy_source;
+
 #[derive(Clone, Copy)]
 pub(super) struct Face {
     pub(super) vertices: [Vec3; 3],
@@ -20,10 +24,47 @@ pub(super) struct FaceRun {
     pub part:usize, pub start:Option<u32>,pub surface:Option<(usize,Option<egui::TextureId>)>,
     pub double_sided:bool,pub skin:bool,pub gpu_normals:bool,
 }
+#[cfg(all(test,ani_dx12))]
+thread_local! {
+    static FACE_CACHE_TEST_FLAGS:std::cell::Cell<Option<(&'static str,&'static str)>>=const{std::cell::Cell::new(None)};
+}
+#[cfg(all(test,ani_dx12))]
+pub(super) fn set_face_cache_test_flags(value:Option<(&'static str,&'static str)>) {
+    FACE_CACHE_TEST_FLAGS.with(|f|f.set(value));
+}
+#[cfg(ani_dx12)]
+fn face_cache_flag(value:Option<&std::ffi::OsStr>,face_count:usize)->bool {
+    match value.and_then(|v|v.to_str()) {
+        Some("0")=>false,
+        Some("1")=>true,
+        _=>face_count>=100_000,
+    }
+}
+/// Dense authored layouts benefit from reuse. Explicit controls are independent:
+/// 0 forces the reference path, 1 forces the optimized path at any face count.
+#[cfg(ani_dx12)]
+pub(super) fn face_cache_flags(face_count:usize)->(bool,bool) {
+    #[cfg(test)]
+    if let Some((a,b))=FACE_CACHE_TEST_FLAGS.with(|f|f.get()){
+        return (face_cache_flag(Some(std::ffi::OsStr::new(a)),face_count),
+            face_cache_flag(Some(std::ffi::OsStr::new(b)),face_count));
+    }
+    (face_cache_flag(std::env::var_os("ANI_CACHE_FACE_METADATA").as_deref(),face_count),
+        face_cache_flag(std::env::var_os("ANI_MIXED_LAYOUT_BOUNDS").as_deref(),face_count))
+}
+
 #[derive(Default)]
 pub struct Model {
     #[cfg(ani_dx12)]
     pub(super) face_runs:Vec<FaceRun>,
+    /// A process-local identity for a complete pristine authored layout.
+    /// No approximate hashes of poses or partially visible runs.
+    #[cfg(ani_dx12)]
+    pub(super) face_topology_epoch:Option<u64>,
+    #[cfg(ani_dx12)]
+    pub(super) face_meta_cached:bool,
+    #[cfg(ani_dx12)]
+    pub(super) face_meta_reused:usize,
     #[cfg(ani_dx12)]
     pub(super) run_owner:std::sync::Weak<super::gpu_skin::Static>,
     #[cfg(ani_dx12)]
@@ -73,7 +114,9 @@ pub struct Model {
     pub(super) can: Option<(super::rig::grab::Can, f32)>,
     pub(super) censor: Option<[Vec3; 2]>,
     pub(super) censor_sizes: Option<[[f32; 2]; 2]>,
-    pub(super) faces: Vec<Face>,
+    pub(super) eager_faces: Vec<Face>,
+    #[cfg(ani_dx12)]
+    pub(super) lazy_source: lazy_source::Source,
     pub(super) surfaces: Vec<Option<Surface>>,
     pub(super) anchors: Vec<(Target, Vec3)>,
 }
@@ -86,18 +129,36 @@ impl Model {
             std::borrow::Cow::Owned(self.unique.iter().map(|&p|rotation*p).collect())
         }
     }
+    pub(super) fn truncate_authored_meta(&mut self, n:usize) {
+        if n==0 {
+            self.shoe_sides.clear();self.wearable_faces.clear();
+            self.grip_passthrough.clear();self.nylon_faces.clear();
+        }else{
+            self.shoe_sides.retain(|i,_|*i<n);
+            self.wearable_faces.retain(|i,_|*i<n);
+            self.grip_passthrough.retain(|i|*i<n);
+            self.nylon_faces.retain(|i,_|*i<n);
+        }
+    }
     /// Only topology from complete material runs survives. The rig checks
     /// ownership and the run key before accessing any retained triangles.
     pub(super) fn recycle(mut self)->Self {
-        self.faces.clear();
+        self.lazy_source.recycle(&mut self.eager_faces);
+        self.eager_faces.clear();
         if self.face_runs.is_empty(){
             self.surfaces.clear();
             self.fragment_faces.clear();
             self.indexed.clear();
         }
         self.unique.clear();self.rotated.clear();
-        Self{face_runs:self.face_runs,run_owner:self.run_owner,faces:self.faces,surfaces:self.surfaces,fragment_faces:self.fragment_faces,
-            indexed:self.indexed,unique:self.unique,rotated:self.rotated,..Self::default()}
+        let authored=self.face_meta_cached && self.face_topology_epoch.is_some();
+        let (shoe_sides,wearable_faces,grip_passthrough,nylon_faces)=if authored {
+            (self.shoe_sides,self.wearable_faces,self.grip_passthrough,self.nylon_faces)
+        }else{Default::default()};
+        Self{face_runs:self.face_runs,run_owner:self.run_owner,eager_faces:self.eager_faces,lazy_source:self.lazy_source,surfaces:self.surfaces,fragment_faces:self.fragment_faces,
+            indexed:self.indexed,unique:self.unique,rotated:self.rotated,
+            face_topology_epoch:self.face_topology_epoch,face_meta_cached:authored,
+            shoe_sides,wearable_faces,grip_passthrough,nylon_faces,..Self::default()}
     }
 }
 #[derive(Clone, Copy)]
@@ -121,20 +182,71 @@ pub(super) fn hit_test(faces: &[Projected], cursor: Option<Pos2>) -> Option<Opti
 }
 
 impl Model {
+    pub(super) fn face_count(&self)->usize{
+        #[cfg(ani_dx12)]
+        if self.lazy_source.active(){return self.lazy_source.count()}
+        self.eager_faces.len()
+    }
+    pub(super) fn faces(&self)->&[Face]{
+        #[cfg(ani_dx12)]
+        if self.lazy_source.active(){return self.lazy_source.materialized(self)}
+        &self.eager_faces
+    }
+    pub(super) fn face_vertices_at(&self,i:usize)->[Vec3;3]{
+        #[cfg(ani_dx12)]
+        if self.lazy_source.active(){return self.lazy_source.vertices(self,i)}
+        self.eager_faces[i].vertices
+    }
+    pub(super) fn face_meta_at(&self,i:usize)->(Color32,Option<Target>){
+        let f=self.faces()[i];(f.color,f.target)
+    }
+    pub(super) fn face_at(&self,i:usize)->Face{self.faces()[i]}
+    pub(super) fn get_face(&self,i:usize)->Option<Face>{self.faces().get(i).copied()}
+    pub(super) fn force_eager_faces(&mut self){
+        #[cfg(ani_dx12)]
+        if self.lazy_source.active(){
+            let mut source=std::mem::take(&mut self.lazy_source);
+            self.eager_faces=source.into_eager(self);
+            source.recycle(&mut self.eager_faces);
+            self.lazy_source=source;
+        }
+    }
+    pub(super) fn push_face(&mut self,face:Face){
+        self.force_eager_faces();self.eager_faces.push(face);
+    }
+    #[cfg(all(test,ani_dx12))]
+    pub(super) fn begin_lazy_source(&mut self,request:bool){
+        self.lazy_source.begin(&mut self.eager_faces,request);
+    }
+    #[cfg(ani_dx12)]
+    pub(super) fn begin_lazy_source_mode(&mut self,mode:lazy_source::CopyMode){
+        self.lazy_source.begin_mode(&mut self.eager_faces,mode);
+    }
+    #[cfg(ani_dx12)]
+    pub(super) fn append_lazy_run(&mut self,part:usize,indices:&[u32],targets:&[Option<Target>],
+        cloth:impl Fn(usize)->Option<Target>,points:&[Vec3],start:Option<u32>,
+        role:super::wardrobe::Role,color:Color32,context:super::rig::source_classify::Context,state:&Companion,
+        section:Option<&std::sync::Arc<super::gpu_skin::Section>>)->bool{
+        if !self.lazy_source.active(){return false}
+        let mut source=std::mem::take(&mut self.lazy_source);
+        let result=source.append(self,part,indices,targets,cloth,points,start,role,color,context,state,section);
+        self.lazy_source=source;
+        if let Some(soles)=result{self.soles=soles;true}else{false}
+    }
     pub(super) fn extract_wearable_side(&self,kind:super::wardrobe_interaction::Kind,side:Option<usize>)->Option<Self>{
         let mut out=Self{metre:self.metre,hide_shadow:true,materials:self.materials.iter().map(|m|super::material::MaterialSet{
             samples:m.samples.clone(),masks:m.masks.clone(),mask_texture:m.mask_texture,
         }).collect(), ..Default::default()};
-        for (i,f) in self.faces.iter().enumerate() {
+        for (i,f) in self.faces().iter().enumerate() {
             if self.wearable_faces.get(&i)!=Some(&kind) || side.is_some_and(|s|self.shoe_sides.get(&i)!=Some(&s)){continue;}
-            out.faces.push(Face{target:None,..*f});
+            out.eager_faces.push(Face{target:None,..*f});
             if let Some(tag)=self.fragment_faces.get(i){out.fragment_faces.push(*tag);}
             out.surfaces.push(self.surfaces.get(i).copied().flatten());
             out.draw_faces.push(self.draw_faces.get(i).copied().flatten());
             out.lighting.push(self.lighting.get(i).copied().flatten());
             out.indexed.push([u32::MAX;3]);
         }
-        (!out.faces.is_empty()).then_some(out)
+        (!out.eager_faces.is_empty()).then_some(out)
     }
     pub(super) fn mannequin_turn_pivot(state: &Companion) -> Vec3 {
         vec3(-0.06525 * state.turn_style.sign(), 0., 0.0405)
@@ -268,7 +380,7 @@ impl Model {
             apply(i).lerp(apply(j), w)
         };
         let blink = pose.expressions.get("blink").copied().unwrap_or(0.);
-        for f in &mut model.faces {
+        for f in &mut model.eager_faces {
             for p in &mut f.vertices {
                 if f.target == Some(Target::Head)
                     && f.color == Color32::from_rgb(55, 62, 73)
@@ -301,10 +413,10 @@ impl Model {
             for col in 0..14 {
                 let [a, b, c, d] = [point(row, col), point(row, col + 1), point(row + 1, col), point(row + 1, col + 1)];
                 if profile[row].0 > 0. {
-                    self.faces.push(Face { vertices: [a, b, c], color, target: None });
+                    self.eager_faces.push(Face { vertices: [a, b, c], color, target: None });
                 }
                 if profile[row + 1].0 > 0. {
-                    self.faces.push(Face { vertices: [b, d, c], color, target: None });
+                    self.eager_faces.push(Face { vertices: [b, d, c], color, target: None });
                 }
             }
         }
@@ -321,8 +433,8 @@ impl Model {
         ] {
             let corner = |a: f32, b: f32| center + rot * (half * (n + u * a + v * b));
             let [p0, p1, p2, p3] = [corner(-1., -1.), corner(1., -1.), corner(1., 1.), corner(-1., 1.)];
-            self.faces.push(Face { vertices: [p0, p1, p2], color, target: None });
-            self.faces.push(Face { vertices: [p0, p2, p3], color, target: None });
+            self.eager_faces.push(Face { vertices: [p0, p1, p2], color, target: None });
+            self.eager_faces.push(Face { vertices: [p0, p2, p3], color, target: None });
         }
     }
     /// The spray can as her hand holds it: a silver body in a sleeve of the dye, a domed top,
@@ -352,6 +464,7 @@ impl Model {
         }
     }
     pub(super) fn animate_props(&mut self, s: &Companion) {
+        if self.notebook.is_some() || self.can.is_some() || s.effect().is_some(){self.force_eager_faces();}
         if let Some(notebook) = self.notebook {
             notebook.draw(self);
         }
@@ -402,8 +515,8 @@ impl Model {
                     let top = point + aim * (2.8 * radius);
                     let tail = point - aim * (0.6 * radius);
                     for [u,v] in [[a,b],[b,c],[c,d],[d,a]] {
-                        self.faces.push(Face { vertices: [u, v, top], color, target: None });
-                        self.faces.push(Face { vertices: [v, u, tail], color, target: None });
+                        self.eager_faces.push(Face { vertices: [u, v, top], color, target: None });
+                        self.eager_faces.push(Face { vertices: [v, u, tail], color, target: None });
                     }
                 }
             }
@@ -412,7 +525,7 @@ impl Model {
             Some((Effect::Change, p)) => Quat::from_rotation_y(p * TAU),
             _ => return,
         };
-        for f in &mut self.faces {
+        for f in &mut self.eager_faces {
             for p in &mut f.vertices {
                 *p = rotation * *p;
             }
@@ -517,7 +630,7 @@ impl Model {
                 let c = vertex(row + 1, col);
                 let d = vertex(row + 1, col + 1);
                 for vertices in [[a, b, c], [b, d, c]] {
-                    self.faces.push(Face {
+                    self.eager_faces.push(Face {
                         vertices,
                         color,
                         target: Some(target),
@@ -550,7 +663,7 @@ impl Model {
             })
             .collect();
         Ok(Self {
-            faces,
+            eager_faces:faces,
             ..Self::default()
         })
     }
@@ -575,14 +688,14 @@ impl Model {
                 let c = point(row + 1, col);
                 let d = point(row + 1, col + 1);
                 if row > 0 {
-                    self.faces.push(Face {
+                    self.eager_faces.push(Face {
                         vertices: [a, b, c],
                         color,
                         target,
                     });
                 }
                 if row < 7 {
-                    self.faces.push(Face {
+                    self.eager_faces.push(Face {
                         vertices: [b, d, c],
                         color,
                         target,
@@ -683,7 +796,7 @@ impl Model {
             cloth,
             Some(Target::Torso),
         );
-        for face in &mut m.faces {
+        for face in &mut m.eager_faces {
             let [a, b, c] = face.vertices;
             let middle = (a + b + c) / 3.;
             if middle.z > 0.055 && (0.16..0.38).contains(&middle.y) {
@@ -802,7 +915,7 @@ impl Model {
             ),
         }
         if posed {
-            for face in &mut m.faces {
+            for face in &mut m.eager_faces {
                 face.vertices = face.vertices.map(upper);
             }
         }
@@ -912,7 +1025,7 @@ impl Model {
                 m.stocking(s, side, knee, ankle, graphite, reach);
             }
         }
-        let lower_start = m.faces.len();
+        let lower_start = m.eager_faces.len();
         m.ball(
             pelvis(vec3(sway, -0.16, 0.0)),
             vec3(0.222, 0.19, 0.146),
@@ -964,7 +1077,7 @@ impl Model {
                         ring(i + 1, (row + 1) as f32 / 5.),
                     );
                     for vertices in [[a, b, c], [b, d, c]] {
-                        m.faces.push(Face {
+                        m.eager_faces.push(Face {
                             vertices,
                             color: cloth,
                             target: if s.permits_target(target) && row == 4 {
@@ -980,7 +1093,7 @@ impl Model {
         if s.pose == Pose::Back && s.turn_fraction() > 0.55 && s.activity() != Activity::Dance {
             let seat = super::stance::Body::mannequin(pivot + shift);
             m.anchors.push((Target::Backside,seat.center));
-            for f in &mut m.faces[lower_start..] {
+            for f in &mut m.eager_faces[lower_start..] {
                 let [a, b, c] = f.vertices;
                 if f.target.is_none() && seat.seat((a + b + c) / 3.) {
                     f.target = Some(Target::Backside);
@@ -997,7 +1110,7 @@ impl Model {
                 * Quat::from_rotation_x(speech.nod + s.head_impact.angle - 0.08 * s.torso_hold + turn.gaze.y)
                 * Quat::from_rotation_z(speech.sway + s.head_impact.roll + 0.10 * s.torso_lean);
             for f in m
-                .faces
+                .eager_faces
                 .iter_mut()
                 .filter(|f| f.target == Some(Target::Head))
             {
@@ -1045,10 +1158,10 @@ impl View {
             (p, signed, project(p, signed <= 0.))
         };
         let projected: Vec<_> = model.unique.iter().copied().map(prepare).collect();
-        for (i, face) in model.faces.iter().enumerate() {
+        for i in 0..model.face_count() {
             let data = match model.indexed.get(i) {
                 Some(ids) if ids[0] != u32::MAX => ids.map(|j| projected[j as usize]),
-                _ => face.vertices.map(prepare),
+                _ => model.face_vertices_at(i).map(prepare),
             };
             let tri = data.map(|d| d.0);
             let signed = data.map(|d| d.1);
@@ -1169,10 +1282,21 @@ impl View {
     }
 
     pub(super) fn turn(&mut self, state: &Companion, pivot: Vec3) {
-        let yaw = state.turn_yaw();
+        self.turn_about(state.turn_yaw(), pivot);
+    }
+
+    pub(super) fn turn_about(&mut self, yaw: f32, pivot: Vec3) {
         let travel = self.rot() * (pivot - Quat::from_rotation_y(yaw) * pivot);
         self.center += egui::vec2(travel.x, -travel.y) * self.scale;
         self.yaw += yaw;
+    }
+    /// Camera interpolation for a mode change; do not wind the long way around at ±π.
+    #[cfg(all(feature="desktop",target_os="windows"))]
+    pub(super) fn mode_lerp(a:Self,b:Self,t:f32)->Self{
+        if t<=0.{return a} if t>=1.{return b}
+        let angle=(b.yaw-a.yaw).sin().atan2((b.yaw-a.yaw).cos());
+        Self{center:a.center.lerp(b.center,t),scale:egui::lerp(a.scale..=b.scale,t),
+             yaw:a.yaw+angle*t,pitch:egui::lerp(a.pitch..=b.pitch,t)}
     }
     pub(super) fn pitch(&self) -> f32 {
         self.pitch
@@ -1213,7 +1337,7 @@ impl View {
     }
     pub(super) fn project_into(&self, model: &Model, lit: bool, sort_by_depth: bool, mut faces: Vec<Projected>) -> Vec<Projected> {
         faces.clear();
-        faces.reserve(model.faces.len());
+        faces.reserve(model.face_count());
         let rotation = self.rot();
         let light = vec3(-0.4, 0.7, 0.8).normalize();
         let half = (light + Vec3::Z).normalize();
@@ -1221,7 +1345,7 @@ impl View {
         let rotated: Vec<_> = model.unique.iter().map(|&p| rotation * p).collect();
         #[cfg(ani_dx12)]
         let rotated = model.view_vertices(rotation);
-        for (i, f) in model.faces.iter().enumerate() {
+        for (i, f) in model.faces().iter().enumerate() {
             let [a, b, c] = match model.indexed.get(i) {
                 Some(ids) if ids[0] != u32::MAX => ids.map(|j| rotated[j as usize]),
                 _ => f.vertices.map(|p| rotation * p),
@@ -1318,7 +1442,7 @@ impl View {
         };
         let single_page = model
             .single_page
-            .filter(|_| packed && !faces.is_empty() && model.draw_faces.len() == model.faces.len());
+            .filter(|_| packed && !faces.is_empty() && model.draw_faces.len() == model.face_count());
         let has_gloss = |s: &Surface| s.gloss != [0; 3];
         let face_draws = |&(_, points, color, _, logical): &Projected| {
             let base = match logical {
@@ -1526,6 +1650,21 @@ pub(super) fn model_rgb(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(ani_dx12)]
+    #[test]
+    fn face_cache_auto_only_for_dense_work_and_explicit_controls_override_threshold() {
+        use std::ffi::OsStr;
+        assert!(!face_cache_flag(None,99_999));
+        assert!(face_cache_flag(None,100_000));
+        assert!(!face_cache_flag(Some(OsStr::new("0")),200_000));
+        assert!(face_cache_flag(Some(OsStr::new("1")),0));
+        assert!(!face_cache_flag(Some(OsStr::new("auto")),99_999));
+        assert!(face_cache_flag(Some(OsStr::new("auto")),100_000));
+        set_face_cache_test_flags(Some(("0","1")));
+        assert_eq!(face_cache_flags(200_000),(false,true));
+        assert_eq!(face_cache_flags(0),(false,true));
+        set_face_cache_test_flags(None);
+    }
     #[test]
     fn equal_depth_transparent_faces_preserve_draw_and_pointer_order() {
         let view = View::new(
@@ -1558,7 +1697,7 @@ mod tests {
                 target,
                 surface,
             ));
-            model.faces.push(Face {
+            model.eager_faces.push(Face {
                 vertices: v,
                 color,
                 target,
@@ -1592,9 +1731,9 @@ mod tests {
         for t in [Target::LeftFoot, Target::RightFoot] {
             assert!(front.anchor(t).unwrap().distance(back.anchor(t).unwrap()) < 0.00001);
         }
-        assert_ne!(front.faces[0].vertices, back.faces[0].vertices);
+        assert_ne!(front.eager_faces[0].vertices, back.eager_faces[0].vertices);
         let seat: Vec<_> = back
-            .faces
+            .eager_faces
             .iter()
             .filter(|f| f.target == Some(Target::Backside))
             .collect();
@@ -1607,8 +1746,8 @@ mod tests {
         s.turn_to(Pose::Front);
         s.advance(Companion::TURN_MS);
         assert_eq!(
-            front.faces[0].vertices,
-            Model::mannequin(&s, None).faces[0].vertices
+            front.eager_faces[0].vertices,
+            Model::mannequin(&s, None).eager_faces[0].vertices
         );
     }
     #[test]
@@ -1620,9 +1759,9 @@ mod tests {
         s.advance(600);
         let spray = Model::mannequin(&s, None);
         assert!(anchor(&spray, Target::LeftHand).y > 0.48);
-        assert!(spray.faces.len() > base.faces.len());
+        assert!(spray.eager_faces.len() > base.eager_faces.len());
         s.advance(800);
-        assert_eq!(Model::mannequin(&s, None).faces.len(), base.faces.len());
+        assert_eq!(Model::mannequin(&s, None).eager_faces.len(), base.eager_faces.len());
         s.press(Target::Head).unwrap();
         s.advance(500);
         s.move_by(20).unwrap();
@@ -1661,7 +1800,7 @@ mod tests {
     #[test]
     fn obj_supports_negative_indices_and_rejects_invalid_geometry() {
         let m = Model::parse("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf -4 -3 -2 -1").unwrap();
-        assert_eq!(m.faces.len(), 2);
+        assert_eq!(m.eager_faces.len(), 2);
         assert!(Model::parse("v NaN 0 0\nf 1 1 1").is_err());
         assert!(Model::parse("v 0 0 0\nf 1 2 3").is_err());
     }
@@ -1715,7 +1854,7 @@ mod tests {
         for outfit in [Outfit::Gothic, Outfit::Lace] {
             s.wear(outfit);
             let verts = |m: &Model, t: Target| {
-                m.faces
+                m.eager_faces
                     .iter()
                     .filter(|f| f.target == Some(t))
                     .flat_map(|f| f.vertices)

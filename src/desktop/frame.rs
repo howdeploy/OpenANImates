@@ -33,6 +33,89 @@ impl IdleKey {
     }
 }
 
+// The only production deferred path is certified current-frame hardware
+// geometry with no pointer, or a conservative outside-pointer proof.
+// Inside/uncertain pointers always use the original eager exact picker.
+#[cfg(all(test,ani_dx12))]
+thread_local! { static DEFER_TEST:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)}; }
+#[cfg(all(test,ani_dx12))]
+pub(super) fn set_deferred_projection_test_flag(value:Option<bool>){
+    DEFER_TEST.with(|v|v.set(value));
+}
+#[cfg(ani_dx12)]
+fn deferred_projection_enabled()->bool{
+    #[cfg(test)]
+    if let Some(v)=DEFER_TEST.with(|v|v.get()){return v;}
+    static ENABLED:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+    *ENABLED.get_or_init(||crate::ui::perf_enabled("ANI_LAZY_GPU_PROJECTION"))
+}
+#[cfg(ani_dx12)]
+fn projection_trace(event:&str){
+    static TRACE:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+    if *TRACE.get_or_init(||std::env::var("ANI_LAZY_PROJECTION_TRACE").as_deref()==Ok("1")){
+        eprintln!("ANI_LAZY_PROJECTION event={event}");
+    }
+}
+#[cfg(ani_dx12)]
+fn strictly_outside(rect:Rect,p:Pos2)->bool{
+    p.x<rect.min.x||p.y<rect.min.y||p.x>rect.max.x||p.y>rect.max.y
+}
+#[cfg(ani_dx12)]
+fn outside_bounds(model:&Model,view:View,p:Pos2)->Option<Rect>{
+    if !p.x.is_finite()||!p.y.is_finite() || model.indexed.len()!=model.face_count() {return None;}
+    let rotation=view.rot();
+    let rotated=model.view_vertices(rotation);
+    let mut bounds=Rect::NOTHING;
+    let include=|bounds:&mut Rect,p:Vec3|{
+        // Exact same projection arithmetic as View::project_into.
+        let point=view.center+egui::vec2(p.x,-p.y)*view.scale;
+        if !point.x.is_finite()||!point.y.is_finite(){false}else{bounds.extend_with(point);true}
+    };
+    for &q in rotated.iter(){if !include(&mut bounds,q){return None;}}
+    // Unique vertices alone may already prove this pointer is uncertain.
+    // Avoid walking unindexed rows in that case, and retain the eager path.
+    if !strictly_outside(bounds,p){return None;}
+    for (i,ids) in model.indexed.iter().enumerate(){
+        if ids[0]==u32::MAX{
+            for v in model.face_vertices_at(i){if !include(&mut bounds,rotation*v){return None;}}
+        }
+    }
+    strictly_outside(bounds,p).then_some(bounds)
+}
+#[cfg(ani_dx12)]
+enum Projection {
+    Eager(Vec<Projected>),
+    Deferred {view:View,bounds:Option<Rect>,spare:std::cell::RefCell<Option<Vec<Projected>>>,
+        expanded:std::cell::OnceCell<Vec<Projected>>},
+}
+#[cfg(ani_dx12)]
+impl Projection{
+    fn faces<'a>(&'a self,model:&Model)->&'a [Projected]{
+        match self {
+            Self::Eager(faces)=>faces,
+            Self::Deferred{view,spare,expanded,..}=>expanded.get_or_init(||{
+                projection_trace("materialize");
+                view.project_into(model,false,false,spare.borrow_mut().take().unwrap_or_default())
+            }),
+        }
+    }
+    fn pick(&self,model:&Model,rig:&Rig,cursor:Option<Pos2>,view:View)->Option<Option<Target>>{
+        let p=cursor?;
+        if let Self::Deferred{bounds:Some(b),..}=self{
+            if strictly_outside(*b,p){return None;}
+        }
+        // A newly moving cursor can enter an otherwise cached pose; always
+        // materialize THIS pose before using existing exact picking.
+        super::input_mask::pick(self.faces(model),model,rig,Some(p),view)
+    }
+    fn recycle(self)->Vec<Projected>{
+        match self {
+            Self::Eager(faces)=>faces,
+            Self::Deferred{spare,expanded,..}=>expanded.into_inner().or_else(||spare.into_inner()).unwrap_or_default(),
+        }
+    }
+}
+
 pub(super) struct Prepared {
     #[cfg(ani_dx12)]
     reusable: std::cell::RefCell<Option<super::surface_gl::Geometry>>,
@@ -42,10 +125,30 @@ pub(super) struct Prepared {
     pub shadow: Arc<egui::Mesh>,
     pub meshes: Vec<Arc<egui::Mesh>>,
     pub masks: Vec<Rect>,
-    pub(super) faces: Vec<Projected>,
+    #[cfg(ani_dx12)]
+    projection:Projection,
+    #[cfg(not(ani_dx12))]
+    faces: Vec<Projected>,
+    #[cfg(all(test,ani_dx12))]
+    used_warm_without_projection:std::cell::Cell<bool>,
     last_hit: (Option<Pos2>, Option<Option<Target>>),
 }
 impl Prepared {
+    pub(super) fn faces(&self)->&[Projected]{
+        #[cfg(ani_dx12)] { self.projection.faces(&self.model) }
+        #[cfg(not(ani_dx12))] { &self.faces }
+    }
+    fn pick(&self,rig:&Rig,cursor:Option<Pos2>,view:View)->Option<Option<Target>>{
+        #[cfg(ani_dx12)] { self.projection.pick(&self.model,rig,cursor,view) }
+        #[cfg(not(ani_dx12))] { super::input_mask::pick(&self.faces,&self.model,rig,cursor,view) }
+    }
+    #[cfg(all(test,ani_dx12))]
+    pub(super) fn deferred_test_state(&self)->(bool,bool,bool){
+        match &self.projection{
+            Projection::Eager(_)=>(false,true,false),
+            Projection::Deferred{expanded,..}=>(true,expanded.get().is_some(),self.used_warm_without_projection.get())
+        }
+    }
     pub fn paint_gl(
         &self,
         painter: &egui::Painter,
@@ -67,12 +170,30 @@ impl Prepared {
                 Some(g) => g,
                 None => {
                     #[cfg(ani_dx12)]
-                    let g = Arc::new(super::surface_gl::Geometry::with_buffers(
-                        &self.model, &self.faces, assets, view, rect, lighting,self.reusable.take(),
-                    ));
+                    let g = {
+                        let previous=self.reusable.take();
+                        let g=if matches!(&self.projection,Projection::Deferred{view:original,..} if *original==view){
+                            match super::surface_gl::Geometry::try_warm_gpu_without_projection(
+                                &self.model,assets,view,rect,lighting,previous){
+                                Ok(g)=>{
+                                    projection_trace("warm_gpu_no_array");
+                                    #[cfg(test)]
+                                    self.used_warm_without_projection.set(true);
+                                    g
+                                }
+                                Err(previous)=>{
+                                    projection_trace("warm_fallback");
+                                    super::surface_gl::Geometry::with_buffers(&self.model,self.faces(),assets,view,rect,lighting,previous)
+                                }
+                            }
+                        }else{
+                            super::surface_gl::Geometry::with_buffers(&self.model,self.faces(),assets,view,rect,lighting,previous)
+                        };
+                        Arc::new(g)
+                    };
                     #[cfg(not(ani_dx12))]
                     let g = Arc::new(super::surface_gl::Geometry::new(
-                        &self.model, &self.faces, assets, view, rect, lighting,
+                        &self.model, self.faces(), assets, view, rect, lighting,
                     ));
                     *slot = Some((lighting, rect, g.clone()));
                     g
@@ -84,7 +205,15 @@ impl Prepared {
     }
     pub fn input_region(&self, rect: Rect, rig: &Rig) -> &Arc<[Rect]> {
         self.input.get_or_init(|| {
-            super::input_mask::silhouette(rect, &self.faces, &self.model, Some(rig), &self.masks)
+            #[cfg(ani_dx12)]
+            if let Projection::Deferred{view,expanded,..}=&self.projection{
+                if expanded.get().is_none(){
+                    if let Some(region)=super::input_mask::direct_silhouette(rect,*view,&self.model,Some(rig),&self.masks){
+                        return region;
+                    }
+                }
+            }
+            super::input_mask::silhouette(rect, self.faces(), &self.model, Some(rig), &self.masks)
         })
     }
     pub fn paint(&self, painter: &egui::Painter) {
@@ -243,12 +372,20 @@ impl FrameCache {
                 .map(|p|{
                     // Reuse only after the renderer releases the previous paint callback.
                     let geometry=p.geometry.into_inner().and_then(|(_,_,g)|Arc::try_unwrap(g).ok());
-                    (p.meshes,p.model.recycle(),p.faces,geometry)
+                    (p.meshes,p.model.recycle(),p.projection.recycle(),geometry)
                 }).unwrap_or_default();
             #[cfg(not(ani_dx12))]
             let batches = self.prev.take().map(|p| p.meshes).unwrap_or_default();
             #[cfg(not(ani_dx12))]
             let recycled = Model::default();
+            // Previous warm layout is only a request to capture current
+            // source runs; rig and current-frame R25 proofs still decide.
+            #[cfg(ani_dx12)]
+            let lazy_source_request=cursor.is_none() && deferred_projection_enabled()
+                && super::scene::lazy_source::enabled()
+                && previous_gpu.as_ref().zip(rig.fragments.as_ref()).is_some_and(|(g,a)|g.can_begin_lazy_source(&recycled,a));
+            #[cfg(not(ani_dx12))]
+            let lazy_source_request=false;
             let mut model = if let Some(nylon) = nylon {
                 self.grab.set(super::rig::grab::Input {
                     rotation: view.rot(),
@@ -256,9 +393,9 @@ impl FrameCache {
                     now_ms: state.now(),
                 });
                 self.skirt.begin(state.now());
-                rig.evaluate_into(clip,state,reach,sample,None,false,Some(nylon),Some(&mut self.skirt),Some(&mut self.grab),recycled)
+                rig.evaluate_into_with_source(clip,state,reach,sample,None,false,Some(nylon),Some(&mut self.skirt),Some(&mut self.grab),recycled,lazy_source_request)
             } else {
-                rig.evaluate_into(clip,state,reach,sample,None,false,None,None,None,recycled)
+                rig.evaluate_into_with_source(clip,state,reach,sample,None,false,None,None,None,recycled,lazy_source_request)
             };
             model.dancing = state.activity() == crate::Activity::Dance;
             let posed = Instant::now();
@@ -275,7 +412,20 @@ impl FrameCache {
                 model.rotated.extend(model.unique.iter().map(|&p|rotation*p));
                 model.projected_rotation=Some(rotation);
             }
-            view.project_into(&model,software,software,projected_faces)
+            let may_defer=deferred_projection_enabled() && !software && previous_gpu.is_some()
+                && model.fragment_faces.len()==model.face_count();
+            let outside=if may_defer {
+                if let Some(p)=cursor {outside_bounds(&model,view,p).map(Some)}else{Some(None)}
+            }else{None};
+            if let Some(bounds)=outside.filter(|_|previous_gpu.as_ref().zip(rig.fragments.as_ref())
+                .is_some_and(|(g,a)|g.can_warm_gpu_without_projection(&model,a))){
+                projection_trace("deferred_create");
+                Projection::Deferred{view,bounds,spare:std::cell::RefCell::new(Some(projected_faces)),
+                    expanded:std::cell::OnceCell::new()}
+            } else {
+                if may_defer{projection_trace("eager_fallback");}
+                Projection::Eager(view.project_into(&model,software,software,projected_faces))
+            }
             };
             #[cfg(not(ani_dx12))]
             let faces = if rig.fragments.is_some() {
@@ -284,8 +434,14 @@ impl FrameCache {
                 view.project_lit(&model, true)
             };
             let projected = Instant::now();
+            #[cfg(ani_dx12)]
+            let meshes = if rig.fragments.is_some(){Vec::new()}else{View::meshes(faces.faces(&model),&model,true,batches)};
+            #[cfg(not(ani_dx12))]
             let meshes = if rig.fragments.is_some(){Vec::new()}else{View::meshes(&faces, &model, true, batches)};
             let masks = view.censor_rects(&model);
+            #[cfg(ani_dx12)]
+            let hit=faces.pick(&model,rig,cursor,view);
+            #[cfg(not(ani_dx12))]
             let hit = super::input_mask::pick(&faces, &model, rig, cursor,view);
             self.prev = Some(Prepared {
                 #[cfg(ani_dx12)]
@@ -296,7 +452,12 @@ impl FrameCache {
                 shadow,
                 meshes,
                 masks,
+                #[cfg(ani_dx12)]
+                projection:faces,
+                #[cfg(not(ani_dx12))]
                 faces,
+                #[cfg(all(test,ani_dx12))]
+                used_warm_without_projection:std::cell::Cell::new(false),
                 last_hit: (cursor, hit),
             });
             self.key = key;
@@ -311,9 +472,13 @@ impl FrameCache {
         if frame.last_hit.0 != cursor {
             frame.last_hit = (
                 cursor,
-                super::input_mask::pick(&frame.faces, &frame.model, rig, cursor,view),
+                frame.pick(rig,cursor,view),
             );
         }
         (frame, frame.last_hit.1, times)
     }
 }
+
+#[cfg(all(test,ani_dx12))]
+#[path="deferred_projection_probe.rs"]
+mod deferred_projection_probe;

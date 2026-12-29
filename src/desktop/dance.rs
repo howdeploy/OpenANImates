@@ -750,7 +750,7 @@ pub fn inspect_dance(args: &[String]) -> Result<String, String> {
         result["geometry_fnv64"] = format!(
             "{:016x}",
             model
-                .faces
+                .faces()
                 .iter()
                 .flat_map(|f| f.vertices)
                 .flat_map(|p| p.to_array())

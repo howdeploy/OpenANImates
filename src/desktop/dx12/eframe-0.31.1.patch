@@ -15,7 +15,7 @@
  #[cfg(feature = "glow")]
  pub use {egui_glow, glow};
 +/// Window compositor shared by root and immediate viewports.
-+pub type NativePainter=fn(isize,[u32;2],f32,&[egui::ClippedPrimitive],&egui::TexturesDelta);
++pub type NativePainter=fn(isize,bool,[u32;2],f32,&[egui::ClippedPrimitive],&egui::TexturesDelta);
 
  #[cfg(feature = "wgpu")]
  pub use {egui_wgpu, wgpu};

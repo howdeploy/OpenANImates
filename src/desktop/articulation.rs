@@ -232,7 +232,7 @@ pub fn inspect_speech(args: &[String]) -> Result<String, String> {
             super::Model::speaking(&state, None, speech)
         };
         let hash = model
-            .faces
+            .faces()
             .iter()
             .flat_map(|f| f.vertices)
             .flat_map(|p| p.to_array())

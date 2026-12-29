@@ -68,6 +68,23 @@ impl Coverage {
         };
         coord(y, 1) * self.size[0] + coord(x, 0)
     }
+    /// Conservative certificate for a potentially masked UV triangle: every
+    /// texel of its padded bounding box passes alpha, not just its corners.
+    pub(super) fn solid_uv_bounds(&self, uv:[Pos2;3], budget:&std::cell::Cell<usize>)->bool {
+        let a=uv.map(|p|[p.x*self.size[0] as f32,p.y*self.size[1] as f32]);
+        if a.iter().flatten().any(|v|!v.is_finite() || v.abs()>1e7) {return false;}
+        let range=|axis:usize| {
+            let lo=a.iter().map(|p|p[axis]).fold(f32::INFINITY,f32::min).floor() as i64-1;
+            let hi=a.iter().map(|p|p[axis]).fold(f32::NEG_INFINITY,f32::max).ceil() as i64+1; (lo,hi)
+        };
+        let (x0,x1)=range(0);let(y0,y1)=range(1);
+        let n=(x1-x0+1).saturating_mul(y1-y0+1) as usize;
+        if n>65_536 || n>budget.get(){return false;}budget.set(budget.get()-n);
+        (y0..=y1).all(|y|(x0..=x1).all(|x|{
+            if let Some((alpha,cut))=&self.sampled { (alpha[self.index(x,y,false)] as f32)>=*cut }
+            else { self.occupied(x,y,false) }
+        }))
+    }
     fn occupied(&self,x:i64,y:i64,original:bool)->bool{
         let i=self.index(x,y,original);
         self.bits[i / 64] & (1 << (i % 64)) != 0
@@ -128,6 +145,210 @@ impl Grid {
         }
     }
     fn triangle(&mut self, points: [Pos2; 3], tex: Option<(&Coverage, [Pos2; 3], bool)>) {
+        self.triangle_lazy(points, || Some(tex));
+    }
+    // Silhouette is the union of visible samples. Only skip pixels proved to
+    // be covered already in THIS exact grid; never approximate the contour,
+    // dilate a mask, or replace a masked triangle with a solid one.
+    fn triangle_lazy<'a>(&mut self, points: [Pos2; 3],
+        material:impl FnOnce()->Option<Option<(&'a Coverage,[Pos2;3],bool)>>) {
+        let [a, b, c] = points.map(|p| (p - self.screen.min) / self.step);
+        let lo = a.min(b).min(c) - egui::vec2(0.5, 0.5);
+        let hi = a.max(b).max(c) - egui::vec2(0.5, 0.5);
+        let start = [lo.x.ceil().max(0.) as usize, lo.y.ceil().max(0.) as usize];
+        let end = [
+            (hi.x.floor() + 1.).clamp(0., self.w as f32) as usize,
+            (hi.y.floor() + 1.).clamp(0., self.h as f32) as usize,
+        ];
+        if start[0] >= end[0] || start[1] >= end[1] {
+            return;
+        }
+        let mask =
+            |l: usize, r: usize| (u64::MAX << (l % 64)) & (u64::MAX >> (63 - (r - 1) % 64));
+        // Dense meshes are dominated by subpixel/small triangles. If their
+        // padded cell-centre bounding box fits in an occupied word, neither
+        // barycentrics, winding nor texture lookup can add anything.
+        if end[1]-start[1] <= 4 && start[0]/64==(end[0]-1)/64 {
+            let cover=mask(start[0],end[0]);
+            let i=start[0]/64;
+            if (start[1]..end[1]).all(|y|self.words[y*self.stride+i]&cover==cover){return;}
+        }
+        let cross = |a: egui::Vec2, b: egui::Vec2| a.x * b.y - a.y * b.x;
+        let ab = b - a;
+        let ac = c - a;
+        let det = cross(ab, ac);
+        if det.abs() < f32::EPSILON {return;}
+        let weights = |x: usize, y: usize| {
+            let ap = egui::vec2(x as f32 + 0.5, y as f32 + 0.5) - a;
+            let s = cross(ap, ac) / det;
+            let t = cross(ab, ap) / det;
+            (s >= 0. && t >= 0. && s + t <= 1.).then_some((s, t))
+        };
+        if end[0]-start[0]==1 && end[1]-start[1]==1 {
+            let [x,y]=start;
+            if let Some((s,t))=weights(x,y) {
+                if let Some(tex)=material() {
+                    if tex.is_none_or(|(map,[p,q,r],original)|map.visible(p+(q-p)*s+(r-p)*t,original)){
+                        self.words[y*self.stride+x/64] |= 1<<(x%64);
+                    }
+                }
+            }
+            return;
+        }
+        let Some(tex)=material() else{return};
+        for y in start[1]..end[1] {
+            let row = &mut self.words[y * self.stride..(y + 1) * self.stride];
+            let (mut left, mut right) = (start[0], end[0]);
+            if left / 64 == (right - 1) / 64 && !row[left / 64] & mask(left, right) == 0 {
+                continue;
+            }
+            let span = right - left >= 8;
+            if span {
+                let py = y as f32 + 0.5;
+                let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    if py < p.y.min(q.y) || py > p.y.max(q.y) || p.y == q.y {
+                        continue;
+                    }
+                    let x = p.x + (py - p.y) * (q.x - p.x) / (q.y - p.y);
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+                // Extend by one sample at both ends, then apply the same edge rule as picking.
+                left = left.max(((lo - 0.5).ceil() - 1.) as usize);
+                right = right.min(((hi - 0.5).floor() + 2.) as usize);
+                while left < right && weights(left, y).is_none() {
+                    left += 1;
+                }
+                while left < right && weights(right - 1, y).is_none() {
+                    right -= 1;
+                }
+            }
+            let mut x = left;
+            while x < right {
+                let word = &mut row[x / 64];
+                let stop = right.min((x / 64 + 1) * 64);
+                let cover = mask(x, stop);
+                if span && tex.is_none() {
+                    *word |= cover;
+                } else {
+                    let mut missing = !*word & cover;
+                    while missing != 0 {
+                        let bit = missing.trailing_zeros() as usize;
+                        if weights(x / 64 * 64 + bit, y).is_some_and(|(s, t)| {
+                            tex.is_none_or(|(map, [p, q, r], original)| {
+                                map.visible(p + (q - p) * s + (r - p) * t, original)
+                            })
+                        }) {
+                            *word |= 1 << bit;
+                        }
+                        missing &= missing - 1;
+                    }
+                }
+                x = stop;
+            }
+        }
+    }
+    fn triangle_culled<'a>(&mut self, points: [Pos2; 3],
+        material:impl FnOnce()->Option<(&'a Coverage,[Pos2;3],bool)>) {
+        let [a, b, c] = points.map(|p| (p - self.screen.min) / self.step);
+        let lo = a.min(b).min(c) - egui::vec2(0.5, 0.5);
+        let hi = a.max(b).max(c) - egui::vec2(0.5, 0.5);
+        let start = [lo.x.ceil().max(0.) as usize, lo.y.ceil().max(0.) as usize];
+        let end = [
+            (hi.x.floor() + 1.).clamp(0., self.w as f32) as usize,
+            (hi.y.floor() + 1.).clamp(0., self.h as f32) as usize,
+        ];
+        if start[0] >= end[0] || start[1] >= end[1] {
+            return;
+        }
+        let mask =
+            |l: usize, r: usize| (u64::MAX << (l % 64)) & (u64::MAX >> (63 - (r - 1) % 64));
+        // Dense meshes are dominated by subpixel/small triangles. If their
+        // padded cell-centre bounding box fits in an occupied word, neither
+        // barycentrics, winding nor texture lookup can add anything.
+        let one_cell=end[0]-start[0]==1 && end[1]-start[1]==1;
+        if one_cell{
+            if self.words[start[1]*self.stride+start[0]/64]&(1u64<<(start[0]%64))!=0{return;}
+        }else if end[1]-start[1]<=4 && start[0]/64==(end[0]-1)/64 {
+            let cover=mask(start[0],end[0]);let i=start[0]/64;
+            if (start[1]..end[1]).all(|y|self.words[y*self.stride+i]&cover==cover){return;}
+        }
+        let cross = |a: egui::Vec2, b: egui::Vec2| a.x * b.y - a.y * b.x;
+        let ab = b - a;
+        let ac = c - a;
+        let det = cross(ab, ac);
+        if det.abs() < f32::EPSILON {return;}
+        let weights = |x: usize, y: usize| {
+            let ap = egui::vec2(x as f32 + 0.5, y as f32 + 0.5) - a;
+            let s = cross(ap, ac) / det;
+            let t = cross(ab, ap) / det;
+            (s >= 0. && t >= 0. && s + t <= 1.).then_some((s, t))
+        };
+        if one_cell {
+            let [x,y]=start;
+            if let Some((s,t))=weights(x,y){
+                if material().is_none_or(|(map,[p,q,r],original)|map.visible(p+(q-p)*s+(r-p)*t,original)){
+                    self.words[y*self.stride+x/64]|=1<<(x%64);
+                }
+            }
+            return;
+        }
+        let tex=material();
+        for y in start[1]..end[1] {
+            let row = &mut self.words[y * self.stride..(y + 1) * self.stride];
+            let (mut left, mut right) = (start[0], end[0]);
+            if left / 64 == (right - 1) / 64 && !row[left / 64] & mask(left, right) == 0 {
+                continue;
+            }
+            let span = right - left >= 8;
+            if span {
+                let py = y as f32 + 0.5;
+                let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    if py < p.y.min(q.y) || py > p.y.max(q.y) || p.y == q.y {
+                        continue;
+                    }
+                    let x = p.x + (py - p.y) * (q.x - p.x) / (q.y - p.y);
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+                // Extend by one sample at both ends, then apply the same edge rule as picking.
+                left = left.max(((lo - 0.5).ceil() - 1.) as usize);
+                right = right.min(((hi - 0.5).floor() + 2.) as usize);
+                while left < right && weights(left, y).is_none() {
+                    left += 1;
+                }
+                while left < right && weights(right - 1, y).is_none() {
+                    right -= 1;
+                }
+            }
+            let mut x = left;
+            while x < right {
+                let word = &mut row[x / 64];
+                let stop = right.min((x / 64 + 1) * 64);
+                let cover = mask(x, stop);
+                if span && tex.is_none() {
+                    *word |= cover;
+                } else {
+                    let mut missing = !*word & cover;
+                    while missing != 0 {
+                        let bit = missing.trailing_zeros() as usize;
+                        if weights(x / 64 * 64 + bit, y).is_some_and(|(s, t)| {
+                            tex.is_none_or(|(map, [p, q, r], original)| {
+                                map.visible(p + (q - p) * s + (r - p) * t, original)
+                            })
+                        }) {
+                            *word |= 1 << bit;
+                        }
+                        missing &= missing - 1;
+                    }
+                }
+                x = stop;
+            }
+        }
+    }
+    fn triangle_reference(&mut self, points: [Pos2; 3], tex: Option<(&Coverage, [Pos2; 3], bool)>) {
         let [a, b, c] = points.map(|p| (p - self.screen.min) / self.step);
         let cross = |a: egui::Vec2, b: egui::Vec2| a.x * b.y - a.y * b.x;
         let ab = b - a;
@@ -273,31 +494,219 @@ fn culled(face:&Projected, model:&Model)->bool {
     let [a,b,c]=face.1;
     !tag.double_sided && (b.x-a.x)*(c.y-a.y)>=(b.y-a.y)*(c.x-a.x)
 }
-pub(super) fn silhouette(
-    screen: Rect,
-    faces: &[Projected],
-    model: &Model,
-    rig: Option<&Rig>,
-    censor: &[Rect],
-) -> Arc<[Rect]> {
-    let min_step = if faces.len() > 40_000 && screen.width().max(screen.height()) >= 800. {
-        2.
-    } else {
-        1.
-    };
-    let mut grid = Grid::with_min_step(screen, min_step);
-    for f in faces.iter().rev() {
-        if f.2.a() == 0 || culled(f,model) {
-            continue;
-        }
-        let tex = cutout(f, model, |i| rig?.coverage(i));
-        grid.triangle(f.1, tex);
-    }
-    let mut rects = grid.rectangles();
-    rects.extend(censor);
-    rects.into()
+// Borrow only immutable mask inputs, not the Rig (which owns mutable
+// simulation/fit caches). Each worker can read the original alpha sampler.
+struct MaskSource<'a> {
+    surfaces:&'a [Option<super::scene::Surface>],
+    fragments:&'a [super::surface_gl::Face],
+    drawn:&'a [Option<super::scene::Surface>],
+    coverage:Vec<Option<&'a Coverage>>,
+    opaque:bool,
 }
-
+impl<'a> MaskSource<'a>{
+    fn new(model:&'a Model,rig:Option<&'a Rig>)->Self{
+        let coverage=rig.map_or_else(Vec::new,Rig::coverage_table);
+        let opaque=coverage.iter().all(Option::is_none);
+        Self{surfaces:&model.surfaces,fragments:&model.fragment_faces,drawn:&model.draw_faces,coverage,opaque}
+    }
+    fn texture(&self,f:&Projected)->Option<(&'a Coverage,[Pos2;3],bool)>{
+        if self.opaque{return None;}
+        self.texture_index(f.4?.source)
+    }
+    fn texture_index(&self,index:usize)->Option<(&'a Coverage,[Pos2;3],bool)>{
+        if self.opaque{return None;}
+        let surface=self.surfaces.get(index).copied().flatten()?;
+        let map=self.coverage.get(surface.source).copied().flatten()?;
+        let original=self.fragments.get(index).is_none()&&self.drawn.get(index).is_none_or(Option::is_none);
+        Some((map,surface.uv,original))
+    }
+    fn single_sided(&self,f:&Projected)->bool{
+        f.4.and_then(|s|self.fragments.get(s.source)).is_some_and(|tag|!tag.double_sided)
+    }
+    fn visible(&self,f:&Projected)->bool{
+        if f.2.a()==0{return false;}
+        if !self.single_sided(f){return true;}
+        let [a,b,c]=f.1;
+        !((b.x-a.x)*(c.y-a.y)>=(b.y-a.y)*(c.x-a.x))
+    }
+    fn area(&self,f:&Projected)->Option<f32>{
+        if f.2.a()==0{return None;}
+        let [a,b,c]=f.1;
+        let l=(b.x-a.x)*(c.y-a.y);let r=(b.y-a.y)*(c.x-a.x);
+        // Keep the original comparison (not rounded det sign); magnitude is
+        // used only for the order-independent exact union, never as a cutoff.
+        if self.single_sided(f)&&l>=r{return None;}
+        Some((l-r).abs())
+    }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum InputMode{Reference,R14,CullFirst,LargeFirst,Parallel}
+fn pixel_step(screen:Rect,n:usize)->f32{
+    if n>40_000 && screen.width().max(screen.height())>=800.{2.}else{1.}
+}
+fn mask_range(screen:Rect,min_step:f32,faces:&[Projected],source:&MaskSource<'_>)->Grid{
+    let mut grid=Grid::with_min_step(screen,min_step);
+    for f in faces.iter().rev(){
+        if source.visible(f){grid.triangle_culled(f.1,||source.texture(f));}
+    }
+    grid
+}
+fn mask_binned(screen:Rect,min_step:f32,faces:&[Projected],source:&MaskSource<'_>)->Grid{
+    let mut grid=Grid::with_min_step(screen,min_step);
+    let cutoff=16.*grid.step*grid.step; // twice area of eight grid samples
+    let mut remaining=Vec::with_capacity(faces.len()/2);
+    for f in faces.iter().rev(){
+        let Some(area)=source.area(f)else{continue;};
+        if area>=cutoff{grid.triangle_culled(f.1,||source.texture(f));}
+        else{remaining.push(f);}
+    }
+    for f in remaining{grid.triangle_culled(f.1,||source.texture(f));}
+    grid
+}
+fn mask_parallel(screen:Rect,min_step:f32,faces:&[Projected],source:&MaskSource<'_>)->Grid{
+    // One scoped extra worker, only for large input refreshes and a machine
+    // with sufficient cores. Nothing runs between existing 160 ms refreshes.
+    static CORES:std::sync::OnceLock<usize>=std::sync::OnceLock::new();
+    if faces.len()<100_000 || *CORES.get_or_init(||std::thread::available_parallelism().map_or(1,usize::from))<4{
+        return mask_range(screen,min_step,faces,source);
+    }
+    let (a,b)=faces.split_at(faces.len()/2);
+    std::thread::scope(|scope|{
+        let worker=std::thread::Builder::new().name("ani-input-mask".into())
+            .spawn_scoped(scope,||mask_range(screen,min_step,a,source));
+        let Ok(worker)=worker else{return mask_range(screen,min_step,faces,source);};
+        let mut out=mask_range(screen,min_step,b,source);
+        let other=worker.join().expect("input mask worker");
+        debug_assert_eq!(out.words.len(),other.words.len());
+        // Both workers used the same origin, resolution and pixel-centre rule;
+        // every bit is simply the OR of the original triangle coverage.
+        for (x,y) in out.words.iter_mut().zip(other.words){*x|=y;}
+        out
+    })
+}
+// Only a complete unlit hardware source emits one projected row for every
+// source index (even a degenerate triangle); use the exact same current XY,
+// alpha, source UV and back-face rule, but do not allocate Face/Projected.
+// This helper is not a picking path: no target/depth is consulted or changed.
+#[cfg(ani_dx12)]
+fn direct_mask_range(screen:Rect,min_step:f32,view:View,rotation:glam::Quat,rotated:&[glam::Vec3],
+    model:&Model,source:&MaskSource<'_>,range:std::ops::Range<usize>)->Grid{
+    let mut grid=Grid::with_min_step(screen,min_step);
+    let mut visit=|i:usize,corners:[glam::Vec3;3]|{
+        let points=corners.map(|p|view.center+egui::vec2(p.x,-p.y)*view.scale);
+        let [a,b,c]=points;
+        if !source.fragments[i].double_sided&&(b.x-a.x)*(c.y-a.y)>=(b.y-a.y)*(c.x-a.x){return;}
+        grid.triangle_culled(points,||source.texture_index(i));
+    };
+    if model.lazy_source.active(){
+        model.lazy_source.visit_mask_rotated(model,rotated,rotation,range,visit);
+    }else{
+        for i in range.rev(){
+            let f=&model.eager_faces[i];
+            if f.color.a()==0{continue;}
+            let corners=match model.indexed.get(i){
+                Some(ids) if ids[0]!=u32::MAX=>ids.map(|j|rotated[j as usize]),
+                _=>f.vertices.map(|p|rotation*p),
+            };
+            visit(i,corners);
+        }
+    }
+    grid
+}
+#[cfg(ani_dx12)]
+fn direct_mask_parallel(screen:Rect,min_step:f32,view:View,model:&Model,source:&MaskSource<'_>)->Grid{
+    let n=model.face_count();let rotation=view.rot();let rotated=model.view_vertices(rotation);
+    let draw=|range|direct_mask_range(screen,min_step,view,rotation,&rotated,model,source,range);
+    static CORES:std::sync::OnceLock<usize>=std::sync::OnceLock::new();
+    if n<100_000||*CORES.get_or_init(||std::thread::available_parallelism().map_or(1,usize::from))<4{
+        return draw(0..n);
+    }
+    // Same exact split and two-lane policy as mask_parallel; workers only
+    // read current immutable frame/source arrays and each writes its grid.
+    std::thread::scope(|scope|{
+        let worker=std::thread::Builder::new().name("ani-input-mask".into())
+            .spawn_scoped(scope,||draw(0..n/2));
+        let Ok(worker)=worker else{return draw(0..n);};
+        let mut out=draw(n/2..n);let other=worker.join().expect("input mask worker");
+        debug_assert_eq!(out.words.len(),other.words.len());
+        for(x,y)in out.words.iter_mut().zip(other.words){*x|=y;}
+        out
+    })
+}
+#[cfg(all(test,ani_dx12))]
+thread_local!{static DIRECT_MASK_TEST:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};}
+#[cfg(all(test,ani_dx12))]
+pub(super) fn set_direct_mask_test_flag(value:Option<bool>){DIRECT_MASK_TEST.with(|v|v.set(value));}
+#[cfg(ani_dx12)]
+fn direct_mask_enabled()->bool{
+    #[cfg(test)]if let Some(value)=DIRECT_MASK_TEST.with(|v|v.get()){return value;}
+    static ON:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+    *ON.get_or_init(||crate::ui::perf_enabled("ANI_DIRECT_SILHOUETTE"))
+}
+#[cfg(ani_dx12)]
+pub(super) fn direct_silhouette(screen:Rect,view:View,model:&Model,rig:Option<&Rig>,censor:&[Rect])->Option<Arc<[Rect]>>{
+    // Caller has a Deferred(unlit,unsorted) projection and asks only for
+    // silhouette before its first materialization. Explicit alternate
+    // raster QA modes are left entirely alone. Recheck full hardware source.
+    if !direct_mask_enabled()||input_mode()!=InputMode::Parallel||model.fragment_faces.len()!=model.face_count(){return None;}
+    let n=model.face_count();let step=pixel_step(screen,n);let source=MaskSource::new(model,rig);
+    let mut rects=direct_mask_parallel(screen,step,view,model,&source).rectangles();
+    rects.extend(censor);Some(rects.into())
+}
+fn silhouette_variant(screen:Rect,faces:&[Projected],model:&Model,rig:Option<&Rig>,censor:&[Rect],mode:InputMode)->Arc<[Rect]>{
+    let step=pixel_step(screen,faces.len());
+    let grid=match mode{
+        InputMode::Reference=>{
+            let mut grid=Grid::with_min_step(screen,step);
+            for f in faces.iter().rev(){
+                if f.2.a()==0||culled(f,model){continue;}
+                grid.triangle_reference(f.1,cutout(f,model,|i|rig?.coverage(i)));
+            }
+            grid
+        }
+        InputMode::R14=>{
+            let mut grid=Grid::with_min_step(screen,step);
+            for f in faces.iter().rev(){
+                if f.2.a()==0{continue;}
+                grid.triangle_lazy(f.1,||{
+                    if culled(f,model){return None;}
+                    Some(cutout(f,model,|i|rig?.coverage(i)))
+                });
+            }
+            grid
+        }
+        mode=>{
+            let source=MaskSource::new(model,rig);
+            match mode{
+                InputMode::CullFirst=>mask_range(screen,step,faces,&source),
+                InputMode::LargeFirst=>mask_binned(screen,step,faces,&source),
+                InputMode::Parallel=>mask_parallel(screen,step,faces,&source),
+                _=>unreachable!(),
+            }
+        }
+    };
+    let mut rects=grid.rectangles();rects.extend(censor);rects.into()
+}
+fn input_mode()->InputMode{
+    // Auto uses exact parallel union only for >=100k faces on >=4 logical
+    // cores, otherwise cull-first. Keep explicit comparison modes for QA.
+    static MODE:std::sync::OnceLock<InputMode>=std::sync::OnceLock::new();
+    *MODE.get_or_init(||match std::env::var("ANI_INPUT_MODE").as_deref(){
+        Ok("reference")=>InputMode::Reference,
+        Ok("r14")=>InputMode::R14,
+        Ok("cull")=>InputMode::CullFirst,
+        Ok("large")=>InputMode::LargeFirst,
+        Ok("parallel")|Ok("auto")=>InputMode::Parallel,
+        _=>InputMode::Parallel,
+    })
+}
+pub(super) fn silhouette(screen:Rect,faces:&[Projected],model:&Model,rig:Option<&Rig>,censor:&[Rect])->Arc<[Rect]>{
+    silhouette_variant(screen,faces,model,rig,censor,input_mode())
+}
+#[cfg(test)]
+fn silhouette_reference(screen:Rect,faces:&[Projected],model:&Model,rig:Option<&Rig>,censor:&[Rect])->Arc<[Rect]>{
+    silhouette_variant(screen,faces,model,rig,censor,InputMode::Reference)
+}
 #[cfg(test)]
 fn visible_face<'a, 'b>(
     faces: &'a [Projected],
@@ -352,7 +761,7 @@ fn nearest_face<'a,'b>(
                 if mask.cover(uv) < 128 {continue;}
             }
         }
-        let depth=face.4.and_then(|surface|model.faces.get(surface.source)).map_or(face.0,|f|{
+        let depth=face.4.and_then(|surface|model.get_face(surface.source)).map_or(face.0,|f|{
             let [a,b,c]=f.vertices;
             eye.dot(a+(b-a)*s+(c-a)*t)
         });
@@ -433,7 +842,7 @@ pub(super) fn nylon_hit(
     };
     let source=info(face)?;
     let [w,u,v]=barycentric(point,face)?.to_array();
-    let [a,b,c]=model.faces[face.4?.source].vertices;
+    let [a,b,c]=model.face_vertices_at(face.4?.source);
     let world=a*w+b*u+c*v;
     let [x,y,z]=source.bary;
     let mut hit = super::nylon::Hit {
@@ -645,7 +1054,7 @@ pub fn inspect_input_mask(args: &[String]) -> Result<String, String> {
         let hit=nearest_face(faces,model,|i|rig?.coverage(i),p,view.rot().inverse()*glam::Vec3::Z);
         let idx=hit.and_then(|(f,_)|f.4).map(|s|s.source);
         let tag=idx.and_then(|i|model.fragment_faces.get(i));
-        serde_json::json!({"face":idx,"target":hit.and_then(|(f,_)|f.3).map(|t|format!("{t:?}")),"skin":tag.is_some_and(|t|t.skin),"primitive":tag.map(|t|t.part),"triangles":model.faces.len()})
+        serde_json::json!({"face":idx,"target":hit.and_then(|(f,_)|f.3).map(|t|format!("{t:?}")),"skin":tag.is_some_and(|t|t.skin),"primitive":tag.map(|t|t.part),"triangles":model.face_count()})
     };
     let mut pull_trace=None;
     if let Some((p,delta))=pull{
@@ -696,6 +1105,21 @@ pub fn inspect_input_mask(args: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn solid_linear_plateau_matches_mask_at_full_cutoff() {
+        let mut pixels = [255u8; 8*8*4];
+        pixels[3] = 0; // keep the mask active outside the tested triangle
+        let mask = Coverage::fragment([8,8], &pixels, [TextureWrapMode::ClampToEdge;2],
+            TextureFilter::Linear, gltf::material::AlphaMode::Mask, 1., 1.).unwrap();
+        let uv = [Pos2::new(0.25,0.25), Pos2::new(0.625,0.25), Pos2::new(0.25,0.625)];
+        assert!(mask.solid_uv_bounds(uv, &std::cell::Cell::new(1024)));
+        for i in 0..=65536 {
+            let t = i as f32 / 65536.;
+            assert!(mask.visible(uv[1] + (uv[2]-uv[1])*t, false));
+        }
+        assert!(!mask.visible(Pos2::new(0.0625,0.0625),false));
+    }
+
     fn has(rects: &[[i32; 4]], x: i32, y: i32) -> bool {
         rects
             .iter()
@@ -772,6 +1196,192 @@ mod tests {
             10
         ));
     }
+    #[test]
+    fn input_union_pruning_matches_reference() {
+        // Non-integer origin, clipping, both windings, narrow triangles across
+        // a 64-cell word border, repeated/nearest and linear sampled alpha.
+        let alpha:Vec<_>=(0..35).flat_map(|i|[12,34,56,if i%3==0{0}else{255}]).collect();
+        let coverage=[TextureFilter::Nearest,TextureFilter::Linear].map(|filter|
+            Coverage::new([7,5],&alpha,[TextureWrapMode::Repeat,TextureWrapMode::MirroredRepeat],filter).unwrap());
+        let mut seed=0x8bc3_54a1u32;
+        let mut rng=||{seed^=seed<<13;seed^=seed>>17;seed^=seed<<5;seed as f32/u32::MAX as f32};
+        for step in [1.,2.,3.]{
+            let screen=Rect::from_min_size(egui::pos2(-9.25,4.125),egui::vec2(203.25,151.75));
+            let (mut reference,mut next)=(Grid::with_min_step(screen,step),Grid::with_min_step(screen,step));
+            let mut exact=Grid::with_min_step(screen,step);
+            for i in 0..4000{
+                // Frequently small triangles; periodically reset to exercise
+                // empty holes instead of just a completely occupied screen.
+                if i%800==0 {reference.words.fill(0);next.words.fill(0);exact.words.fill(0);}
+                let p=pos2(-29.+245.*rng(),-16.+195.*rng());
+                let span=if i%11==0{70.}else if i%7==0{12.}else{3.};
+                let tri=[p,p+egui::vec2((rng()-0.5)*span,(rng()-0.5)*span),
+                    p+egui::vec2((rng()-0.5)*span,(rng()-0.5)*span)];
+                let uv=[pos2(-0.45,0.2),pos2(1.7,-0.1),pos2(0.9,1.8)];
+                let tex=(i%3!=0).then_some((&coverage[i%2],uv,i%5==0));
+                reference.triangle_reference(tri,tex);
+                next.triangle(tri,tex);
+                exact.triangle_culled(tri,||tex);
+                assert_eq!(next.words,reference.words,"R14 step={step} triangle={i}");
+                assert_eq!(exact.words,reference.words,"R15 step={step} triangle={i}");
+            }
+            assert_eq!(next.rectangles(),reference.rectangles());
+            assert_eq!(exact.rectangles(),reference.rectangles());
+        }
+    }
+
+    #[test]
+    fn parallel_binned_union_is_exact_with_alpha_and_word_boundaries(){
+        // A non-opaque fixture, repeated wrapping and alternating back-face
+        // culling. Compare the raw words; rectangle equality alone is weaker.
+        let alpha:Vec<_>=(0..35).flat_map(|i|[0,0,0,if i%4==0{0}else{255}]).collect();
+        let coverage=Coverage::new([7,5],&alpha,[TextureWrapMode::Repeat,TextureWrapMode::MirroredRepeat],TextureFilter::Linear).unwrap();
+        let screen=Rect::from_min_size(pos2(-11.25,8.5),egui::vec2(321.5,220.75));
+        let n=100_011;let mut model=Model::default();let mut faces=Vec::with_capacity(n);
+        let mut rng=7u32;
+        let mut rand=||{rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;rng as f32/u32::MAX as f32};
+        for i in 0..n{
+            // Wide gaps remain between several disconnected occupied bands.
+            let p=pos2(-15.+330.*rand(),12.+(i%3) as f32*75.+30.*rand());
+            let sz=if i%12==0{22.}else{3.};
+            let tri=[p,p+egui::vec2((rand()-0.5)*sz,(rand()-0.5)*sz),p+egui::vec2((rand()-0.5)*sz,(rand()-0.5)*sz)];
+            let surface=super::super::scene::Surface{source:usize::from(i%3==0),texture:None,gloss:[0;3],uv:[pos2(-0.2,0.),pos2(1.3,0.),pos2(0.,1.4)]};
+            model.surfaces.push(Some(surface));
+            model.draw_faces.push(None);
+            model.fragment_faces.push(super::super::surface_gl::Face{part:0,ids:[0,1,2],blend:None,normals:[glam::Vec3::Z;3],double_sided:i%2==0,skin:false});
+            faces.push((0.,tri,if i%19==0{egui::Color32::TRANSPARENT}else{egui::Color32::WHITE},None,Some(super::super::scene::Surface{source:i,..surface})));
+        }
+        let source=MaskSource{surfaces:&model.surfaces,fragments:&model.fragment_faces,drawn:&model.draw_faces,coverage:vec![Some(&coverage),None],opaque:false};
+        let mut reference=Grid::with_min_step(screen,2.);
+        for f in faces.iter().rev(){
+            if f.2.a()==0||culled(f,&model){continue;}
+            reference.triangle_reference(f.1,cutout(f,&model,|i|if i==0{Some(&coverage)}else{None}));
+        }
+        assert_eq!(reference.words,mask_range(screen,2.,&faces,&source).words);
+        assert_eq!(reference.words,mask_binned(screen,2.,&faces,&source).words);
+        assert_eq!(reference.words,mask_parallel(screen,2.,&faces,&source).words);
+    }
+    #[cfg(ani_dx12)]
+    #[test]
+    fn direct_silhouette_parallel_exact_mixed_hardware_rows(){
+        use super::super::{scene::Face,surface_gl};
+        use glam::Vec3;
+        let coverage=Coverage::fragment([4,3],&(0..12).flat_map(|i|[0,0,0,if i%3==0{0}else{255}]).collect::<Vec<_>>(),
+            [TextureWrapMode::Repeat,TextureWrapMode::MirroredRepeat],TextureFilter::Linear,gltf::material::AlphaMode::Mask,1.,0.5).unwrap();
+        let screen=Rect::from_min_size(pos2(-11.25,8.5),egui::vec2(321.5,220.75));
+        let mut m=Model::default();let n=100_011;let mut rng=7u32;
+        let mut rand=||{rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;rng as f32/u32::MAX as f32};
+        for i in 0..n{
+            let p=Vec3::new((rand()-0.5)*2.1,(rand()-0.5)*1.3,rand()*0.1);
+            let span=if i%12==0{0.25}else{0.025};
+            let vertices=[p,p+Vec3::new((rand()-0.5)*span,(rand()-0.5)*span,0.),p+Vec3::new((rand()-0.5)*span,(rand()-0.5)*span,0.)];
+            let vertices=if i%313==0{[p,p,p]}else if i==991{[p,Vec3::new(f32::NAN,0.,0.),p]}else if i==997{[p,Vec3::new(f32::INFINITY,0.,0.),p]}else{vertices};
+            let ids=if i%3==0{let start=m.unique.len() as u32;m.unique.extend(vertices);[start,start+1,start+2]}else{[u32::MAX;3]};
+            m.indexed.push(ids);
+            m.eager_faces.push(Face{vertices,color:if i%19==0{egui::Color32::TRANSPARENT}else{egui::Color32::WHITE},target:None});
+            m.fragment_faces.push(surface_gl::Face{part:0,ids:[0,1,2],blend:None,normals:[Vec3::Z;3],double_sided:i%2==0,skin:false});
+            m.surfaces.push((i%5!=0).then_some(super::super::scene::Surface{source:usize::from(i%3==0),texture:None,gloss:[0;3],uv:[pos2(-0.2,0.),pos2(1.3,0.),pos2(0.,1.4)]}));
+        }
+        let source=MaskSource{surfaces:&m.surfaces,fragments:&m.fragment_faces,drawn:&m.draw_faces,coverage:vec![Some(&coverage),None],opaque:false};
+        for (pose,zoom) in [(crate::Pose::Front,1.),(crate::Pose::Back,0.83)]{
+            let mut view=View::new(screen,zoom,pose);view.add_yaw(0.13);
+            let projected=view.project_into(&m,false,false,Vec::new());
+            assert_eq!(projected.len(),n);
+            for step in [1.,2.,3.]{
+                let a=mask_parallel(screen,step,&projected,&source);
+                let b=direct_mask_parallel(screen,step,view,&m,&source);
+                assert_eq!(a.words,b.words,"mixed hardware step={step}");
+                assert_eq!(a.rectangles(),b.rectangles());
+            }
+        }
+    }
+    #[cfg(ani_dx12)]
+    #[test]
+    fn direct_silhouette_lazy_indexed_owned_referenced_exact(){
+        use super::super::{scene::{lazy_source,Surface},rig::source_classify::Context,wardrobe::Role,surface_gl,gpu_skin::Section};
+        use glam::Vec3;
+        struct Reset;
+        impl Drop for Reset{fn drop(&mut self){lazy_source::test_referenced(None);set_direct_mask_test_flag(None);}}
+        let _reset=Reset;set_direct_mask_test_flag(Some(true));
+        let screen=Rect::from_min_size(pos2(-15.5,3.75),egui::vec2(900.,940.));
+        let censor=[Rect::from_min_max(pos2(1.,2.),pos2(5.,9.))];
+        let context=Context{anatomy:None,torso_box:None,chest:None,seat:false,permits_breast:false,scale:1.,center:Vec3::ZERO};
+        let state=crate::Companion::default();let ids=[5u32,1,3,3,1,2];let section=Arc::new(Section::new(6,&ids));
+        for referenced in [false,true]{
+            lazy_source::test_referenced(Some(referenced));
+            let mut m=Model::default();m.begin_lazy_source(true);
+            for part in 0..4{
+                let offset=(part as f32-1.5)*0.25;
+                let points=[Vec3::ZERO,Vec3::new(-0.16+offset,0.,0.1),Vec3::new(offset,-0.19,0.),Vec3::new(offset,0.2,0.),Vec3::Z,Vec3::new(0.17+offset,-0.01,0.)];
+                let start=(part==0).then(||{let start=m.unique.len() as u32;m.unique.extend(points);start});
+                for t in ids.chunks_exact(3){
+                    let tri=[t[0],t[1],t[2]];
+                    m.indexed.push(start.map_or([u32::MAX;3],|s|tri.map(|v|s+v)));
+                    m.fragment_faces.push(surface_gl::Face{part,ids:tri.map(|v|v as usize),blend:None,normals:[Vec3::Z;3],double_sided:part%2==0,skin:false});
+                    m.surfaces.push(Some(Surface{source:part,texture:None,gloss:[0;3],uv:[pos2(0.,0.),pos2(1.,0.),pos2(1.,1.)]}));
+                }
+                assert!(m.append_lazy_run(part,&ids,&[None;6],|_|None,&points,start,Role::Plain,
+                    if part==3{egui::Color32::TRANSPARENT}else{egui::Color32::WHITE},context,&state,Some(&section)));
+            }
+            let mut view=View::new(screen,1.,crate::Pose::Front);view.add_yaw(0.27);
+            assert!(m.lazy_source.test_state().0&&!m.lazy_source.test_state().1);
+            // Deliberately test the worker seam through a non-run boundary.
+            let src=MaskSource::new(&m,None);let rot=view.rot();let rotated=m.view_vertices(rot);
+            let step=pixel_step(screen,m.face_count());
+            let (_,n)=(m.face_count(),3);
+            let mut direct=direct_mask_range(screen,step,view,rot,&rotated,&m,&src,0..n);
+            let second=direct_mask_range(screen,step,view,rot,&rotated,&m,&src,n..m.face_count());
+            for(a,b)in direct.words.iter_mut().zip(second.words){*a|=b;}
+            assert!(!m.lazy_source.test_state().1);
+            // direct_silhouette obeys the actual selected input mode. The
+            // private exact range above is independent of env QA variants.
+            let candidate=direct_silhouette(screen,view,&m,None,&censor);
+            assert!(!m.lazy_source.test_state().1);
+            let projected=view.project_into(&m,false,false,Vec::new());assert!(m.lazy_source.test_state().1);
+            let expect=mask_parallel(screen,step,&projected,&src);
+            assert_eq!(direct.words,expect.words);assert_eq!(direct.rectangles(),expect.rectangles());
+            if let Some(candidate)=candidate{let mut rects=expect.rectangles();rects.extend(censor);assert_eq!(&*candidate,rects.as_slice());}
+            // Unsupported partial hardware sources cannot take direct path.
+            m.fragment_faces.pop();assert!(direct_silhouette(screen,view,&m,None,&censor).is_none());
+        }
+    }
+    #[test]
+    #[ignore="requires explicit local avatar; CPU silhouette only, no window or GPU"]
+    fn input_union_real_fixture() {
+        let path=std::env::var("OPENANIMATES_INPUT_PROBE_ASSET").expect("select a real silhouette fixture");
+        let rig=Rig::open_for_window(Path::new(&path),true).unwrap();
+        let state=crate::Companion::default();
+        let mut cache=super::super::frame::FrameCache::default();
+        let mut simulator=super::super::nylon::Simulator::default();
+        for (wh,pose) in [([900.,940.],crate::Pose::Front),([1536.,1440.],crate::Pose::Back)]{
+            let rect=Rect::from_min_size(Pos2::ZERO,egui::vec2(wh[0],wh[1]));
+            let mut view=View::new(rect,state.distance_scale(),pose);
+            view.turn(&state,rig.turn_pivot(&state));
+            let (f,_,_)=cache.prepare_nylon(&rig,&state,None,None,None,view,None,Some(&mut simulator));
+            let modes=[InputMode::Reference,InputMode::R14,InputMode::CullFirst,InputMode::LargeFirst,InputMode::Parallel];
+            let get=|mode|silhouette_variant(rect,f.faces(),&f.model,Some(&rig),&f.masks,mode);
+            let expected=get(InputMode::Reference);
+            // Warm worker paths and rotate measurement order each iteration.
+            for mode in modes{assert_eq!(&*expected,&*get(mode));}
+            let mut times:[Vec<f64>;5]=std::array::from_fn(|_|Vec::new());
+            for i in 0..20{
+                for j in 0..5{
+                    let k=(i+j)%5;
+                    let start=std::time::Instant::now();
+                    let actual=std::hint::black_box(get(modes[k]));
+                    let ms=start.elapsed().as_secs_f64()*1000.;
+                    assert_eq!(&*actual,&*expected);
+                    times[k].push(ms);
+                }
+            }
+            for (mode,mut t) in modes.into_iter().zip(times){
+                t.sort_by(f64::total_cmp);
+                println!("input/real triangles={} size={wh:?} mode={mode:?} p50_ms={:.3} p95_ms={:.3} unchanged_rects={}",
+                    f.faces().len(),t[t.len()/2],t[(t.len()*95).div_ceil(100)-1],expected.len());
+            }
+        }
+    }
+
     #[test]
     fn native_regions_follow_ui_drag_release_dpi_and_viewport_origin() {
         let screen = Rect::from_min_max(pos2(-80., -20.), pos2(20., 80.));
@@ -858,3 +1468,7 @@ mod tests {
         assert!(diff > 10 && shadow_only > 100);
     }
 }
+
+#[cfg(all(test,ani_dx12))]
+#[path="lazy_projection_probe.rs"]
+mod lazy_projection_probe;

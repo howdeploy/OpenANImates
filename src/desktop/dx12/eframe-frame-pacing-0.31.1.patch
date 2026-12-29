@@ -1,0 +1,129 @@
+--- a/src/epi.rs
++++ b/src/epi.rs
+@@ -147,6 +147,10 @@
+     /// Use [`egui::Context::show_viewport_deferred`] to spawn additional viewports (windows).
+     /// (A "viewport" in egui means an native OS window).
+     fn update(&mut self, ctx: &egui::Context, frame: &mut Frame);
++
++    /// Optional maximum rate for ordinary root-window render passes (0 = unchanged).
++    /// Urgent synchronous OS resize paints are exempt. VSync remains independent.
++    fn root_max_fps(&self) -> u16 { 0 }
+ 
+     /// Get a handle to the app.
+     ///
+--- a/src/native/winit_integration.rs
++++ b/src/native/winit_integration.rs
+@@ -69,6 +69,8 @@
+     fn window(&self, window_id: WindowId) -> Option<Arc<Window>>;
+ 
+     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId>;
++
++    fn root_max_fps(&self) -> u16 { 0 }
+ 
+     fn save(&mut self);
+ 
+--- a/src/native/glow_integration.rs
++++ b/src/native/glow_integration.rs
+@@ -345,6 +345,10 @@
+ }
+ 
+ impl WinitApp for GlowWinitApp<'_> {
++    fn root_max_fps(&self) -> u16 {
++        self.running.as_ref().map_or(0, |r| r.app.root_max_fps())
++    }
++
+     fn egui_ctx(&self) -> Option<&egui::Context> {
+         self.running.as_ref().map(|r| &r.integration.egui_ctx)
+     }
+--- a/src/native/run.rs
++++ b/src/native/run.rs
+@@ -1,4 +1,8 @@
+ use std::time::Instant;
++
++#[path = "frame_pacing.rs"]
++mod frame_pacing;
++use frame_pacing::FramePacer;
+ 
+ use winit::{
+     application::ApplicationHandler,
+@@ -68,6 +72,7 @@
+ /// some events, but otherwise forwards events to the [`WinitApp`].
+ struct WinitAppWrapper<T: WinitApp> {
+     windows_next_repaint_times: HashMap<WindowId, Instant>,
++    root_pacer: FramePacer,
+     winit_app: T,
+     return_result: Result<(), crate::Error>,
+     run_and_return: bool,
+@@ -77,10 +82,39 @@
+     fn new(winit_app: T, run_and_return: bool) -> Self {
+         Self {
+             windows_next_repaint_times: HashMap::default(),
++            root_pacer: FramePacer::default(),
+             winit_app,
+             return_result: Ok(()),
+             run_and_return,
+         }
++    }
++
++    fn is_root(&self, window_id: WindowId) -> bool {
++        self.winit_app.window_id_from_viewport_id(egui::ViewportId::ROOT) == Some(window_id)
++    }
++
++    fn paced_repaint_time(&self, window_id: WindowId, requested: Instant) -> Instant {
++        if self.is_root(window_id) {
++            self.root_pacer.not_before(self.winit_app.root_max_fps(), requested)
++        } else {
++            requested
++        }
++    }
++
++    fn run_paced_frame(
++        &mut self,
++        event_loop: &ActiveEventLoop,
++        window_id: WindowId,
++        urgent: bool,
++    ) -> Result<EventResult> {
++        if self.is_root(window_id) {
++            if let Err(deadline) = self.root_pacer.begin(Instant::now(), self.winit_app.root_max_fps(), urgent) {
++                // Don't take egui input before the deadline. The backend still receives
++                // Winit events, and this result asks Winit to wait, not sleep or spin.
++                return Ok(EventResult::RepaintAt(window_id, deadline));
++            }
++        }
++        self.winit_app.run_ui_and_paint(event_loop, window_id)
+     }
+ 
+     fn handle_event_result(
+@@ -104,7 +138,7 @@
+ 
+                     if cfg!(target_os = "windows") {
+                         // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
+-                        self.winit_app.run_ui_and_paint(event_loop, window_id)
++                        self.run_paced_frame(event_loop, window_id, true)
+                     } else {
+                         // Fix for https://github.com/emilk/egui/issues/2425
+                         self.windows_next_repaint_times
+@@ -114,11 +148,12 @@
+                 }
+                 EventResult::RepaintNext(window_id) => {
+                     log::trace!("RepaintNext of {window_id:?}",);
+-                    self.windows_next_repaint_times
+-                        .insert(window_id, Instant::now());
++                    let when = self.paced_repaint_time(window_id, Instant::now());
++                    self.windows_next_repaint_times.insert(window_id, when);
+                     Ok(event_result)
+                 }
+                 EventResult::RepaintAt(window_id, repaint_time) => {
++                    let repaint_time = self.paced_repaint_time(window_id, repaint_time);
+                     self.windows_next_repaint_times.insert(
+                         window_id,
+                         self.windows_next_repaint_times
+@@ -301,7 +336,7 @@
+         event_loop_context::with_event_loop_context(event_loop, move || {
+             let event_result = match event {
+                 winit::event::WindowEvent::RedrawRequested => {
+-                    self.winit_app.run_ui_and_paint(event_loop, window_id)
++                    self.run_paced_frame(event_loop, window_id, false)
+                 }
+                 _ => self.winit_app.window_event(event_loop, window_id, event),
+             };

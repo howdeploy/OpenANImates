@@ -770,7 +770,7 @@ mod submission_probe {
                 let mut out=std::io::BufWriter::new(std::fs::File::create(path).unwrap());
                 let mut extent=[f32::INFINITY,f32::NEG_INFINITY];
                 let side=&r.heel_pose.as_ref().unwrap().sides[0];
-                for (face,meta) in m.faces.iter().zip(&m.fragment_faces){
+                for (face,meta) in m.faces().iter().zip(&m.fragment_faces){
                     let points=face.vertices.map(|p|r.unscaled(p));
                     if points.iter().any(|p|p.y>0.22 || p.x<0.){continue;}
                     write!(out,"{}",meta.part).unwrap();
@@ -792,7 +792,7 @@ mod submission_probe {
         }
         let mut y:[Vec<Vec<f32>>;2]=[vec![vec![];10],vec![vec![];10]];let mut floor=f32::INFINITY;
         #[cfg(ani_dx12)]let (mut checked,mut max_mm)=(0,0f32);
-        for (f,meta) in m.faces.iter().zip(&m.fragment_faces){
+        for (f,meta) in m.faces().iter().zip(&m.fragment_faces){
             assert!(meta.blend.is_none() || !meta.ids.iter().any(|id|vertices.contains_key(&(meta.part,*id))),"probe expects idle unsubdivided feet");
             for (p,&id) in f.vertices.iter().zip(&meta.ids){
                 let k=(meta.part,id);let Some(v)=vertices.get(&k) else{continue};
@@ -841,7 +841,7 @@ mod submission_probe {
         cache.invalidate();
         let (frame,_,_)=cache.prepare_nylon(&rig,&state,None,None,None,view,None,Some(&mut sim));
         let shown=frame.model.extract_wearable_side(Kind::Footwear,Some(1)).unwrap();
-        let verts=shown.faces.iter().flat_map(|f| f.vertices).collect::<Vec<_>>();
+        let verts=shown.faces().iter().flat_map(|f| f.vertices).collect::<Vec<_>>();
         assert_eq!(expected.len(),verts.len());
         let worst=expected.iter().zip(&verts).map(|(a,b)|a.distance(*b)/rig.scale).fold(0.,f32::max);
         assert!(worst<0.0007,"snapping overlay diverged from submitted geometry by {worst} m");
@@ -898,7 +898,7 @@ mod submission_probe {
                 // subsequent indexed layout here, without opening a desktop overlay. No GPU readback.
                 let saved=VALIDATED.swap(true,Ordering::Relaxed);
                 let rect=Rect::from_min_size(Pos2::ZERO,Vec2::new(900.,940.));
-                let geometry=Geometry::new(&f.model,&f.faces,r.fragments.as_ref().unwrap(),view,rect,Default::default());
+                let geometry=Geometry::new(&f.model,f.faces(),r.fragments.as_ref().unwrap(),view,rect,Default::default());
                 VALIDATED.store(saved,Ordering::Relaxed);
                 let (indices,rows)=geometry.heel_test_stream();
                 assert!(!indices.is_empty(),"expected actual indexed rather than expanded stream");
@@ -910,7 +910,7 @@ mod submission_probe {
                 for part in 0..r.parts.len(){
                     if r.wear.kind(part)!=Some(Kind::Footwear){continue;}
                     let mut expected=Vec::new();
-                    for face in &f.faces{
+                    for face in f.faces(){
                         let Some(surface)=face.4 else{continue};
                         if f.model.fragment_faces[surface.source].part!=part {continue;}
                         let mut triangle=face.1.map(|p|corner((p.x-rect.left())*(2./rect.width())-1.,1.-(p.y-rect.top())*(2./rect.height())));
@@ -929,7 +929,7 @@ mod submission_probe {
                 }
                 let gpu=f.model.gpu_skin.as_ref().unwrap();
                 let mut expected=HashMap::new();
-                for (face,tag) in f.model.faces.iter().zip(&f.model.fragment_faces){
+                for (face,tag) in f.model.faces().iter().zip(&f.model.fragment_faces){
                     for (&vi,&pos) in tag.ids.iter().zip(&face.vertices){
                         if which.contains_key(&(tag.part,vi)){expected.insert((tag.part,vi),pos);}
                     }
@@ -988,7 +988,7 @@ mod submission_probe {
                     use std::io::Write;
                     let mut out=std::io::BufWriter::new(std::fs::File::create(format!("{prefix}-{phase}.txt")).unwrap());
                     let mut layers=std::collections::BTreeSet::new();
-                    for (face,meta) in f.model.faces.iter().zip(&f.model.fragment_faces){
+                    for (face,meta) in f.model.faces().iter().zip(&f.model.fragment_faces){
                         let points=face.vertices.map(|p|rig.unscaled(p));
                         if points.iter().any(|p|p.y>floor+0.36){continue;}
                         let stocking=rig.parts[meta.part].tags.role==Role::Stockings || layer==Some(meta.part);

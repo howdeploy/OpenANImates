@@ -59,8 +59,10 @@ void deform(uint id:SV_DispatchThreadID){
         float4 info=pose[(uint)C[45].x+(uint)vertices[k+24]];
         uint base=(uint)info.x;
         if(base){
-            delta=pose[base+(uint)info.y*(uint)vertices[k+25]].xyz;
-            if(info.y>1){
+            float4 correction=pose[base+(uint)info.y*(uint)vertices[k+25]];
+            delta=correction.xyz;
+            // CPU marks every vertex incident to a changed triangle.
+            [branch] if(info.y>1 && correction.w>0){
                 float2 ring=rig[(uint)vertices[k+26]].xy;
                 float3 before=0,after=0;
                 float shift=0;
@@ -91,7 +93,7 @@ void deform(uint id:SV_DispatchThreadID){
  }
  result[2*id]=float4(p,1);result[2*id+1]=float4(n,0);
 }
-struct Out {float4 p:SV_Position;float3 n:NORMAL;float4 c:COLOR;float2 uv:TEXCOORD0;float3 camera:TEXCOORD1;float4 masks:TEXCOORD2;float4 specular:TEXCOORD3;float2 normalUV:TEXCOORD4;};
+struct Out {float4 p:SV_Position;float3 n:NORMAL;float4 c:COLOR;float2 uv:TEXCOORD0;float3 camera:TEXCOORD1;float4 masks:TEXCOORD2;float4 specular:TEXCOORD3;float2 normalUV:TEXCOORD4;float2 damageUV:TEXCOORD5;};
 Out vs(uint id:SV_VertexID){
  uint k=id*30;
  Out o;o.camera=skin[id*2].xyz;o.n=skin[id*2+1].xyz;
@@ -99,7 +101,7 @@ Out vs(uint id:SV_VertexID){
  if(passIndex==2){clipPos=toLightClip(o.camera);clipPos.z+=2.6*2*length(float3(C[28].z,C[29].z,C[30].z))/(1024*max(.000001,length(float3(C[28].x,C[29].x,C[30].x))));}
  if(passIndex==1)clipPos.xy+=o.n.xy*param.w*2/C[7].xy;
  o.p=float4(clipPos.xy,clipPos.z*.5+.5,1);
- o.masks=float4(V(k+12),vertices[k+15]);o.specular=float4(V(k+16),vertices[k+19]);o.normalUV=float2(vertices[k+20],vertices[k+21]);
+ o.masks=float4(V(k+12),vertices[k+15]);o.specular=float4(V(k+16),vertices[k+19]);o.normalUV=float2(vertices[k+20],vertices[k+21]);o.damageUV=float2(vertices[k+27],vertices[k+28]);
  o.uv=float2(vertices[k+10],vertices[k+11]);o.c=float4(V(k+6),vertices[k+9]);return o;
 }
 #define alphaMode float4(M[0].xy,param.x,M[0].w)
@@ -287,14 +289,14 @@ float thrownShadow(float3 place,float2 pixelXY){
     return dark/16.*catcherStyle.x*fade;
 }
 
-void alphaTest(float2 uv,float4 maskAndAO,float4 factor,bool smoothCutout,out float4 texel,out float coverage){
+void alphaTest(float2 uv,float2 damageUV,float4 factor,bool smoothCutout,out float4 texel,out float coverage){
     texel=baseMap.Sample(baseMapFilter,uv);
     // Exclude the sliver from the preceding repeat on the identified hair
     // card. Keep sampling the authored tile, including the valid opposite tip.
     if(param.y>0 && uv.x<1.0)discard;
     coverage=texel.a*alphaMode.x;
     if(nylonMask) {
-        float2 at=(maskAndAO.xy-nylonOrigin)*nylonScale;
+        float2 at=(damageUV-nylonOrigin)*nylonScale;
         uint ww,hh;detailMap.GetDimensions(ww,hh);float2 size=float2(ww,hh);
         if(all(at>=0) && all(at<size)) {
             float2 pixelUV=at-0.5;
@@ -318,7 +320,7 @@ void alphaTest(float2 uv,float4 maskAndAO,float4 factor,bool smoothCutout,out fl
 }
 void depthOnly(Out i){
  float4 texel;float coverage;
- alphaTest(i.uv,i.masks,i.c,false,texel,coverage);
+ alphaTest(i.uv,i.damageUV,i.c,false,texel,coverage);
  if(param.x==2){
     static const int bayer[16]={0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
     uint2 xy=(uint2)i.p.xy%4;
@@ -333,10 +335,40 @@ float4 ps(Out input,bool front:SV_IsFrontFace,uint covered:SV_Coverage,out uint 
 
  float cornerMask=frameMask(frameNDC);if(cornerMask<=0)discard;
  float4 texel;float coverage;
- alphaTest(uv,maskAndAO,factor,param.x==1,texel,coverage);
- sampleMask=covered;
+ bool nativeMask = param.z > 0.5 && param.x == 1 && !nylonMask && alphaMode.w < 0.5 && param.y == 0;
+ uint msCount = (uint)C[45].z;
+ uint full = (1u << msCount) - 1u;
+ bool multisampleEdge = nativeMask && ((covered & full) != full);
+ if (nativeMask) {
+   // Compute derivatives in uniform (per draw) control flow. Helpers outside
+   // a partially covered triangle must not decide its visible sample mask.
+   float2 du = ddx(input.uv), dv = ddy(input.uv);
+   texel = baseMap.SampleGrad(baseMapFilter, uv, du, dv);
+   float authoredAlpha = texel.a * alphaMode.x;
+   float interior = saturate((authoredAlpha-alphaMode.y) / max(fwidth(authoredAlpha),0.0001) + 0.5);
+   sampleMask = covered;
+   if (multisampleEdge) {
+     texel = baseMap.SampleGrad(baseMapFilter, EvaluateAttributeCentroid(input.uv), du, dv);
+     sampleMask = 0u;
+     [unroll] for (int j = 0; j < 4; ++j) {
+       if ((uint)j < msCount && (covered & (1u << j)) != 0u) {
+         float2 sampleUV = EvaluateAttributeAtSample(input.uv, j);
+         if (baseMap.SampleGrad(baseMapFilter, sampleUV, du, dv).a * alphaMode.x >= alphaMode.y)
+           sampleMask |= 1u << j;
+       }
+     }
+     if (sampleMask == 0) discard;
+     coverage = 1;
+   } else {
+     coverage = interior;
+     if (coverage <= 0.0) discard;
+   }
+ } else {
+   alphaTest(uv, input.damageUV, factor, param.x == 1, texel, coverage);
+   sampleMask = covered;
+ }
  // Alpha-to-coverage and alpha-to-one for cutouts, preserving geometric MSAA coverage.
- if(param.x==1){
+ if(param.x==1 && !multisampleEdge){
    static const uint masks[5]={0,1,9,13,15};
    uint count=(uint)C[45].z;
    uint n=min(count,(uint)floor(saturate(coverage)*count+.5));

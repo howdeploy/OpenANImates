@@ -48,6 +48,42 @@ impl Default for Toon {fn default()->Self{Self{shadow_color:[0.68,0.7,0.76],thre
 
 #[derive(Clone,Copy)]
 struct MapRef {image:usize,sampler:usize}
+
+// MapRef.sampler is a backend-independent ABI: wrap_u + 3*wrap_v + 9*family.
+// Families 0/1 are the legacy policy. Only an explicit non-mipmap minFilter
+// on a MASK baseColor map opts into 2..5. Missing filters, other maps, and
+// authored mipmapped maps retain their existing anisotropic/pixel-art policy.
+fn desktop_sampler_family(masked_base:bool, enabled:bool, min:Option<gltf::texture::MinFilter>,
+                          mag:Option<gltf::texture::MagFilter>)->usize {
+    use gltf::texture::{MagFilter,MinFilter};
+    let mag_nearest=usize::from(mag==Some(MagFilter::Nearest));
+    match min {
+        Some(MinFilter::Linear) if masked_base && enabled => 2+mag_nearest,
+        Some(MinFilter::Nearest) if masked_base && enabled => 4+mag_nearest,
+        _ => mag_nearest,
+    }
+}
+fn authored_cutout_enabled()->bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("ANI_AUTHORED_CUTOUT").is_none_or(|v| v!="0"))
+}
+
+#[test]
+fn authored_cutout_sampler_respects_slot_min_mag_and_legacy_policy() {
+    use gltf::texture::{MinFilter as Min,MagFilter as Mag};
+    for (mag,legacy) in [(None,0),(Some(Mag::Linear),0),(Some(Mag::Nearest),1)] {
+        for min in [None,Some(Min::LinearMipmapLinear),Some(Min::NearestMipmapLinear),
+                    Some(Min::LinearMipmapNearest),Some(Min::NearestMipmapNearest)] {
+            assert_eq!(desktop_sampler_family(true,true,min,mag),legacy);
+        }
+        for (min,family) in [(Min::Linear,2),(Min::Nearest,4)] {
+            assert_eq!(desktop_sampler_family(true,true,Some(min),mag),family+legacy);
+            assert_eq!(desktop_sampler_family(false,true,Some(min),mag),legacy);
+            assert_eq!(desktop_sampler_family(true,false,Some(min),mag),legacy);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum MaterialArchetype {
     Highlight,
@@ -785,9 +821,61 @@ pub(super) struct Assets {
 impl Assets {
     pub(super) fn foot_image(&self, part:usize) -> Option<usize> {
         let id=self.materials.get(part)?.maps[0]?.image;
-        if self.materials.iter().enumerate().any(|(i,m)| i!=part &&
-            m.maps.iter().flatten().any(|m|m.image==id)) { return None; }
+        // Only the base-colour slot being edited may reference this atlas.
+        if self.materials.iter().enumerate().any(|(i,m)|
+            m.maps.iter().enumerate().any(|(slot,map)| (i!=part || slot!=0)
+                && map.as_ref().is_some_and(|map|map.image==id))) { return None; }
         Some(id)
+    }
+    // Supply a colour gutter around opaque stocking islands before the
+    // renderer builds mip levels. Never touch shared or repeating atlases.
+    pub(super) fn pad_stocking(&self, part:usize, uv:&[egui::Pos2], indices:&[u32]) {
+        let Some(id)=self.foot_image(part) else{return};
+        // The caller checked the original opacity before nylon blending.
+        let Ok(mut guard)=self.images.lock() else{return};
+        let Some(img)=guard.as_mut().and_then(|images|images.get_mut(&id)) else{return};
+        let (w,h)=(img.width() as usize,img.height() as usize);
+        if w.min(h)<32 || w*h>16_777_216 {return;}
+        let mut used=vec![false;w*h];
+        let mut budget=32_000_000usize;
+        for face in indices.chunks_exact(3){
+            let mut tri=[Vec2::ZERO;3];
+            for (p,&i) in tri.iter_mut().zip(face){
+                let Some(t)=uv.get(i as usize) else{return};
+                if !(0. ..=1.).contains(&t.x) || !(0. ..=1.).contains(&t.y){return;}
+                *p=Vec2::new(t.x*w as f32,t.y*h as f32);
+            }
+            let [a,b,c]=tri;
+            let lo=a.min(b).min(c).floor().as_uvec2();
+            let hi=a.max(b).max(c).ceil().as_uvec2();
+            let cost=((hi.x-lo.x)*(hi.y-lo.y)) as usize;
+            if cost>budget{return;}
+            budget-=cost;
+            for y in lo.y..hi.y {for x in lo.x..hi.x {
+                let p=Vec2::new(x as f32+0.5,y as f32+0.5);
+                let d=[(b-a).perp_dot(p-a),(c-b).perp_dot(p-b),(a-c).perp_dot(p-c)];
+                if d.iter().any(|&v|v>0.) && d.iter().any(|&v|v<0.){continue;}
+                used[y as usize*w+x as usize]=true;
+            }}
+        }
+        let rgba:&mut [u8]=img.as_mut();
+        let mut edge=Vec::new();
+        for i in w..(w*h-w){
+            if used[i] && (!used[i-w] || !used[i+w] || !used[i-1] || !used[i+1]){edge.push(i);}
+        }
+        for _ in 0..12 {
+            let mut next=Vec::new();
+            for i in edge {
+                for j in [i.wrapping_sub(w),i+w,if i%w>0{i-1}else{i},if i%w+1<w{i+1}else{i}]{
+                    if used.get(j)==Some(&false) {
+                        rgba.copy_within(i*4..i*4+3,j*4);
+                        used[j]=true;
+                        next.push(j);
+                    }
+                }
+            }
+            edge=next;
+        }
     }
     pub(super) fn fill_foot_texels(&self, id:usize, dims:[usize;2], patch:&[(usize,usize)], edges:&[[egui::Pos2;4]]) -> bool {
         let Ok(mut guard)=self.images.lock() else { return false; };
@@ -1400,7 +1488,9 @@ pub(super) fn load(doc:&gltf::Document,p:&gltf::Primitive,buffers:&[Vec<u8>],dir
         }
         let wrap=|w|match w{gltf::texture::WrappingMode::ClampToEdge=>0,gltf::texture::WrappingMode::Repeat=>1,gltf::texture::WrappingMode::MirroredRepeat=>2};
         let s=tex.sampler();
-        let sampler=wrap(s.wrap_s())+3*wrap(s.wrap_t())+9*usize::from(s.mag_filter()==Some(gltf::texture::MagFilter::Nearest));
+        let masked_base = slot == 0 && !nylon && mat.alpha_mode() == gltf::material::AlphaMode::Mask;
+        let family = desktop_sampler_family(masked_base,authored_cutout_enabled(),s.min_filter(),s.mag_filter());
+        let sampler=wrap(s.wrap_s())+3*wrap(s.wrap_t())+9*family;
         maps[slot]=Some(MapRef{image,sampler});
     }
     // Reject bogus normal maps (e.g. MMD->VRM converters putting color diffuse textures into _BumpMap).
@@ -1526,7 +1616,7 @@ fn indexed_geometry_reuses_equal_corners_and_preserves_a_normal_seam() {
         ..Model::default()
     };
     for indices in &model.indexed {
-        model.faces.push(super::scene::Face {
+        model.eager_faces.push(super::scene::Face {
             vertices: indices.map(|i| model.unique[i as usize]),
             color: egui::Color32::from_rgb(100, 130, 175),
             target: None,
@@ -1582,7 +1672,7 @@ impl Geometry{
         let face_rotated = |idx: usize| -> [Vec3; 3] {
             match model.indexed.get(idx) {
                 Some(ids) if ids[0] != u32::MAX => ids.map(|j| rotated_unique[j as usize]),
-                _ => model.faces[idx].vertices.map(|v| rotation * v),
+                _ => model.face_vertices_at(idx).map(|v| rotation * v),
             }
         };
         let catcher_info = model.ground.filter(|_| has_light && model.metre > 0. && !model.hide_shadow).map(|(hips, floor)| {
@@ -1623,7 +1713,7 @@ impl Geometry{
                 }
             }
             let m=part(idx);
-            if assets.materials.get(m).map_or(model.faces[idx].color.a()<255,|m|m.mode==2){blend.push((depth,idx,points));}
+            if assets.materials.get(m).map_or(model.face_meta_at(idx).0.a()<255,|m|m.mode==2){blend.push((depth,idx,points));}
             else{solid.push((idx,points));}
         }
         if !solid.windows(2).all(|w| part(w[0].0) <= part(w[1].0)) {
@@ -1651,7 +1741,7 @@ impl Geometry{
         let mut pack=|list:Vec<(usize,[egui::Pos2;3])>|{
             let mut ranges:Vec<Range>=vec![];
             for (idx,points) in list{
-                let f=&model.faces[idx];let m=part(idx);
+                let f=&model.eager_faces[idx];let m=part(idx);
                 if ranges.last().is_none_or(|r|r.material!=m){ranges.push(Range{material:m,start:indices.len() as i32,count:0});}
                 ranges.last_mut().unwrap().count+=3;
                 let tag=model.fragment_faces.get(idx);
@@ -1849,11 +1939,15 @@ impl Renderer{
             1.0
         };
         let mut samplers=vec![];
-        for filter in [glow::LINEAR,glow::NEAREST]{for t in wrap{for s in wrap{
+        // Shared 9-state wrap ordering with the DX12 descriptor encoder. GL
+        // LINEAR/NEAREST minification never consults lower mip levels.
+        for (family,(filter,minified)) in [(glow::LINEAR,glow::LINEAR_MIPMAP_LINEAR),
+            (glow::NEAREST,glow::NEAREST), (glow::LINEAR,glow::LINEAR),
+            (glow::NEAREST,glow::LINEAR), (glow::LINEAR,glow::NEAREST),
+            (glow::NEAREST,glow::NEAREST)].into_iter().enumerate(){for t in wrap{for s in wrap{
             let sampler=gl.create_sampler()?;
-            let minified=if filter==glow::LINEAR{glow::LINEAR_MIPMAP_LINEAR}else{filter};
             for (param,v) in [(glow::TEXTURE_MAG_FILTER,filter),(glow::TEXTURE_MIN_FILTER,minified),(glow::TEXTURE_WRAP_S,s),(glow::TEXTURE_WRAP_T,t)]{gl.sampler_parameter_i32(sampler,param,v as i32);}
-            if filter==glow::LINEAR && max_aniso > 1.0 {
+            if family==0 && max_aniso > 1.0 {
                 gl.sampler_parameter_f32(sampler, glow::TEXTURE_MAX_ANISOTROPY_EXT, max_aniso);
             }
             samplers.push(sampler);

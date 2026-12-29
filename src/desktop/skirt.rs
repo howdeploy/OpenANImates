@@ -2693,6 +2693,7 @@ impl Stir {
 
 #[derive(Default)]
 pub(super) struct Simulation {
+    passive_swing:super::rig::passive_skirt::Swing,
     physics: crate::profile::PhysicsSettings,
     chest_touch: Option<(crate::Target, Vec3)>,
     wind: Wind,
@@ -2706,6 +2707,12 @@ pub(super) struct Simulation {
     settle_until: u64,
 }
 
+#[cfg(ani_dx12)]
+#[path="mixed_neutral.rs"]
+pub(super) mod mixed_neutral;
+#[cfg(all(test,ani_dx12))]
+#[path="skirt_state_exact_probe.rs"]
+mod skirt_state_exact_probe;
 impl Simulation {
     pub fn enabled(&self) -> bool {
         self.physics.any()
@@ -2871,6 +2878,7 @@ impl Simulation {
         if let Some(cloth) = self.cloths.get_mut(&id) { cloth.grab = None; }
     }
     pub fn reset(&mut self) {
+        self.passive_swing=Default::default();
         self.cloths.clear();
         self.strands.clear();
         self.wind = Wind::default();
@@ -2887,6 +2895,10 @@ impl Simulation {
         self.now < self.settle_until
     }
 
+    pub(super) fn passive_flow(&mut self,driver:glam::Vec2)->glam::Vec2 {
+        let flow=self.passive_swing.advance(self.now,driver);
+        self.keep_awake(flow.length_squared()>0.0001);flow
+    }
     pub fn begin(&mut self, now: u64) {
         self.steps.advance(self.last.map(|last| now.saturating_sub(last)));
         self.last = Some(now);

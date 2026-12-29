@@ -6,6 +6,18 @@
 
 use glam::Vec3;
 use std::collections::HashMap;
+use std::sync::{Arc,Mutex};
+use std::sync::atomic::{AtomicU64,Ordering};
+#[path="contact_profile.rs"]
+mod contact_profile;
+#[path="garment_query_cache.rs"]
+mod query_cache;
+#[path="garment_query_batch.rs"]
+mod query_batch;
+pub(super) fn report_contact_profile(){contact_profile::frame_report();}
+fn identical(a:Vec3,b:Vec3)->bool{
+    a.to_array().map(f32::to_bits)==b.to_array().map(f32::to_bits)
+}
 
 const GRID_X: usize = 20;
 const GRID_Y: usize = 32;
@@ -132,6 +144,18 @@ fn cut_interval(points: [Vec3; 3], distances: [f32; 3], axis: Vec3) -> Option<(f
 
 impl ContactSurface {
     fn resolve(&self, input: &[Vec3], body: &PosedTorso, fit: &GarmentFit) -> Option<Vec<Vec3>> {
+        if std::env::var_os("ANI_GARMENT_PHASES").is_some() {
+            self.resolve_impl::<true,true>(input, body, fit, #[cfg(test)] &mut [0;16], #[cfg(test)] &mut 0)
+        } else {
+            self.resolve_impl::<true,false>(input, body, fit, #[cfg(test)] &mut [0;16], #[cfg(test)] &mut 0)
+        }
+    }
+
+    fn resolve_impl<const SKIP_DEAD_QUERIES: bool, const PROFILE: bool>(
+        &self, input: &[Vec3], body: &PosedTorso, fit: &GarmentFit,
+        #[cfg(test)] query_counts: &mut [usize;16],
+        #[cfg(test)] pruned_nonempty_cells: &mut usize,
+    ) -> Option<Vec<Vec3>> {
         let triangles = &fit.torso_tris;
         let metre = fit.metre;
         let mut output: Option<Vec<Vec3>> = None;
@@ -142,10 +166,13 @@ impl ContactSurface {
             .clamp(Vec3::ZERO, Vec3::new((GRID_X-1) as f32, (GRID_Y-1) as f32, (GRID_Z-1) as f32)).as_uvec3();
         let mut offsets = vec![Vec3::ZERO; self.count];
         let mut nearest = vec![None; self.count];
+        let (mut scan_us,mut nearest_us)=([0u128;16],[0u128;16]);
+        let (mut nonempty_cells,mut candidates,mut nearest_queries,mut pruned)=([0usize;16],[0usize;16],[0usize;16],[0usize;16]);
         for pass in 0..16 {
+            let start_time=PROFILE.then(std::time::Instant::now);
             let points = output.as_deref().unwrap_or(input);
             shifts.fill(Vec3::ZERO);
-            nearest.fill(None);
+            if !SKIP_DEAD_QUERIES || pass < 5 { nearest.fill(None); }
             let mut changed = false;
             for (ti, &ids) in self.indices.iter().enumerate() {
                 let welds = ids.map(|i| self.welds[i as usize] as usize);
@@ -159,7 +186,20 @@ impl ContactSurface {
                 let stamp = pass * self.indices.len() + ti;
                 for y in l.y..=h.y { for z in l.z..=h.z { for x in l.x..=h.x {
                     let k = (y as usize * GRID_Z + z as usize) * GRID_X + x as usize;
-                    for &bi in &body.cell_tris[body.cell_starts[k] as usize..body.cell_starts[k+1] as usize] {
+                    let (start,end)=(body.cell_starts[k] as usize,body.cell_starts[k+1] as usize);
+                    if start==end { continue; }
+                    if PROFILE { nonempty_cells[pass]+=1; }
+                    // Current posed triangle unions are a conservative broadphase. Strict
+                    // disjointness implies every member would fail the existing AABB test.
+                    if let Some(&(cell_lo,cell_hi))=body.cell_bounds.get(k) {
+                        if lo.cmpgt(cell_hi).any() || hi.cmplt(cell_lo).any() {
+                            #[cfg(test)] { *pruned_nonempty_cells+=1; }
+                            if PROFILE { pruned[pass]+=1; }
+                            continue;
+                        }
+                    }
+                    if PROFILE { candidates[pass]+=end-start; }
+                    for &bi in &body.cell_tris[start..end] {
                         let j = bi as usize;
                         if visited[j] == stamp { continue; }
                         visited[j] = stamp;
@@ -173,12 +213,20 @@ impl ContactSurface {
                         if a > d || c > b { continue; }
                         let Some(n) = sn.try_normalize() else { continue; };
                         let mut pushes = [Vec3::ZERO; 3];
-                        for v in 0..3 {
-                            pushes[v] = *nearest[welds[v]].get_or_insert_with(|| {
-                                fit.query_closest_torso(body, cloth[v], 0.075 * metre)
-                                    .map_or(Vec3::ZERO, |(q, normal)| normal *
-                                        (0.0007 * metre - normal.dot(cloth[v]-q)).clamp(0., 0.014 * metre))
-                            });
+                        // From pass five onward the plane contact below replaces every push.
+                        // The immutable closest-surface search cannot affect that result.
+                        if !SKIP_DEAD_QUERIES || pass < 5 {
+                            for v in 0..3 {
+                                pushes[v] = *nearest[welds[v]].get_or_insert_with(|| {
+                                    #[cfg(test)] { query_counts[pass] += 1; }
+                                    let q0=PROFILE.then(std::time::Instant::now);
+                                    let push=fit.query_closest_torso(body, cloth[v], 0.075 * metre)
+                                        .map_or(Vec3::ZERO, |(q, normal)| normal *
+                                            (0.0007 * metre - normal.dot(cloth[v]-q)).clamp(0., 0.014 * metre));
+                                    if let Some(t)=q0 {nearest_queries[pass]+=1;nearest_us[pass]+=t.elapsed().as_micros();}
+                                    push
+                                });
+                            }
                         }
                         if pass >= 5 || pushes.iter().all(|p| *p == Vec3::ZERO) {
                             // A long edge can cut through a curved limb with both endpoints outside.
@@ -195,6 +243,7 @@ impl ContactSurface {
                     }
                 }}}
             }
+            if let Some(t)=start_time {scan_us[pass]=t.elapsed().as_micros();}
             if !changed { break; }
             let previous = offsets.clone();
             for (offset, shift) in offsets.iter_mut().zip(&shifts) {
@@ -220,11 +269,21 @@ impl ContactSurface {
                 out[i] = input[i] + offsets[w as usize];
             }
         }
+        if PROFILE {eprintln!("ANI_GARMENT_SURFACE triangles={} scan_us={scan_us:?} nearest_us={nearest_us:?} cells={nonempty_cells:?} pruned={pruned:?} candidates={candidates:?} queries={nearest_queries:?}",self.indices.len());}
         output
     }
 }
 
 pub(super) struct PosedTorso {
+    generation:u64,
+    cache_allowed:bool,
+    range_requested:bool,
+    range_cache_allowed:bool,
+    verify_range_cache:bool,
+    profile_ranges:bool,
+    simd_requested:bool,
+    simd_finite:bool,
+    verify_contact_simd:bool,
     verts: Vec<Vec3>,
     tri_min: Vec<Vec3>,
     tri_max: Vec<Vec3>,
@@ -236,6 +295,10 @@ pub(super) struct PosedTorso {
     inv_cell: Vec3,
     cell_starts: [u32; GRID_CELLS + 1],
     cell_tris: Vec<u32>,
+    // Union of the full triangle AABBs in each occupied cell, not merely
+    // the geometric cell bounds. This includes triangles crossing cells.
+    // Empty in the conservative A/B path.
+    cell_bounds: Vec<(Vec3,Vec3)>,
 }
 
 #[derive(Default)]
@@ -250,8 +313,89 @@ pub(super) struct GarmentFit {
     hip_tris: Vec<bool>,
     garments: HashMap<usize, GarmentPart>,
     shell_guards: HashMap<usize, ShellGuard>,
+    // Immutable referenced indices per material. The fit reads/writes only
+    // this set (weld members, shell pairs and surface triangles are built
+    // from that primitive's index buffer).
+    fit_keys:HashMap<usize,Vec<usize>>,
+    // One torso generation and at most one result per material; no growing
+    // pose history. Torso reuse and garment reuse are exact bitwise tests.
+    cache:Mutex<FitCache>,
+    // Zero until prepare certifies a bit-exact reuse of the current immutable
+    // torso. A changed torso skips the optional delta path without locking.
+    delta_hot_generation:AtomicU64,
 }
 
+#[derive(Default)]
+struct FitCache {
+    torso:Option<Arc<PosedTorso>>,
+    entries:HashMap<usize,FitEntry>,
+    rest_deltas:RestDeltaMemo,
+    hits:u64,
+    misses:u64,
+    torso_hits:u64,
+    torso_misses:u64,
+}
+struct FitEntry {
+    generation:u64,
+    source_len:usize,
+    positions:Vec<Vec3>,
+    // Store absolute values, not deltas, to avoid a different f32 addition.
+    // None must remain None: downstream normal handling uses that distinction.
+    changed:Option<Vec<(usize,Vec3)>>,
+}
+// One current-generation result per part, with a conservative row budget
+// independent of model size. No pose history or absolute vertex copies.
+const REST_DELTA_MAX_PARTS:usize=16;
+const REST_DELTA_MAX_ROWS:usize=65_536;
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+enum FitPrefixMode { Direct, Cached, BatchReuse }
+
+#[derive(Clone,Copy)]
+struct RestDeltaSettings { enabled:bool, verify:bool }
+fn rest_delta_settings()->RestDeltaSettings {
+    static SETTINGS:std::sync::OnceLock<RestDeltaSettings>=std::sync::OnceLock::new();
+    *SETTINGS.get_or_init(||{
+        let verify=std::env::var("ANI_VERIFY_REST_DELTA_MEMO").as_deref()==Ok("1");
+        RestDeltaSettings{enabled:verify||crate::ui::perf_enabled("ANI_GARMENT_REST_DELTA_MEMO"),verify}
+    })
+}
+
+type RepBits=Option<[u32;3]>;
+struct RestDeltaEntry {
+    generation:u64,
+    source_len:usize,
+    mode:FitPrefixMode,
+    reps:Box<[RepBits]>,
+    // None means no positive correction, NOT a Some vector of zero offsets.
+    deltas:Option<Box<[Vec3]>>,
+    rows:usize,
+}
+impl RestDeltaEntry {
+    fn matches(&self,t:&PosedTorso,g:&GarmentPart,src:&[Vec3],mode:FitPrefixMode)->bool{
+        self.generation==t.generation&&self.source_len==src.len()&&self.mode==mode
+        && self.reps.len()==g.active_welds.len()
+        && self.deltas.as_ref().is_none_or(|d|d.len()==g.total_smooth_welds)
+        && g.active_welds.iter().zip(self.reps.iter()).all(|(aw,bits)|
+            *bits==src.get(aw.rep_vertex).map(|p|p.to_array().map(f32::to_bits)))
+    }
+}
+#[derive(Default)]
+struct RestDeltaMemo {
+    entries:HashMap<usize,Arc<RestDeltaEntry>>,
+    rows:usize,
+}
+impl RestDeltaMemo {
+    fn insert(&mut self,part:usize,entry:RestDeltaEntry){
+        // Count representatives PLUS all smooth welds even for a cached None;
+        // the budget must also bound replacement by a positive result.
+        let old=self.entries.get(&part).map_or(0,|e|e.rows);
+        if old==0&&self.entries.len()>=REST_DELTA_MAX_PARTS{return;}
+        let Some(rows)=(self.rows-old).checked_add(entry.rows) else{return;};
+        if rows>REST_DELTA_MAX_ROWS{return;}
+        self.entries.insert(part,Arc::new(entry));
+        self.rows=rows;
+    }
+}
 struct ShellGuard {
     pairs: Vec<ShellPair>,
 }
@@ -585,61 +729,11 @@ fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f32;
     }
 }
 
-/// Keep fabric sewn across moving skinning bones, including shared vertices split for UVs.
-pub(super) struct PanelEdges {
-    welds: Vec<u32>,
-    representatives: Vec<usize>,
-    mobility: Vec<f32>,
-    edges: Vec<(usize, usize, f32)>,
-}
-impl PanelEdges {
-    pub fn bind(rest: &[Vec3], indices: &[u32], mobility: &[f32], metre: f32) -> Option<Self> {
-        if !mobility.iter().any(|&w| w > 0.) { return None; }
-        let (welds, count) = weld_positions(rest, &vec![true; rest.len()], 1e-6 * metre);
-        if welds.contains(&u32::MAX) { return None; }
-        let mut representatives = vec![0; count];
-        let mut movable = vec![1.0_f32; count];
-        for (i, &id) in welds.iter().enumerate() {
-            representatives[id as usize] = i;
-            movable[id as usize] = movable[id as usize].min(mobility[i]);
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut edges = Vec::new();
-        for tri in indices.chunks_exact(3) {
-            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-                let a = welds[tri[a] as usize] as usize;
-                let b = welds[tri[b] as usize] as usize;
-                if a != b && movable[a] + movable[b] > 0. && seen.insert((a.min(b), a.max(b))) {
-                    let length = rest[representatives[a]].distance(rest[representatives[b]]);
-                    edges.push((a, b, length * 1.10));
-                }
-            }
-        }
-        (!edges.is_empty()).then_some(Self { welds, representatives, mobility: movable, edges })
-    }
-
-    pub fn fit(&self, points: &[Vec3]) -> Option<Vec<Vec3>> {
-        let mut welded: Vec<_> = self.representatives.iter().map(|&i| points[i]).collect();
-        let mut changed = false;
-        for _ in 0..16 {
-            let mut moved = false;
-            for &(a, b, limit) in &self.edges {
-                let delta = welded[b] - welded[a];
-                let length = delta.length();
-                if length <= limit * 1.001 { continue; }
-                let correction = delta * ((length - limit) / (length * (self.mobility[a] + self.mobility[b])));
-                welded[a] += correction * self.mobility[a];
-                welded[b] -= correction * self.mobility[b];
-                moved = true;
-            }
-            if !moved { break; }
-            changed = true;
-        }
-        changed.then(|| self.welds.iter().enumerate().map(|(i, &w)| {
-            if self.mobility[w as usize] > 0. { welded[w as usize] } else { points[i] }
-        }).collect())
-    }
-}
+// Keep the panel solver in its own module so optional storage optimizations
+// cannot accidentally change the surrounding contact/hip/shell passes.
+#[path="panel_edges.rs"]
+mod panel_edges;
+pub(super) use panel_edges::PanelEdges;
 
 fn corner_angles(a: Vec3, b: Vec3, c: Vec3) -> [f32; 3] {
     let u01 = (b - a).try_normalize();
@@ -1003,11 +1097,107 @@ impl GarmentFit {
             );
         }
 
+        for gp in garment_parts{
+            if fit.has_part(gp.part_index){
+                let mut keys:Vec<_>=gp.indices.iter().map(|&i|i as usize).collect();
+                keys.sort_unstable();keys.dedup();
+                fit.fit_keys.insert(gp.part_index,keys);
+            }
+        }
         fit
     }
 
     pub fn has_part(&self, part_index: usize) -> bool {
         self.garments.contains_key(&part_index) || self.shell_guards.contains_key(&part_index)
+    }
+
+    pub(super) fn nearest_fit_count(&self,part_index:usize)->usize{
+        self.garments.get(&part_index).filter(|g|g.active_welds.first().is_some_and(|w|w.body_triangle.is_none()))
+            .map_or(0,|g|g.active_welds.len())
+    }
+    /// A freshly posed torso clears material entries. Count only provably cold
+    /// generations for auto escalation; reused/partially warm/poisoned caches
+    /// stay conservative. No geometry scan or hit/miss accounting here.
+    pub(super) fn cold_torso_generation(&self,torso:&PosedTorso)->bool{
+        if !torso.cache_allowed{return true;}
+        self.cache.lock().ok().is_some_and(|cache|cache.entries.is_empty()&&cache.torso.as_ref().is_some_and(|t|t.generation==torso.generation))
+    }
+    // Queue only independent cold material results. Shared bounded optional
+    // range/rest memo admission is not reordered; a hot or invalid generation
+    // conservatively retains the old lane assignment. No cache mutation here.
+    pub(super) fn whole_job_queue_cold(&self,torso:&PosedTorso)->bool{
+        if torso.range_cache_allowed || (torso.cache_allowed&&rest_delta_settings().enabled
+            &&self.delta_hot_generation.load(Ordering::Relaxed)==torso.generation){return false}
+        if !torso.cache_allowed{return true}
+        self.cache.lock().ok().is_some_and(|cache|cache.entries.is_empty()&&cache.rest_deltas.entries.is_empty()
+            &&cache.torso.as_ref().is_some_and(|t|t.generation==torso.generation&&std::ptr::eq(t.as_ref(),torso)))
+    }
+    #[cfg(test)]
+    pub(super) fn assert_job_queue_cache_exact(&self,other:&Self)->(usize,usize,bool){
+        let a=self.cache.lock().unwrap();let b=other.cache.lock().unwrap();
+        assert_eq!((a.hits,a.misses,a.torso_hits,a.torso_misses),(b.hits,b.misses,b.torso_hits,b.torso_misses));
+        let ga=a.torso.as_ref().map(|t|t.generation);let gb=b.torso.as_ref().map(|t|t.generation);
+        assert_eq!(ga.is_some(),gb.is_some());
+        if let (Some(x),Some(y))=(&a.torso,&b.torso){
+            for (p,q) in [(&x.verts,&y.verts),(&x.tri_min,&y.tri_min),(&x.tri_max,&y.tri_max),(&x.weld_normals,&y.weld_normals)]{
+                assert_eq!(p.len(),q.len());assert!(p.iter().zip(q).all(|(&u,&v)|identical(u,v)));
+            }
+            assert_eq!(x.cell_starts,y.cell_starts);assert_eq!(x.cell_tris,y.cell_tris);
+            assert_eq!(x.cell_bounds.len(),y.cell_bounds.len());assert!(x.cell_bounds.iter().zip(&y.cell_bounds).all(|(&(a,b),&(c,d))|identical(a,c)&&identical(b,d)));
+            for (p,q) in [(x.aabb_min,y.aabb_min),(x.aabb_max,y.aabb_max),(x.hip_aabb_min,y.hip_aabb_min),(x.hip_aabb_max,y.hip_aabb_max),(x.inv_cell,y.inv_cell)]{assert!(identical(p,q));}
+        }
+        assert_eq!(a.entries.len(),b.entries.len());
+        for (i,x) in &a.entries{
+            let y=&b.entries[i];
+            // Generations are process-global identities, not equal between
+            // independent rigs. Both entries must reference their own exact
+            // current torso, with all source and result bits identical.
+            assert_eq!(Some(x.generation),ga);assert_eq!(Some(y.generation),gb);
+            assert_eq!(x.source_len,y.source_len);assert_eq!(x.positions.len(),y.positions.len());
+            assert!(x.positions.iter().zip(&y.positions).all(|(&u,&v)|identical(u,v)));
+            match (&x.changed,&y.changed){
+                (None,None)=>{},(Some(u),Some(v))=>{assert_eq!(u.len(),v.len());assert!(u.iter().zip(v).all(|(&(i,p),&(j,q))|i==j&&identical(p,q)));},_=>panic!("cache None/Some changed"),
+            }
+        }
+        // Same R41 settings may include bounded rest-delta admission. Compare
+        // actual admitted keys, total budget, original source-bit signatures,
+        // solve mode, and exact positive/negative result bits. Generation IDs
+        // belong to independent rigs, but every entry/hot hint must still be
+        // valid for its own current torso (never just compare zero/None).
+        let hot_a=self.delta_hot_generation.load(Ordering::Relaxed);
+        let hot_b=other.delta_hot_generation.load(Ordering::Relaxed);
+        assert!(hot_a==0||Some(hot_a)==ga);assert!(hot_b==0||Some(hot_b)==gb);
+        assert_eq!(hot_a!=0,hot_b!=0,"rest memo hot eligibility differs");
+        assert_eq!(a.rest_deltas.rows,b.rest_deltas.rows);
+        assert_eq!(a.rest_deltas.entries.len(),b.rest_deltas.entries.len());
+        assert_eq!(a.rest_deltas.rows,a.rest_deltas.entries.values().map(|e|e.rows).sum::<usize>());
+        assert_eq!(b.rest_deltas.rows,b.rest_deltas.entries.values().map(|e|e.rows).sum::<usize>());
+        for (i,x) in &a.rest_deltas.entries{
+            let y=&b.rest_deltas.entries[i];
+            assert_eq!(Some(x.generation),ga);assert_eq!(Some(y.generation),gb);
+            assert_eq!((x.source_len,x.mode,x.rows),(y.source_len,y.mode,y.rows));
+            assert_eq!(x.reps,y.reps);
+            Self::assert_delta_bits(x.deltas.as_deref(),y.deltas.as_deref());
+        }
+        if !rest_delta_settings().enabled{
+            assert!(a.rest_deltas.entries.is_empty()&&b.rest_deltas.entries.is_empty());
+            assert_eq!((hot_a,hot_b),(0,0));
+        }
+        (a.rest_deltas.entries.len(),a.rest_deltas.rows,hot_a!=0)
+    }
+    pub(super) fn shell_work_hint(&self,part_index:usize)->usize{
+        self.shell_guards.get(&part_index).map_or(0,|g|g.pairs.len().saturating_mul(8))
+    }
+    pub(super) fn fit_work_hint(&self,part_index:usize)->usize{
+        let fit=self.garments.get(&part_index).map_or(0,|g|{
+            // In the current binder active_welds uniformly use either full closest
+            // queries or fixed bind triangles. This is just an estimated cost.
+            let query_weight=if g.active_welds.first().is_some_and(|w|w.body_triangle.is_none()){12}else{1};
+            g.active_welds.len().saturating_mul(query_weight)
+                .saturating_add(g.total_smooth_welds/2)
+                .saturating_add(g.surface.as_ref().map_or(0,|s|s.indices.len().saturating_mul(2)))
+        });
+        fit.saturating_add(self.shell_work_hint(part_index))
     }
 
     pub fn has_shell_guard(&self, part_index: usize) -> bool {
@@ -1028,7 +1218,12 @@ impl GarmentFit {
         &self.body_groups
     }
 
-    pub fn prepare<'a>(&self, mut group_points: impl FnMut(usize) -> &'a [Vec3]) -> Option<PosedTorso> {
+    pub fn prepare<'a>(&self, group_points: impl FnMut(usize) -> &'a [Vec3]) -> Option<Arc<PosedTorso>> {
+        self.prepare_with_rest_delta(group_points,rest_delta_settings().enabled)
+    }
+
+    fn prepare_with_rest_delta<'a>(&self, mut group_points: impl FnMut(usize) -> &'a [Vec3],rest_delta:bool) -> Option<Arc<PosedTorso>> {
+        if rest_delta{self.delta_hot_generation.store(0,Ordering::Relaxed);}
         if self.torso_tris.is_empty() {
             return None;
         }
@@ -1040,7 +1235,33 @@ impl GarmentFit {
         if slices.iter().any(|s| s.is_empty()) {
             return None;
         }
-        Some(self.build_posed_torso(|slot| slices[slot]))
+        if std::env::var_os("ANI_NO_GARMENT_CACHE").is_none(){
+            if let Ok(mut cache)=self.cache.lock(){
+                let prune=std::env::var_os("ANI_NO_CONTACT_CELL_PRUNE").is_none();
+                let verify_range=std::env::var_os("ANI_VERIFY_RANGE_CACHE").is_some();
+                let range=verify_range||std::env::var_os("ANI_CONTACT_RANGE_CACHE").is_some();
+                let (simd,verify_simd)=query_batch::requested();
+                if let Some(torso)=cache.torso.as_ref().filter(|t|
+                    t.verts.len()==self.body_corners.len()
+                    && prune==!t.cell_bounds.is_empty()
+                    && range==t.range_requested&&verify_range==t.verify_range_cache
+                    && simd==t.simd_requested&&verify_simd==t.verify_contact_simd
+                    && self.body_corners.iter().zip(&t.verts).all(|(c,&p)|
+                        slices[c.group_slot as usize].get(c.vertex as usize).is_some_and(|&v|identical(p,v)))
+                ).cloned(){
+                    cache.torso_hits+=1;
+                    if rest_delta{self.delta_hot_generation.store(torso.generation,Ordering::Relaxed);}
+                    return Some(torso);
+                }
+                let torso=Arc::new(self.build_posed_torso(|slot|slices[slot]));
+                cache.entries.clear();
+                cache.rest_deltas=RestDeltaMemo::default();
+                cache.torso=Some(torso.clone());
+                cache.torso_misses+=1;
+                return Some(torso);
+            }
+        }
+        Some(Arc::new(self.build_posed_torso(|slot| slices[slot])))
     }
 
     /// Recompute rest-pose clearances `c0` against morphed rest body/garment geometry
@@ -1053,6 +1274,10 @@ impl GarmentFit {
         if self.garments.is_empty() && self.shell_guards.is_empty() {
             return;
         }
+        // c0 and shell constraints may be refreshed even if the body pose
+        // is identical. Invalidate before changing those constraints.
+        self.delta_hot_generation.store(0,Ordering::Relaxed);
+        if let Ok(cache)=self.cache.get_mut(){*cache=FitCache::default();}
         let eps = 0.00005 * self.metre;
         if !self.garments.is_empty() && !self.torso_tris.is_empty() {
             if let Some(rest_torso) = self.prepare(&mut body_points) {
@@ -1170,6 +1395,9 @@ impl GarmentFit {
         };
 
         let mut cell_starts = [0u32; GRID_CELLS + 1];
+        let mut cell_bounds=if std::env::var_os("ANI_NO_CONTACT_CELL_PRUNE").is_none(){
+            vec![(Vec3::splat(f32::INFINITY),Vec3::splat(f32::NEG_INFINITY));GRID_CELLS]
+        }else{Vec::new()};
         for (bmin, bmax) in tri_min.iter().zip(&tri_max) {
             let ([x0, y0, z0], [x1, y1, z1]) = cell_range(*bmin, *bmax);
             for cy in y0..=y1 {
@@ -1177,6 +1405,9 @@ impl GarmentFit {
                     for cx in x0..=x1 {
                         let cell = (cy * GRID_Z + cz) * GRID_X + cx;
                         cell_starts[cell + 1] += 1;
+                        if let Some((lo,hi))=cell_bounds.get_mut(cell){
+                            *lo=lo.min(*bmin);*hi=hi.max(*bmax);
+                        }
                     }
                 }
             }
@@ -1200,7 +1431,25 @@ impl GarmentFit {
             }
         }
 
+        static GENERATION:AtomicU64=AtomicU64::new(1);
+        let verify_range_cache=std::env::var_os("ANI_VERIFY_RANGE_CACHE").is_some();
+        let range_requested=verify_range_cache||std::env::var_os("ANI_CONTACT_RANGE_CACHE").is_some();
+        // Independent experiments: when the exact SIMD batch is requested,
+        // singleton/verification queries run the original grid, not range lists.
+        let (simd_requested,verify_contact_simd)=query_batch::requested();
+        let range_cache_allowed=range_requested&&!simd_requested&&tri_min.len()>=1024
+            &&tri_min.iter().chain(&tri_max).all(|p|p.is_finite());
+        // One finite-geometry proof per posed torso, not per material or query.
+        // Small bodies retain the original fast scalar path.
+        let simd_finite=simd_requested&&tri_min.len()>=1024
+            &&grid_lo.is_finite()&&(aabb_max+pad).is_finite()&&inv_cell.is_finite()
+            &&verts.iter().chain(&weld_normals).chain(&tri_min).chain(&tri_max).all(|p|p.is_finite());
         PosedTorso {
+            generation:GENERATION.fetch_add(1,Ordering::Relaxed),
+            cache_allowed:std::env::var_os("ANI_NO_GARMENT_CACHE").is_none(),
+            range_requested,range_cache_allowed,verify_range_cache,
+            profile_ranges:std::env::var_os("ANI_CONTACT_PHASES").is_some(),
+            simd_requested,simd_finite,verify_contact_simd,
             verts,
             tri_min,
             tri_max,
@@ -1212,6 +1461,7 @@ impl GarmentFit {
             inv_cell,
             cell_starts,
             cell_tris,
+            cell_bounds,
         }
     }
 
@@ -1229,6 +1479,14 @@ impl GarmentFit {
     }
 
     fn closest_body_triangle(
+        &self,torso:&PosedTorso,p:Vec3,max_dist:f32,hip_only:bool,
+    )->Option<(Vec3,Vec3,usize)>{
+        let timer=contact_profile::start();
+        let result=if timer.is_some(){self.closest_body_triangle_inner::<true>(torso,p,max_dist,hip_only)}
+            else{self.closest_body_triangle_inner::<false>(torso,p,max_dist,hip_only)};
+        contact_profile::end(contact_profile::NEAREST,timer);result
+    }
+    fn closest_body_triangle_inner<const PROFILE:bool>(
         &self,
         torso: &PosedTorso,
         p: Vec3,
@@ -1253,6 +1511,14 @@ impl GarmentFit {
         let y1 = (q_hi.y.floor() as isize).clamp(0, GRID_Y as isize - 1) as usize;
         let z1 = (q_hi.z.floor() as isize).clamp(0, GRID_Z as isize - 1) as usize;
         let multi_cell = x0 != x1 || y0 != y1 || z0 != z1;
+        let accelerated=if multi_cell&&torso.range_cache_allowed&&p.is_finite()&&max_dist.is_finite(){
+            query_cache::query(self,torso,p,max_dist,[x0,y0,z0],[x1,y1,z1],hip_only)
+        }else{None};
+        if let Some(result)=accelerated.as_ref().filter(|_|!torso.verify_range_cache){
+            return *result;
+        }
+        let (mut cells,mut scanned,mut unique,mut eval)=(0u64,0u64,0u64,0u64);
+        let legacy=(||{
 
         let mut best_dist_sq = max_dist * max_dist;
         let mut best_hit: Option<(Vec3, [f32; 3], usize)> = None;
@@ -1271,6 +1537,19 @@ impl GarmentFit {
                     let cell = (cy * GRID_Z + cz) * GRID_X + cx;
                     let start = torso.cell_starts[cell] as usize;
                     let end = torso.cell_starts[cell + 1] as usize;
+                    if start==end {continue;}
+                    if PROFILE {cells+=1;}
+                    // Every triangle in this cell has an AABB contained in
+                    // the union. If even that lower bound cannot beat the
+                    // current result, each old per-triangle test would skip it.
+                    // Order and exact tie-breaking of surviving cells stay unchanged.
+                    if let Some(&(lo,hi))=torso.cell_bounds.get(cell){
+                        let dx=(lo.x-p.x).max(0.).max(p.x-hi.x);
+                        let dy=(lo.y-p.y).max(0.).max(p.y-hi.y);
+                        let dz=(lo.z-p.z).max(0.).max(p.z-hi.z);
+                        if dx*dx+dy*dy+dz*dz>=best_dist_sq {continue;}
+                    }
+                    if PROFILE {scanned+=(end-start)as u64;}
                     for &ti_u32 in &torso.cell_tris[start..end] {
                         let ti = ti_u32 as usize;
                         if hip_only && !self.hip_tris[ti] {
@@ -1289,6 +1568,7 @@ impl GarmentFit {
                             }
                             *seen |= mask;
                         }
+                        if PROFILE {unique+=1;}
                         let bmin = torso.tri_min[ti];
                         let bmax = torso.tri_max[ti];
                         let dx = (bmin.x - p.x).max(0.0).max(p.x - bmax.x);
@@ -1302,6 +1582,7 @@ impl GarmentFit {
                         if hip_only && (b - a).cross(c - a).try_normalize().is_none() {
                             continue;
                         }
+                        if PROFILE {eval+=1;}
                         let (q, bary) = closest_point_on_triangle(p, a, b, c);
                         let d2 = p.distance_squared(q);
                         if d2 < best_dist_sq {
@@ -1328,10 +1609,19 @@ impl GarmentFit {
             }
         })?;
         Some((q_star, n_star, ti))
+        })();
+        if PROFILE{contact_profile::grid(cells,scanned,unique,eval,self.torso_tris.len());}
+        if let Some(result)=accelerated{
+            let bits=|q:Option<(Vec3,Vec3,usize)>|q.map(|(p,n,i)|(p.to_array().map(f32::to_bits),n.to_array().map(f32::to_bits),i));
+            assert_eq!(bits(result),bits(legacy),"ordered range-cache exact nearest mismatch");
+        }
+        legacy
     }
 
     fn contact(&self, torso: &PosedTorso, cand: &ActiveWeld, p: Vec3, limit: f32) -> Option<(Vec3, Vec3)> {
         let Some(id) = cand.body_triangle else { return self.query_closest_torso(torso, p, limit); };
+        let timer=contact_profile::start();
+        let result=(||{
         let tri = &self.torso_tris[id];
         let [a, b, c] = tri.corners.map(|i| torso.verts[i as usize]);
         let (q, bary) = closest_point_on_triangle(p, a, b, c);
@@ -1341,15 +1631,23 @@ impl GarmentFit {
         // A loose panel can slide off its bind triangle. Its tangent plane ends there.
         (delta.length_squared() <= limit * limit &&
             delta.reject_from_normalized(n).length_squared() < (0.008 * self.metre).powi(2)).then_some((q, n))
+        })();
+        contact_profile::end(contact_profile::FIXED,timer);result
     }
 
     /// Keep a posed lining on the inward side of its own outer shell, without moving the shell.
     pub fn apply_shell_guard(&self, part_index: usize, points: &mut [Vec3]) -> bool {
-        self.shell_guards.get(&part_index).is_some_and(|guard| guard.apply(points))
+        let timer=contact_profile::start();
+        let result=self.shell_guards.get(&part_index).is_some_and(|guard| guard.apply(points));
+        contact_profile::end(contact_profile::SHELL,timer);result
     }
 
     /// Push indexed skirt vertices and sampled face interiors clear of the posed hip/glute skin.
-    pub fn apply_skirt_skin_guard(&self, torso: &PosedTorso, points: &mut [Vec3], indices: &[u32], margin: f32) {
+    pub fn apply_skirt_skin_guard(&self,torso:&PosedTorso,points:&mut[Vec3],indices:&[u32],margin:f32){
+        let timer=contact_profile::start();self.apply_skirt_skin_guard_inner(torso,points,indices,margin);
+        contact_profile::end(contact_profile::HIP,timer);
+    }
+    fn apply_skirt_skin_guard_inner(&self, torso: &PosedTorso, points: &mut [Vec3], indices: &[u32], margin: f32) {
         if !margin.is_finite() || margin < 0.0 || !torso.hip_aabb_min.x.is_finite() {
             return;
         }
@@ -1505,23 +1803,115 @@ impl GarmentFit {
     /// Evaluate posed skin clearance, then keep the lining behind the final outer shell
     /// without pushing any lining vertex back through the body skin.
     /// Returns `None` if neither guard changes any vertices.
-    pub fn apply(
+    pub fn apply(&self,part_index:usize,torso:&PosedTorso,src_points:&[Vec3])->Option<Vec<Vec3>>{
+        let timer=contact_profile::start();let result=self.apply_inner(part_index,torso,src_points);
+        contact_profile::end(contact_profile::APPLY,timer);result
+    }
+    /// Conservative idle fast path: return all exact memoized material results
+    /// under one short lock, or no result at all. Inputs must be the actual fit
+    /// inputs (the caller excludes panel corrections). No cached geometry is mutated.
+    pub(super) fn cached_batch_exact<'a,I>(&self,torso:&PosedTorso,inputs:I)->Option<Vec<Option<Vec<Vec3>>>>
+        where I:Iterator<Item=(usize,&'a [Vec3])>+Clone {
+        if !torso.cache_allowed{return None;}
+        let timer=contact_profile::start();
+        let mut cache=self.cache.lock().ok()?;
+        if !cache.torso.as_ref().is_some_and(|t|t.generation==torso.generation){return None;}
+        // First check cheap current-generation slot/length conditions for every job.
+        if !inputs.clone().all(|(part,src)|{
+            let Some(keys)=self.fit_keys.get(&part).filter(|k|k.len()>=64&&k.last().is_some_and(|&i|i<src.len()))else{return false;};
+            cache.entries.get(&part).is_some_and(|e|e.generation==torso.generation&&e.source_len==src.len()&&e.positions.len()==keys.len())
+        }){return None;}
+        // Only then inspect positions. A miss returns before constructing any result,
+        // so the normal parallel path can handle it without partial state changes.
+        if !inputs.clone().all(|(part,src)|self.fit_keys[&part].iter().zip(&cache.entries[&part].positions)
+            .all(|(&i,&p)|identical(p,src[i]))){return None;}
+        let result=inputs.map(|(part,src)|cache.entries[&part].changed.as_ref().map(|changed|{
+            let mut out=src.to_vec();for &(i,p) in changed{out[i]=p;}out
+        })).collect::<Vec<_>>();
+        // This replaces the identical successful per-part lookup; count each hit.
+        cache.hits=cache.hits.saturating_add(result.len() as u64);
+        drop(cache);contact_profile::end(contact_profile::APPLY,timer);
+        Some(result)
+    }
+
+    fn apply_inner(
+        &self,
+        part_index:usize,
+        torso:&PosedTorso,
+        src_points:&[Vec3],
+    )->Option<Vec<Vec3>>{
+        let keys=self.fit_keys.get(&part_index).filter(|k|k.len()>=64
+            && k.last().is_some_and(|&i|i<src_points.len()));
+        if torso.cache_allowed{
+            if let Some(keys)=keys{
+                if let Ok(mut cache)=self.cache.lock(){
+                    let hit=cache.entries.get(&part_index).filter(|e|
+                        e.generation==torso.generation&&e.source_len==src_points.len()
+                        && e.positions.len()==keys.len()&&keys.iter().zip(&e.positions)
+                           .all(|(&i,&p)|identical(p,src_points[i])));
+                    if let Some(entry)=hit{
+                        let result=entry.changed.as_ref().map(|changed|{
+                            let mut out=src_points.to_vec();
+                            for &(i,p) in changed {out[i]=p;}
+                            out
+                        });
+                        cache.hits+=1;
+                        if std::env::var_os("ANI_GARMENT_PHASES").is_some() && (cache.hits+cache.misses)%50==0{
+                            eprintln!("ANI garment cache torso hits/misses {}/{} fit hits/misses {}/{} parts={}",
+                                cache.torso_hits,cache.torso_misses,cache.hits,cache.misses,cache.entries.len());
+                        }
+                        return result;
+                    }
+                    cache.misses+=1;
+                }
+                let result=self.apply_uncached(part_index,torso,src_points);
+                let changed=result.as_ref().map(|out|src_points.iter().zip(out).enumerate()
+                    .filter_map(|(i,(&before,&after))|(!identical(before,after)).then_some((i,after))).collect::<Vec<_>>());
+                // Defensive check: if a future fit changes anything outside
+                // the referenced region, do not memoize its result.
+                if result.as_ref().is_none_or(|out|out.len()==src_points.len())
+                    && changed.as_ref().is_none_or(|list|list.iter().all(|(i,_)|keys.binary_search(i).is_ok())){
+                    if let Ok(mut cache)=self.cache.lock(){
+                        if cache.torso.as_ref().is_some_and(|t|t.generation==torso.generation){
+                            cache.entries.insert(part_index,FitEntry{
+                                generation:torso.generation,source_len:src_points.len(),
+                                positions:keys.iter().map(|&i|src_points[i]).collect(),changed});
+                        }
+                        if std::env::var_os("ANI_GARMENT_PHASES").is_some() && (cache.hits+cache.misses)%50==0{
+                            eprintln!("ANI garment cache torso hits/misses {}/{} fit hits/misses {}/{} parts={}",
+                                cache.torso_hits,cache.torso_misses,cache.hits,cache.misses,cache.entries.len());
+                        }
+                    }
+                }
+                return result;
+            }
+        }
+        self.apply_uncached(part_index,torso,src_points)
+    }
+
+    fn apply_uncached(
         &self,
         part_index: usize,
         torso: &PosedTorso,
         src_points: &[Vec3],
     ) -> Option<Vec<Vec3>> {
         let mut fitted = self.garments.get(&part_index).and_then(|part| {
-            let fitted = self.fit_vertices(part, torso, src_points);
+            let timer=contact_profile::start();
+            let fitted = self.fit_vertices(part_index,part, torso, src_points);
+            contact_profile::end(contact_profile::FIT,timer);
             if let Some(surface) = &part.surface {
                 let points = fitted.as_deref().unwrap_or(src_points);
-                if let Some(corrected) = surface.resolve(points, torso, self) {
+                let timer=contact_profile::start();
+                let corrected=surface.resolve(points,torso,self);
+                contact_profile::end(contact_profile::SURFACE,timer);
+                if let Some(corrected) = corrected {
                     return Some(corrected);
                 }
             }
             fitted
         });
         if let Some(guard) = self.shell_guards.get(&part_index) {
+            let timer=contact_profile::start();
             let min_skin = 0.0005 * self.metre;
             let reach = 0.03 * self.metre;
             let shifts = guard.collect_clamped_shifts(
@@ -1549,35 +1939,204 @@ impl GarmentFit {
                     guard.pairs[pair_idx].shift(points, delta);
                 }
             }
+            contact_profile::end(contact_profile::SHELL,timer);
         }
         fitted
     }
 
-    fn fit_vertices(&self, gpart: &GarmentPart, torso: &PosedTorso, src_points: &[Vec3]) -> Option<Vec<Vec3>> {
+    fn fit_vertices(&self,part_index:usize,gpart:&GarmentPart,torso:&PosedTorso,src_points:&[Vec3])->Option<Vec<Vec3>> {
+        // Preserve the existing experiment selection. Include it in the key
+        // rather than assuming environment modes are interchangeable.
+        let mode=if std::env::var("ANI_GARMENT_PREFIX_CACHE").as_deref()==Ok("1")
+            &&gpart.active_welds.iter().filter(|w|w.body_triangle.is_none()).take(64).count()==64{
+            FitPrefixMode::Cached
+        }else{
+            static REUSE_BATCH:std::sync::OnceLock<bool>=std::sync::OnceLock::new();
+            if *REUSE_BATCH.get_or_init(||std::env::var("ANI_GARMENT_BATCH_PREFIX_REUSE").as_deref()==Ok("1")){
+                FitPrefixMode::BatchReuse
+            }else{FitPrefixMode::Direct}
+        };
+        self.fit_vertices_memo(part_index,gpart,torso,src_points,mode,rest_delta_settings())
+    }
+
+    fn solve_vertex_deltas(&self,gpart:&GarmentPart,torso:&PosedTorso,src:&[Vec3],mode:FitPrefixMode)->Option<Vec<Vec3>>{
+        match mode{
+            FitPrefixMode::Cached=>self.solve_vertex_deltas_impl::<true>(gpart,torso,src,false,#[cfg(test)] &mut [0;2]),
+            FitPrefixMode::Direct=>self.solve_vertex_deltas_impl::<false>(gpart,torso,src,false,#[cfg(test)] &mut [0;2]),
+            FitPrefixMode::BatchReuse=>self.solve_vertex_deltas_impl::<false>(gpart,torso,src,true,#[cfg(test)] &mut [0;2]),
+        }
+    }
+
+    fn fit_vertices_memo(&self,part_index:usize,gpart:&GarmentPart,torso:&PosedTorso,src:&[Vec3],mode:FitPrefixMode,settings:RestDeltaSettings)->Option<Vec<Vec3>>{
+        // This caches only the pure weld-constraint solver. Surface and shell
+        // guards still run using current inputs. Every non-representative row
+        // must be current when we run the original scatter below.
+        let fresh=||self.solve_vertex_deltas(gpart,torso,src,mode);
+        let rows=gpart.active_welds.len().saturating_add(gpart.total_smooth_welds);
+        if !settings.enabled||!torso.cache_allowed||torso.range_cache_allowed||torso.generation==0
+            ||self.delta_hot_generation.load(Ordering::Relaxed)!=torso.generation
+            ||rows>REST_DELTA_MAX_ROWS||gpart.active_welds.len()<64
+            ||gpart.active_welds.iter().filter(|w|w.body_triangle.is_none()).take(64).count()!=64{
+            return Self::scatter_vertex_deltas(gpart,src,fresh().as_deref());
+        }
+
+        // The atomic is merely a cheap skip hint. Check the actual immutable
+        // torso identity and part binding under the lock. Avoid holding the
+        // shared cache lock while comparing rows, solving or copying geometry.
+        let current=|cache:&FitCache|cache.torso.as_ref().is_some_and(|t|
+            t.generation==torso.generation&&std::ptr::eq(t.as_ref(),torso))
+            &&self.garments.get(&part_index).is_some_and(|g|std::ptr::eq(g,gpart));
+        let cached=self.cache.lock().ok().and_then(|cache|
+            current(&cache).then(||cache.rest_deltas.entries.get(&part_index).cloned()).flatten());
+        if let Some(entry)=cached.filter(|e|e.matches(torso,gpart,src,mode)){
+            // Verification replays the original solver (including any requested
+            // reference query checks). No verification/logging in native timing.
+            if settings.verify||torso.verify_contact_simd||torso.verify_range_cache{
+                let reference=fresh();
+                Self::assert_delta_bits(entry.deltas.as_deref(),reference.as_deref());
+                if settings.verify{
+                    eprintln!("ANI_REST_DELTA_MEMO verified=1 reps={} smooth={} positive={}",gpart.active_welds.len(),gpart.total_smooth_welds,entry.deltas.is_some() as usize);
+                }
+            }
+            return Self::scatter_vertex_deltas(gpart,src,entry.deltas.as_deref());
+        }
+
+        let deltas=fresh();
+        let out=Self::scatter_vertex_deltas(gpart,src,deltas.as_deref());
+        // Missing reps are an explicit None in the key. Non-finite coordinates
+        // or results conservatively remain on the original path.
+        if self.metre.is_finite()
+            &&gpart.active_welds.iter().all(|w|src.get(w.rep_vertex).is_none_or(|p|p.is_finite()))
+            &&deltas.as_ref().is_none_or(|d|d.iter().all(|p|p.is_finite()))
+            &&torso.verts.iter().chain(&torso.weld_normals).all(|p|p.is_finite()){
+            let reps=gpart.active_welds.iter().map(|w|
+                src.get(w.rep_vertex).map(|p|p.to_array().map(f32::to_bits)))
+                .collect::<Vec<_>>().into_boxed_slice();
+            let entry=RestDeltaEntry{generation:torso.generation,source_len:src.len(),mode,reps,
+                deltas:deltas.map(Vec::into_boxed_slice),rows};
+            if let Ok(mut cache)=self.cache.lock(){
+                // In-flight older solve cannot repopulate a new torso cache.
+                if current(&cache)&&self.delta_hot_generation.load(Ordering::Relaxed)==torso.generation{
+                    cache.rest_deltas.insert(part_index,entry);
+                }
+            }
+        }
+        out
+    }
+
+    #[cold]
+    fn assert_delta_bits(a:Option<&[Vec3]>,b:Option<&[Vec3]>){
+        match (a,b){
+            (None,None)=>{},
+            (Some(a),Some(b))=>{
+                assert_eq!(a.len(),b.len(),"memoized weld count");
+                assert!(a.iter().zip(b).all(|(&x,&y)|identical(x,y)),
+                    "memoized weld displacement differs");
+            }
+            _=>panic!("memoized no-positive state differs"),
+        }
+    }
+
+    /// Only large, genuinely nearest-query-heavy material stages opt in. Fixed
+    /// bind-triangle contacts, absent vertices, and zero shifted deltas are not
+    /// submitted. No allocation or scan on the default/reference or tiny path.
+    fn try_simd_contacts(&self,gpart:&GarmentPart,torso:&PosedTorso,src:&[Vec3],shifted:Option<&[Vec3]>,r:f32)->Option<Vec<query_batch::Hit>>{
+        if !torso.simd_requested||!torso.simd_finite||gpart.active_welds.len()<64{return None;}
+        let inputs=||gpart.active_welds.iter().enumerate().filter_map(|(w,cand)|{
+            if cand.body_triangle.is_some(){return None;}
+            let &p=src.get(cand.rep_vertex)?;
+            if let Some(deltas)=shifted{
+                let &dw=deltas.get(w)?;if dw==Vec3::ZERO{return None;}Some((w,p+dw))
+            }else{Some((w,p))}
+        });
+        if inputs().take(64).count()<64{return None;}
+        Some(query_batch::query(self,torso,inputs(),gpart.active_welds.len(),r,false,torso.verify_contact_simd))
+    }
+
+    /// Slow proof only: validate each actual prefix reuse (including misses and exact tie ID)
+    /// against a fresh original query. No logging/counters in the timed or default route.
+    #[cold]
+    fn verify_initial_prefix(&self,gpart:&GarmentPart,torso:&PosedTorso,src:&[Vec3],radius:f32,prefix:&[query_batch::Hit]){
+        let bits=|h:query_batch::Hit|h.map(|(p,n,i)|(p.to_array().map(f32::to_bits),n.to_array().map(f32::to_bits),i));
+        let(mut verified,mut misses,mut fixed,mut absent)=(0,0,0,0);
+        for (i,(cand,&hit)) in gpart.active_welds.iter().zip(prefix).enumerate(){
+            let Some(&p)=src.get(cand.rep_vertex) else {absent+=1;continue};
+            if cand.body_triangle.is_some(){fixed+=1;continue;}
+            let legacy=self.closest_body_triangle_inner::<false>(torso,p,radius,false);
+            assert_eq!(bits(hit),bits(legacy),"initial batch prefix weld {i}: point/normal/ID/miss differs");
+            verified+=1;
+            if hit.is_none(){misses+=1;}
+        }
+        eprintln!("ANI_BATCH_PREFIX verified={verified} misses={misses} fixed={fixed} absent={absent}");
+    }
+
+    // Retain original test entry point, but share the same exact solver/scatter
+    // as production. The solver body and its arithmetic/order are unchanged.
+    #[cfg(test)]
+    fn fit_vertices_impl<const CACHE_PREFIX:bool>(&self,gpart:&GarmentPart,torso:&PosedTorso,src_points:&[Vec3],reuse_batch_prefix:bool,query_counts:&mut [usize;2])->Option<Vec<Vec3>>{
+        let deltas=self.solve_vertex_deltas_impl::<CACHE_PREFIX>(gpart,torso,src_points,reuse_batch_prefix,query_counts);
+        Self::scatter_vertex_deltas(gpart,src_points,deltas.as_deref())
+    }
+
+    fn solve_vertex_deltas_impl<const CACHE_PREFIX:bool>(&self, gpart:&GarmentPart, torso:&PosedTorso, src_points:&[Vec3], reuse_batch_prefix:bool,
+        #[cfg(test)] query_counts:&mut [usize;2]) -> Option<Vec<Vec3>> {
         let max_query_dist = 0.042 * self.metre;
         let max_shift = 0.025 * self.metre;
 
         let mut deltas: Option<Vec<Vec3>> = None;
         let mut weld_bounds: Option<Vec<Option<(Vec3, f32)>>> = None;
+        let mut prefix=CACHE_PREFIX.then(||Vec::<Option<(Vec3,f32)>>::with_capacity(gpart.active_welds.len().min(128)));
+        // All initial contacts are pure and independent in the original loop;
+        // Jacobi smoothing and prefix construction remain in original order.
+        let initial_batch=self.try_simd_contacts(gpart,torso,src_points,None,max_query_dist);
 
         for (w_idx, cand) in gpart.active_welds.iter().enumerate() {
             let Some(&pv) = src_points.get(cand.rep_vertex) else {
+                if let Some(p)=&mut prefix{p.push(None);}
                 continue;
             };
-            let Some((q_star, n_star)) = self.contact(torso, cand, pv, max_query_dist) else {
+            #[cfg(test)] {query_counts[0]+=1;}
+            let contact=match &initial_batch{
+                Some(hits) if cand.body_triangle.is_none()=>hits[w_idx].map(|(q,n,_)|(q,n)),
+                _=>self.contact(torso,cand,pv,max_query_dist),
+            };
+            let Some((q_star, n_star)) = contact else {
+                if let Some(p)=&mut prefix{p.push(None);}
                 continue;
             };
             let d = (pv - q_star).dot(n_star);
             let req_raw = cand.c0 - d;
+            if let Some(p)=&mut prefix{p.push(Some((n_star,req_raw)));}
             if req_raw > 0.0 {
                 let req = req_raw.min(max_shift);
                 if deltas.is_none() {
                     let mut b_buf = vec![None; gpart.active_welds.len()];
-                    for prev_idx in 0..w_idx {
-                        let prev_cand = &gpart.active_welds[prev_idx];
-                        if let Some(&ppv) = src_points.get(prev_cand.rep_vertex) {
-                            if let Some((pq, pn)) = self.contact(torso, prev_cand, ppv, max_query_dist) {
-                                b_buf[prev_idx] = Some((pn, prev_cand.c0 - (ppv - pq).dot(pn)));
+                    if CACHE_PREFIX {
+                        let previous=prefix.take().expect("prefix exists until first positive correction");
+                        debug_assert_eq!(previous.len(),w_idx+1);
+                        b_buf[..w_idx].copy_from_slice(&previous[..w_idx]);
+                    }else{
+                        // These are the SAME initial positions/radius as in the owned batch;
+                        // None is an actual cached miss. A fixed triangle is not a batch input.
+                        let prior_batch=initial_batch.as_deref().filter(|_|reuse_batch_prefix);
+                        if torso.verify_contact_simd {
+                            if let Some(hits)=prior_batch {
+                                self.verify_initial_prefix(gpart,torso,src_points,max_query_dist,&hits[..w_idx]);
+                            }
+                        }
+                        for prev_idx in 0..w_idx {
+                            let prev_cand = &gpart.active_welds[prev_idx];
+                            if let Some(&ppv) = src_points.get(prev_cand.rep_vertex) {
+                                let previous=match prior_batch {
+                                    Some(hits) if prev_cand.body_triangle.is_none()=>hits[prev_idx].map(|(q,n,_)|(q,n)),
+                                    _=>{
+                                        #[cfg(test)] {query_counts[1]+=1;}
+                                        self.contact(torso,prev_cand,ppv,max_query_dist)
+                                    }
+                                };
+                                if let Some((pq, pn)) = previous {
+                                    b_buf[prev_idx] = Some((pn, prev_cand.c0 - (ppv - pq).dot(pn)));
+                                }
                             }
                         }
                     }
@@ -1591,6 +2150,9 @@ impl GarmentFit {
             }
         }
 
+        drop(initial_batch);
+        // Preserve the original no-positive early return: no smoothing, no
+        // shifted batch, no allocation of corrective geometry in that case.
         let mut deltas = deltas?;
         let weld_bounds = weld_bounds.unwrap();
         let inv_two_r_min = 1.0 / (2.0 * 0.08 * self.metre);
@@ -1624,6 +2186,9 @@ impl GarmentFit {
 
         // Exact post-smoothing re-projection at `pv + deltas[w]` for shifted candidate welds so
         // 10+ mm pushouts over bent/faceted torso triangles have zero tangent-linearization deficit.
+        // Each shifted query uses only its own already-smoothed delta. Scatter
+        // the independent results back before modifying the original w order.
+        let shifted_batch=self.try_simd_contacts(gpart,torso,src_points,Some(&deltas),max_query_dist);
         for (w, cand) in gpart.active_welds.iter().enumerate() {
             let dw = deltas[w];
             if dw == Vec3::ZERO {
@@ -1633,7 +2198,11 @@ impl GarmentFit {
                 continue;
             };
             let p_shifted = pv + dw;
-            if let Some((q2, n2)) = self.contact(torso, cand, p_shifted, max_query_dist) {
+            let contact=match &shifted_batch{
+                Some(hits) if cand.body_triangle.is_none()=>hits[w].map(|(q,n,_)|(q,n)),
+                _=>self.contact(torso,cand,p_shifted,max_query_dist),
+            };
+            if let Some((q2, n2)) = contact {
                 let clr2 = (p_shifted - q2).dot(n2);
                 if clr2 < cand.c0 {
                     let adjust = n2 * (cand.c0 - clr2);
@@ -1642,6 +2211,11 @@ impl GarmentFit {
             }
         }
 
+        Some(deltas)
+    }
+
+    fn scatter_vertex_deltas(gpart:&GarmentPart,src_points:&[Vec3],deltas:Option<&[Vec3]>)->Option<Vec<Vec3>>{
+        let deltas=deltas?;
         let mut out = src_points.to_vec();
         for (w, members) in gpart.weld_members.iter().enumerate() {
             let dw = deltas[w];
@@ -1661,6 +2235,339 @@ impl GarmentFit {
 mod tests {
     use super::*;
     use glam::Quat;
+    // Neutral contact fixture: a flat collision plate and a small indexed
+    // surface with welded duplicates, a smooth-only collar, a fixed bind
+    // triangle and one absent representative. No character data.
+    fn delta_fixture()->(GarmentFit,[Vec3;3],Vec<Vec3>){
+        let plate=[Vec3::new(-1.,-1.,0.),Vec3::new(1.,-1.,0.),Vec3::new(0.,1.,0.)];
+        let mut fit=GarmentFit{metre:1.,body_groups:vec![(0,0)],num_body_welds:3,
+            body_corners:(0..3).map(|i|BodyCorner{group_slot:0,vertex:i,weld:i}).collect(),
+            weld_fallback_out:vec![Vec3::Z;3],torso_tris:vec![TorsoTri{corners:[0,1,2],welds:[0,1,2]}],
+            hip_tris:vec![false],..GarmentFit::default()};
+        let mut src=(0..99).map(|i|Vec3::new((i%8)as f32*0.004,(i/8)as f32*0.004,0.015)).collect::<Vec<_>>();
+        src[5].z=0.001;
+        src[96]=src[5];
+        src[97]=src[5]+Vec3::new(0.001,0.002,0.);
+        let mut active_welds=(0..96).map(|i|ActiveWeld{rep_vertex:i,c0:0.005,body_triangle:None}).collect::<Vec<_>>();
+        active_welds[1].body_triangle=Some(0);
+        active_welds[2].rep_vertex=100;
+        let mut weld_members=(0..97).map(|i|vec![i].into_boxed_slice()).collect::<Vec<_>>();
+        weld_members[5]=vec![5,96].into_boxed_slice();
+        weld_members[96]=vec![97].into_boxed_slice();
+        let mut neighbors=(0..97).map(|_|Vec::<usize>::new().into_boxed_slice()).collect::<Vec<_>>();
+        neighbors[5]=vec![96].into_boxed_slice();
+        neighbors[96]=vec![5].into_boxed_slice();
+        let mut degree=vec![0;97];degree[5]=1;degree[96]=1;
+        fit.garments.insert(3,GarmentPart{surface:None,active_welds,total_smooth_welds:97,
+            weld_members,neighbors,full_degree:degree});
+        fit.fit_keys.insert(3,(0..98).collect());
+        (fit,plate,src)
+    }
+
+    fn assert_surface_bits(a:Option<Vec<Vec3>>,b:Option<Vec<Vec3>>){
+        GarmentFit::assert_delta_bits(a.as_deref(),b.as_deref());
+    }
+
+    fn delta_entry(fit:&GarmentFit)->Arc<RestDeltaEntry>{
+        fit.cache.lock().unwrap().rest_deltas.entries[&3].clone()
+    }
+
+    fn solve_fixture(fit:&GarmentFit,torso:&PosedTorso,src:&[Vec3],mode:FitPrefixMode,enabled:bool,verify:bool)->Option<Vec<Vec3>>{
+        fit.fit_vertices_memo(3,&fit.garments[&3],torso,src,mode,RestDeltaSettings{enabled,verify})
+    }
+
+    fn hot_fixture_torso(fit:&GarmentFit,plate:&[Vec3])->Arc<PosedTorso>{
+        let a=fit.prepare_with_rest_delta(|_|plate,true).unwrap();
+        let b=fit.prepare_with_rest_delta(|_|plate,true).unwrap();
+        assert!(Arc::ptr_eq(&a,&b)&&b.cache_allowed);
+        assert_eq!(fit.delta_hot_generation.load(Ordering::Relaxed),b.generation);
+        b
+    }
+
+    #[test]
+    fn rest_delta_memo_exact_current_nonrep_scatter_none_and_key_changes(){
+        let (fit,plate,mut src)=delta_fixture();
+        let cold=fit.prepare_with_rest_delta(|_| &plate,true).unwrap();
+        assert_eq!(fit.delta_hot_generation.load(Ordering::Relaxed),0);
+        let mode=FitPrefixMode::Direct;
+        let reference=solve_fixture(&fit,&cold,&src,mode,false,false);
+        assert!(reference.is_some());
+        assert_surface_bits(reference.clone(),solve_fixture(&fit,&cold,&src,mode,true,true));
+        assert!(fit.cache.lock().unwrap().rest_deltas.entries.is_empty());
+
+        let torso=hot_fixture_torso(&fit,&plate);
+        assert_surface_bits(reference.clone(),solve_fixture(&fit,&torso,&src,mode,false,true));
+        assert!(fit.cache.lock().unwrap().rest_deltas.entries.is_empty());
+        assert_surface_bits(reference.clone(),solve_fixture(&fit,&torso,&src,mode,true,true));
+        let cached=delta_entry(&fit);
+        assert!(cached.deltas.is_some());
+        assert!(cached.reps[2].is_none());
+        assert!(cached.deltas.as_ref().unwrap()[5]!=Vec3::ZERO);
+        assert!(cached.deltas.as_ref().unwrap()[96]!=Vec3::ZERO);
+
+        // These are actual referenced vertices, not only unused padding.
+        // One changed welded duplicate and one changed smooth-only collar
+        // must be corrected from CURRENT input, not replayed absolute values.
+        src[96]=Vec3::new(0.2,0.3,0.017);
+        src[97]=Vec3::new(-0.2,-0.1,0.031);
+        src[98]=Vec3::new(-0.,0.25,0.3);
+        let current=solve_fixture(&fit,&torso,&src,mode,true,true).expect("positive result");
+        let control=solve_fixture(&fit,&torso,&src,mode,false,false).unwrap();
+        assert_surface_bits(Some(current.clone()),Some(control));
+        let old=reference.unwrap();
+        assert!(!identical(old[96],current[96])&&!identical(old[97],current[97]));
+        assert!(identical(src[98],current[98]));
+        assert!(Arc::ptr_eq(&cached,&delta_entry(&fit)));
+
+        // Every representative, including fixed-bind reps, is a bitwise key.
+        src[1].x=f32::from_bits(src[1].x.to_bits()^1);
+        assert_surface_bits(solve_fixture(&fit,&torso,&src,mode,false,false),solve_fixture(&fit,&torso,&src,mode,true,true));
+        let changed=delta_entry(&fit);
+        assert!(!Arc::ptr_eq(&cached,&changed));
+        // The absent representative becomes present with the longer source.
+        src.resize(101,Vec3::new(0.01,0.01,0.015));
+        assert_surface_bits(solve_fixture(&fit,&torso,&src,mode,false,false),solve_fixture(&fit,&torso,&src,mode,true,true));
+        let longer=delta_entry(&fit);
+        assert!(!Arc::ptr_eq(&changed,&longer)&&longer.reps[2].is_some());
+        for mode in [FitPrefixMode::Cached,FitPrefixMode::BatchReuse]{
+            let before=delta_entry(&fit);
+            assert_surface_bits(solve_fixture(&fit,&torso,&src,mode,false,false),solve_fixture(&fit,&torso,&src,mode,true,true));
+            assert!(!Arc::ptr_eq(&before,&delta_entry(&fit)));
+        }
+
+        // No-positive is memoized as None; it must not become Some(src).
+        for v in &mut src{v.z=0.025;}
+        assert!(solve_fixture(&fit,&torso,&src,mode,false,false).is_none());
+        assert!(solve_fixture(&fit,&torso,&src,mode,true,true).is_none());
+        let none=delta_entry(&fit);
+        assert!(none.deltas.is_none());
+        src[98].x=0.125;
+        assert!(solve_fixture(&fit,&torso,&src,mode,true,true).is_none());
+        assert!(Arc::ptr_eq(&none,&delta_entry(&fit)));
+        // A zero-valued correction vector is still a Some return by the
+        // original scatter. The distinction cannot be inferred from geometry.
+        let zero=vec![Vec3::ZERO;fit.garments[&3].total_smooth_welds];
+        assert_surface_bits(Some(src.clone()),GarmentFit::scatter_vertex_deltas(&fit.garments[&3],&src,Some(&zero)));
+        assert!(GarmentFit::scatter_vertex_deltas(&fit.garments[&3],&src,None).is_none());
+        // A nonfinite representative cannot replace the finite cached entry.
+        src[1].x=f32::NAN;
+        let _=solve_fixture(&fit,&torso,&src,mode,true,false);
+        assert!(Arc::ptr_eq(&none,&delta_entry(&fit)));
+    }
+
+    #[test]
+    fn rest_delta_memo_invalidated_by_torso_model_and_clearance_refresh(){
+        let (mut fit,plate,src)=delta_fixture();
+        let mode=FitPrefixMode::Direct;
+        let old=hot_fixture_torso(&fit,&plate);
+        assert!(solve_fixture(&fit,&old,&src,mode,true,true).is_some());
+        assert_eq!(fit.cache.lock().unwrap().rest_deltas.entries.len(),1);
+
+        let moved=plate.map(|p|p+Vec3::new(0.,0.,0.002));
+        let new=fit.prepare_with_rest_delta(|_| &moved,true).unwrap();
+        assert_ne!(old.generation,new.generation);
+        assert_eq!(fit.delta_hot_generation.load(Ordering::Relaxed),0);
+        assert!(fit.cache.lock().unwrap().rest_deltas.entries.is_empty());
+        // An older retained torso cannot populate the new generation.
+        assert_surface_bits(solve_fixture(&fit,&old,&src,mode,false,false),solve_fixture(&fit,&old,&src,mode,true,true));
+        assert!(fit.cache.lock().unwrap().rest_deltas.entries.is_empty());
+        let new=hot_fixture_torso(&fit,&moved);
+        assert_surface_bits(solve_fixture(&fit,&new,&src,mode,false,false),solve_fixture(&fit,&new,&src,mode,true,true));
+        assert_eq!(delta_entry(&fit).generation,new.generation);
+        let mut other=hot_fixture_torso(&fit,&plate);
+        assert_surface_bits(solve_fixture(&fit,&other,&src,mode,false,false),solve_fixture(&fit,&other,&src,mode,true,true));
+        let stale=delta_entry(&fit);
+        // Same rest coordinates, but refreshed c0 changes the solver result.
+        fit.refresh_rest_clearances(|_| &plate,|_| &src);
+        assert_eq!(fit.delta_hot_generation.load(Ordering::Relaxed),0);
+        assert!(fit.cache.lock().unwrap().rest_deltas.entries.is_empty());
+        other=hot_fixture_torso(&fit,&plate);
+        assert_ne!(stale.generation,other.generation);
+        let reference=solve_fixture(&fit,&other,&src,mode,false,false);
+        assert!(reference.is_none());
+        assert_surface_bits(reference,solve_fixture(&fit,&other,&src,mode,true,true));
+        assert!(delta_entry(&fit).deltas.is_none());
+
+        // Replacing a model creates a new GarmentFit/topology, independently
+        // of equal part index/positions from the previous model.
+        let (replacement,_,_)=delta_fixture();
+        let _=solve_fixture(&replacement,&other,&src,mode,true,true);
+        assert!(replacement.cache.lock().unwrap().rest_deltas.entries.is_empty());
+        let new_model=hot_fixture_torso(&replacement,&plate);
+        assert_surface_bits(solve_fixture(&replacement,&new_model,&src,mode,false,false),solve_fixture(&replacement,&new_model,&src,mode,true,true));
+        let actual=delta_entry(&replacement);
+        assert!(actual.deltas.is_some()&&actual.generation!=other.generation);
+    }
+
+    #[test]
+    fn rest_delta_memo_bounded_rows_parts_and_concurrent_exact_hits(){
+        let entry=|rows:usize|RestDeltaEntry{generation:1,source_len:rows,mode:FitPrefixMode::Direct,
+            reps:vec![Some([0;3]);rows/2].into_boxed_slice(),
+            deltas:Some(vec![Vec3::ZERO;rows-rows/2].into_boxed_slice()),rows};
+        let mut memo=RestDeltaMemo::default();
+        for part in 0..REST_DELTA_MAX_PARTS+5{memo.insert(part,entry(128));}
+        assert_eq!(memo.entries.len(),REST_DELTA_MAX_PARTS);
+        assert_eq!(memo.rows,REST_DELTA_MAX_PARTS*128);
+        let old=memo.entries[&0].clone();
+        memo.insert(0,entry(REST_DELTA_MAX_ROWS));
+        assert!(Arc::ptr_eq(&old,&memo.entries[&0]));
+        memo.insert(0,entry(256));
+        assert_eq!(memo.rows,(REST_DELTA_MAX_PARTS+1)*128);
+        let mut budget=RestDeltaMemo::default();
+        budget.insert(1,entry(REST_DELTA_MAX_ROWS-64));
+        budget.insert(2,entry(64));
+        budget.insert(3,entry(64));
+        assert_eq!(budget.rows,REST_DELTA_MAX_ROWS);
+        assert_eq!(budget.entries.len(),2);
+
+        let (fit,plate,src)=delta_fixture();
+        let torso=hot_fixture_torso(&fit,&plate);
+        let mode=FitPrefixMode::Direct;
+        let _=solve_fixture(&fit,&torso,&src,mode,true,true);
+        let cached=delta_entry(&fit);
+        std::thread::scope(|scope|{
+            for lane in 0..4{
+                let(fit,torso,src)=(&fit,&torso,&src);
+                scope.spawn(move||{
+                    for i in 0..10{
+                        let mut current=src.to_vec();
+                        current[96].x=0.005*(lane*10+i)as f32;
+                        let expected=solve_fixture(fit,torso,&current,mode,false,false);
+                        let actual=solve_fixture(fit,torso,&current,mode,true,true);
+                        assert_surface_bits(expected,actual);
+                    }
+                });
+            }
+        });
+        assert!(Arc::ptr_eq(&cached,&delta_entry(&fit)));
+        assert_eq!(fit.cache.lock().unwrap().rest_deltas.rows,193);
+    }
+
+    #[test]
+    fn cached_batch_requires_all_exact_keys_and_replays_current_unreferenced_rows(){
+        let plate=[Vec3::new(-1.,-1.,0.),Vec3::new(1.,-1.,0.),Vec3::new(0.,1.,0.)];
+        let mut fit=GarmentFit{metre:1.,body_groups:vec![(0,0)],num_body_welds:3,
+            body_corners:(0..3).map(|i|BodyCorner{group_slot:0,vertex:i,weld:i}).collect(),
+            weld_fallback_out:vec![Vec3::Z;3],torso_tris:vec![TorsoTri{corners:[0,1,2],welds:[0,1,2]}],
+            hip_tris:vec![false],..GarmentFit::default()};
+        let mut torso=fit.build_posed_torso(|_|&plate);torso.cache_allowed=true;let torso=Arc::new(torso);
+        let src=(0..65).map(|i|Vec3::new(i as f32*0.001,0.,0.015)).collect::<Vec<_>>();
+        let mut current=src.clone();current[64]=Vec3::new(0.9,0.3,0.7);
+        for part in [0,1]{fit.fit_keys.insert(part,(0..64).collect());}
+        {let mut cache=fit.cache.lock().unwrap();cache.torso=Some(torso.clone());
+            for part in [0,1]{cache.entries.insert(part,FitEntry{generation:torso.generation,source_len:65,positions:src[..64].to_vec(),changed:(part==0).then(||vec![(5,Vec3::Y)])});}}
+        let got=fit.cached_batch_exact(&torso,[(0,current.as_slice()),(1,current.as_slice())].into_iter()).unwrap();
+        let mut expected=current.clone();expected[5]=Vec3::Y;assert_eq!(got[0],Some(expected));assert_eq!(got[1],None);
+        let mut bad=current.clone();bad[0].x=f32::from_bits(bad[0].x.to_bits()^1);
+        assert!(fit.cached_batch_exact(&torso,[(0,current.as_slice()),(1,bad.as_slice())].into_iter()).is_none());
+        assert!(fit.cached_batch_exact(&torso,[(2,current.as_slice())].into_iter()).is_none());
+        assert_eq!(fit.cache.lock().unwrap().hits,2);
+    }
+    #[test]
+    fn exact_first_positive_contact_prefix_is_not_queried_twice(){
+        // Neutral flat panel; first 128 points have no correction, later ones do.
+        let plate=[Vec3::new(-1.,-1.,0.),Vec3::new(1.,-1.,0.),Vec3::new(0.,1.,0.)];
+        let fit=GarmentFit{metre:1.,body_groups:vec![(0,0)],num_body_welds:3,
+            body_corners:(0..3).map(|i|BodyCorner{group_slot:0,vertex:i,weld:i}).collect(),
+            weld_fallback_out:vec![Vec3::Z;3],torso_tris:vec![TorsoTri{corners:[0,1,2],welds:[0,1,2]}],
+            hip_tris:vec![false],..GarmentFit::default()};
+        let mut torso=fit.build_posed_torso(|_|&plate);
+        let points=(0..256).map(|i|Vec3::new((i%16)as f32*0.015-0.12,(i/16)as f32*0.015-0.12,if i<128{0.015}else{0.001})).collect::<Vec<_>>();
+        let part=GarmentPart{surface:None,active_welds:(0..256).map(|i|ActiveWeld{rep_vertex:i,c0:0.005,body_triangle:None}).collect(),
+            total_smooth_welds:256,weld_members:(0..256).map(|i|vec![i].into_boxed_slice()).collect(),
+            neighbors:(0..256).map(|_|Vec::<usize>::new().into_boxed_slice()).collect(),full_degree:vec![0;256]};
+        let(mut old_n,mut new_n)=([0;2],[0;2]);
+        let old=fit.fit_vertices_impl::<false>(&part,&torso,&points,false,&mut old_n).expect("legacy correction");
+        let new=fit.fit_vertices_impl::<true>(&part,&torso,&points,false,&mut new_n).expect("prefix correction");
+        assert_eq!(old_n,[256,128]);assert_eq!(new_n,[256,0]);
+        for (a,b) in old.iter().zip(&new){assert_eq!(a.to_array().map(f32::to_bits),b.to_array().map(f32::to_bits));}
+        let idle=points.iter().map(|&v|Vec3::new(v.x,v.y,0.015)).collect::<Vec<_>>();
+        assert!(fit.fit_vertices_impl::<false>(&part,&torso,&idle,false,&mut [0;2]).is_none());
+        assert!(fit.fit_vertices_impl::<true>(&part,&torso,&idle,false,&mut [0;2]).is_none());
+        // A tiny neutral fixture deliberately overrides the production density
+        // cutoff to verify the whole integrated SIMD initial and shifted loops.
+        torso.simd_requested=true;torso.simd_finite=true;torso.verify_contact_simd=true;
+        let(mut simd_old_n,mut simd_new_n)=([0;2],[0;2]);
+        let a=fit.fit_vertices_impl::<false>(&part,&torso,&points,false,&mut simd_old_n).expect("batched legacy prefix");
+        let b=fit.fit_vertices_impl::<true>(&part,&torso,&points,false,&mut simd_new_n).expect("batched cached prefix");
+        assert_eq!(simd_old_n,old_n);assert_eq!(simd_new_n,new_n);
+        for ((a,b),c) in a.iter().zip(&b).zip(&old){assert!(identical(*a,*b)&&identical(*a,*c));}
+        assert!(fit.fit_vertices_impl::<false>(&part,&torso,&idle,false,&mut [0;2]).is_none());
+        assert!(fit.fit_vertices_impl::<true>(&part,&torso,&idle,false,&mut [0;2]).is_none());
+        println!("neutral initial/prefix/shifted queries old={old_n:?} cached={new_n:?}; scalar and SIMD positions bit-exact; no-positive unchanged");
+    }
+    #[test]
+    fn batch_prefix_reuse_only_consumes_eligible_initial_queries_and_keeps_bits(){
+        let plate=[Vec3::new(-1.,-1.,0.),Vec3::new(1.,-1.,0.),Vec3::new(0.,1.,0.)];
+        let tri=TorsoTri{corners:[0,1,2],welds:[0,1,2]};
+        let fit=GarmentFit{metre:1.,body_groups:vec![(0,0)],num_body_welds:3,
+            body_corners:(0..3).map(|i|BodyCorner{group_slot:0,vertex:i,weld:i}).collect(),
+            weld_fallback_out:vec![Vec3::Z;3],torso_tris:vec![tri,tri],hip_tris:vec![false;2],..GarmentFit::default()};
+        let mut torso=fit.build_posed_torso(|_|&plate);
+        torso.simd_finite=true;
+        torso.verify_contact_simd=true;
+        // A tie on identical faces gives the verification a real triangle ID to check.
+        for simd in [false,true] {torso.simd_requested=simd;
+            for n in [65usize,66,100] { // minus one fixed and one absent: 63, 64, 98 actual inputs
+                let mut part=GarmentPart{surface:None,active_welds:(0..n).map(|i|ActiveWeld{rep_vertex:i,c0:0.005,body_triangle:None}).collect(),
+                    total_smooth_welds:n,weld_members:(0..n).map(|i|vec![i].into_boxed_slice()).collect(),
+                    neighbors:(0..n).map(|i|vec![(i+n-1)%n,(i+1)%n].into_boxed_slice()).collect(),full_degree:vec![2;n]};
+                part.active_welds[1].body_triangle=Some(1);part.active_welds[2].rep_vertex=usize::MAX;
+                for first in [None,Some(0),Some(n-1)] {
+                    let points=(0..n).map(|i|Vec3::new(if i==3{4.0}else{(i%8)as f32*0.006},0.0,if Some(i)==first {0.001}else{0.015})).collect::<Vec<_>>();
+                    let(mut old_n,mut new_n)=([0;2],[0;2]);
+                    let old=fit.fit_vertices_impl::<false>(&part,&torso,&points,false,&mut old_n);
+                    let new=fit.fit_vertices_impl::<false>(&part,&torso,&points,true,&mut new_n);
+                    assert_eq!(old.is_some(),first.is_some());assert_eq!(new.is_some(),old.is_some());
+                    if let (Some(a),Some(b))=(&old,&new){
+                        assert_eq!(a.len(),b.len());assert!(a.iter().zip(b).all(|(&x,&y)|identical(x,y)));
+                    }
+                    assert_eq!(new_n[0],n-1);
+                    let reference_prefix=if first==Some(n-1){n-2}else{0};
+                    assert_eq!(old_n[1],reference_prefix);
+                    let expected=if simd && n-2>=64 && reference_prefix>0 {1}else{reference_prefix};
+                    assert_eq!(new_n[1],expected,"simd={simd} n={n} first={first:?}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn surface_late_passes_skip_pure_unused_queries_with_exact_output_parity() {
+        // Neutral plate and two independent intersecting cloth triangles. Deep intersections
+        // deliberately persist beyond pass five (the displacement cap remains unchanged).
+        let plate=[Vec3::new(-1.,-1.,0.),Vec3::new(1.,-1.,0.),Vec3::new(0.,1.,0.)];
+        let fit=GarmentFit{
+            metre:1.,body_groups:vec![(0,0)],num_body_welds:3,
+            body_corners:(0..3).map(|i|BodyCorner{group_slot:0,vertex:i,weld:i}).collect(),
+            weld_fallback_out:vec![Vec3::Z;3],torso_tris:vec![TorsoTri{corners:[0,1,2],welds:[0,1,2]}],
+            hip_tris:vec![false],..GarmentFit::default()
+        };
+        let mut posed=fit.build_posed_torso(|_| &plate);
+        let points=[Vec3::new(-0.2,0.,-0.11),Vec3::new(-0.1,0.,0.025),Vec3::new(-0.15,0.07,0.025),
+            Vec3::new(0.2,0.,-0.095),Vec3::new(0.3,0.,0.028),Vec3::new(0.25,0.07,0.028),
+            // Same nonempty cell as the plate, yet strictly disjoint by its exact AABB.
+            Vec3::new(-0.05,0.,0.000001),Vec3::new(0.05,0.,0.000001),Vec3::new(0.,0.07,0.000001)];
+        let surface=ContactSurface{edges:vec![(0,1,0.2),(1,2,0.2),(2,0,0.2),(3,4,0.2),(4,5,0.2),(5,3,0.2)],
+            indices:vec![[0,1,2],[3,4,5],[6,7,8]],welds:(0..9).collect(),count:9};
+        let(mut old_counts,mut new_counts)=([0;16],[0;16]);let(mut old_cells,mut new_cells)=(0,0);
+        // Force exact same current posed cells for both paths, independent of the A/B env flag.
+        posed.cell_bounds.clear();
+        let old=surface.resolve_impl::<false,false>(&points,&posed,&fit,&mut old_counts,&mut old_cells).expect("legacy contact");
+        posed.cell_bounds=(0..GRID_CELLS).map(|k|{
+            let mut lo=Vec3::splat(f32::INFINITY);let mut hi=Vec3::splat(f32::NEG_INFINITY);
+            for &i in &posed.cell_tris[posed.cell_starts[k] as usize..posed.cell_starts[k+1] as usize] {
+                lo=lo.min(posed.tri_min[i as usize]);hi=hi.max(posed.tri_max[i as usize]);
+            }(lo,hi)
+        }).collect();
+        let new=surface.resolve_impl::<true,false>(&points,&posed,&fit,&mut new_counts,&mut new_cells).expect("bounded contact");
+        assert_eq!(old_cells,0);assert!(new_cells>0);
+        assert_eq!(new[6..],points[6..]);
+        assert_eq!(old.len(),new.len());
+        for (a,b) in old.iter().zip(&new) {assert_eq!(a.to_array().map(f32::to_bits),b.to_array().map(f32::to_bits));}
+        assert_eq!(old_counts[..5],new_counts[..5]);
+        assert!(old_counts[5..].iter().sum::<usize>()>0 && new_counts[5..].iter().all(|&n|n==0));
+        println!("neutral plate contact closest queries per pass, old={old_counts:?}, new={new_counts:?}; exact disjoint nonempty cells skipped={new_cells}");
+    }
 
     fn make_cylinder(cols: usize, rows: usize, radius: f32, y0: f32, y1: f32, split_seam: bool) -> (Vec<Vec3>, Vec<Vec3>, Vec<u32>, Vec<(usize, usize)>) {
         let mut pts = Vec::new();
