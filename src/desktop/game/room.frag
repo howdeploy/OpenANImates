@@ -338,18 +338,24 @@ vec4 bathSurface(vec3 n,vec3 view){
     alpha*=smoothstep(.0,.081,water.x);
     return vec4(surface*alpha,alpha);
 }
+// Only sections without holes, fade masks or clipping use ROOM_SOLID.
+// Keeping discard out of this variant lets the GPU reject hidden fragments early.
+#ifdef ROOM_SOLID
+#define CLIP_IF(condition)
+#else
+#define CLIP_IF(condition) if(condition) discard
+#endif
 void main(){
     if(shadowPass!=0){ result=vec4(0.); return; }
     if(cardRadius>0.){
         vec2 halfSize=cardViewport.zw*.5;
         vec2 q=abs(gl_FragCoord.xy-cardViewport.xy-halfSize)-halfSize+cardRadius;
-        if(length(max(q,vec2(0.)))>cardRadius) discard;
+        CLIP_IF(length(max(q,vec2(0.)))>cardRadius);
     }
     bool editing=editBounds.z>editBounds.x;
     if(editing){
-        if(assembly==72 || assembly==73 || assembly==18 || assembly==74 || world.y>2.82
-            || any(lessThan(world.xz,editBounds.xy)) || any(greaterThan(world.xz,editBounds.zw))) discard;
-        if(world.y>.065 && (world.x<editBounds.x+.126 || world.z>editBounds.w-.126)) discard;
+        CLIP_IF(assembly==72 || assembly==73 || assembly==18 || assembly==74 || world.y>2.82 || any(lessThan(world.xz,editBounds.xy)) || any(greaterThan(world.xz,editBounds.zw)));
+        CLIP_IF(world.y>.065 && (world.x<editBounds.x+.126 || world.z>editBounds.w-.126));
     }
     if(kind==62){
         float edge=min(min(uv.x,1.-uv.x),min(uv.y,1.-uv.y));
@@ -358,7 +364,7 @@ void main(){
     }
     if(assembly==30 && serving.x<.999){
         float grain=fract(52.982*fract(dot(floor(gl_FragCoord.xy),vec2(.06711,.00584))));
-        if(grain>smoothstep(.26,.86,serving.x)) discard;
+        CLIP_IF(grain>smoothstep(.26,.86,serving.x));
     }
     float day=clamp(lights.x,0.,1.), lamp=lights.y, ceiling=overhead.x;
     bool hall=world.z>=3.;
@@ -459,7 +465,7 @@ void main(){
         return;
     }
     if(kind==21){
-        if(world.x> -2.985) discard; // old room-dev assets also contain indoor decals
+        CLIP_IF(world.x> -2.985); // old room-dev assets also contain indoor decals
         alpha=.22*ellipse(uv-vec2(.5),vec2(.5));
         result=vec4(vec3(.026,.016,.045)*alpha,alpha);
         return;
@@ -467,11 +473,11 @@ void main(){
     if(kind==22){
         float rim=1.-max(0.,dot(n,view));
         alpha=opacity*(.36+.44*smoothstep(.39,.92,rim));
-        if(alpha<.002) discard;
+        CLIP_IF(alpha<.002);
     }
     if(kind==27){
         float h=liquid.z+dot(liquid.xy,uv);
-        if(h<-.0515 || h>.059) discard;
+        CLIP_IF(h<-.0515 || h>.059);
         float rim=smoothstep(.042,.049,length(uv));
         float ring=1.-smoothstep(.00045,.00145,abs(length(uv)-.046));
         color+=vec3(.19,.109,.04)*rim+vec3(.24,.179,.116)*ring;
@@ -532,7 +538,7 @@ void main(){
     }else if(kind==34){
         vec2 woven=uv*vec2(73.,29.);
         float grille=max(line(woven.x+woven.y,.079),line(woven.x-woven.y,.079));
-        if(grille<.22 && max(fwidth(woven.x),fwidth(woven.y))<1.6) discard;
+        CLIP_IF(grille<.22 && max(fwidth(woven.x),fwidth(woven.y))<1.6);
         color*=.5+.69*grille;
     }else if(kind==35){
         result=vec4(color*(.205+.888*props.z),1.);
@@ -605,7 +611,7 @@ void main(){
     }else if(kind==13){
         vec2 woven=uv*vec2(92.,120.);
         float threads=max(line(woven.x,.163),line(woven.y,.14));
-        if(threads<.2 && max(fwidth(woven.x),fwidth(woven.y))<.8) discard;
+        CLIP_IF(threads<.2 && max(fwidth(woven.x),fwidth(woven.y))<.8);
         color*=.71+.48*threads+.083*cos(uv.x*25.13);
     }else if(blanket){
         float hood=kind==61 && float(assembly-70)==home.w?smoothstep(2.,3.,home.z):0.;
@@ -758,7 +764,7 @@ void main(){
         // Its only visible rays pass through the bedroom's actual window.
         if(assembly==74 && !southStage && world.z>3.){
             float t=(eye.x+2.94)/max(.001,eye.x-world.x);
-            if(t<0. || t>1. || abs(mix(eye.z,world.z,t)+1.6)>1.21) discard;
+            CLIP_IF(t<0. || t>1. || abs(mix(eye.z,world.z,t)+1.6)>1.21);
         }
         float distanceToGlass=southStage?9.74-eye.z:eye.x+2.94;
         float over=day*smoothstep(.43,4.7,distanceToGlass);

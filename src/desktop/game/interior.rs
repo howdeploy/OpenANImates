@@ -41,6 +41,7 @@ pub(super) struct Section {
     pub wing: u8,
     pub piece: Option<usize>,
     pub panorama: bool,
+    pub cutout: bool,
 }
 
 pub(super) const BEDROOM:u8=1;
@@ -90,8 +91,32 @@ impl Section {
         let casts=wing & (BEDROOM|LIVING)!=0 && !outside && !matches!(name,"CurtainA"|"CurtainB"|"CaseFans"|"Strip"|"SpeakerRing"
             |"HallCurtains"|"Liquid"|"Pot"|"Stream"|"Stick"|"Ember"|"Stub"|"Phone");
         let piece=(62..68).contains(&part).then(|| part-62);
-        Self {end,variants,bounds,casts,wing,piece,panorama:name=="Stage"}
+        Self {end,variants,bounds,casts,wing,piece,panorama:name=="Stage",cutout:false}
     }
+}
+
+#[cfg(all(test, target_os = "macos", not(feature = "room-dev")))]
+#[test]
+fn solid_sections_exclude_fragment_cutouts() {
+    let scene = Scene::load(
+        include_bytes!("assets/studio.glb"),
+        include_bytes!("furniture.json"),
+    ).unwrap();
+    let mut start = 0;
+    let mut counts = [0; 2];
+    for section in &scene.sections {
+        let end = section.end as usize;
+        let needs_clip = scene.indices[start..end].iter().any(|&index| {
+            let vertex = scene.vertices[index as usize];
+            // room.frag clips pot fades, the panorama, mesh, net and liquid surfaces.
+            matches!(vertex[12] as u32, 30 | 74) || matches!(vertex[11] as u32, 13 | 21 | 22 | 27 | 34)
+        });
+        assert_eq!(section.cutout, needs_clip, "section ending at {end}");
+        counts[usize::from(needs_clip)] += end - start;
+        start = end;
+    }
+    assert_eq!(start, scene.opaque as usize);
+    assert!(counts[0] > counts[1] && counts[1] > 0);
 }
 
 // IDs correspond to the rig and materials in room.vert and room.frag.
@@ -135,6 +160,8 @@ impl Scene {
             let part = PARTS.iter().position(|&s| s==name).unwrap_or(0);
             let first=indices.len();
             let glass_start=transparent.len();
+            // A whole merged section uses the general shader if any material can discard.
+            let mut cutout = matches!(name, "Stage" | "Pot");
             let mut lo=Vec3::splat(f32::INFINITY);
             let mut hi=-lo;
             for p in mesh.primitives() {
@@ -166,6 +193,7 @@ impl Scene {
                     vertices.push([x,y,z,nx,ny,nz,u,v,r as f32/255.,g as f32/255.,b as f32/255.,
                         material as f32,part as f32,near,wide]);
                 }
+                cutout |= matches!(kind, "net" | "mesh" | "liquid");
                 let destination = match kind {
                     "water" if name=="BathWater" => &mut water,
                     "mist" | "flame" => &mut mist,
@@ -219,7 +247,9 @@ impl Scene {
                 }
             }
             if indices.len()>first {
-                sections.push(Section::new(name,part,lo,hi,indices.len() as i32,variants));
+                let mut section = Section::new(name,part,lo,hi,indices.len() as i32,variants);
+                section.cutout = cutout;
+                sections.push(section);
             }
             if transparent.len()>glass_start {
                 let end=transparent.len() as i32;

@@ -174,6 +174,7 @@ struct Pipeline {
     #[cfg(not(feature = "room-dev"))]
     initialized: bool,
     program: Option<glow::Program>,
+    solid: Option<glow::Program>,
     mesh: Option<Mesh>,
     atlases: [Option<glow::Texture>;4],
     shadows: shadows::Cache,
@@ -208,6 +209,7 @@ struct PreparedRoom {
     atlas: Option<surface_gl::RoomAtlas>,
 }
 
+const ROOM_SAMPLERS: usize = 10;
 const ALL_WINGS: u8 = interior::BEDROOM | interior::LIVING | interior::BATH;
 
 fn with_water(mut wings: u8, pose: &interior::Pose, holding_toy: bool) -> u8 {
@@ -218,6 +220,7 @@ fn with_water(mut wings: u8, pose: &interior::Pose, holding_toy: bool) -> u8 {
 }
 
 struct Frame {
+    portrait: bool,
     pose: interior::Pose,
     light: Lighting,
     carried: [bool;2],
@@ -273,6 +276,7 @@ impl Renderer {
         let wet = visible_wings & interior::SUDS != 0;
         let camera = Camera { matrix, eye: view_eye, visible_wings, show_avatar: visible || shutter.is_some() };
         let frame = Frame {
+            portrait,
             pose,
             screens: [left,right,tv.map(screens::Snapshot::from),portable],tv_bgra:room.tv.lampa(),
             phone:[if !room.phone.held {0.} else if player {1.} else {-1.},
@@ -391,11 +395,12 @@ impl Mesh {
     }
 
     unsafe fn draw_opaque(&self,gl:&glow::Context,vp:Mat4,visible_wings:Option<u8>,
-                         program:glow::Program,chess:&super::chess::Layout,variants:u16) {
+                         program:glow::Program,solid:Option<glow::Program>,pose:&interior::Pose) {
         let w=vp.row(3);
         let planes=[w+vp.row(0),w-vp.row(0),w+vp.row(1),w-vp.row(1),w+vp.row(2),w-vp.row(2)];
         let mut start=0;
         let mut end=0;
+        let mut current = program;
         // Merge neighbouring visible ranges to keep the common view cheap.
         for section in &self.sections {
             // Reuse the printed scenery through the second aperture without a
@@ -405,31 +410,40 @@ impl Mesh {
                     let n=plane.truncate();
                     n.dot(vec3(1.23,1.44,9.74))+plane.w+n.abs().dot(vec3(2.28,1.29,0.12))<0.
                 }) {
+                if current != program { gl.use_program(Some(program)); }
                 let south=gl.get_uniform_location(program,"southStage");
                 gl.uniform_1_i32(south.as_ref(),1);
                 gl.draw_elements(glow::TRIANGLES,section.end-end,glow::UNSIGNED_INT,end*4);
                 gl.uniform_1_i32(south.as_ref(),0);
+                if current != program { gl.use_program(Some(current)); }
             }
             let skip=visible_wings.map_or(!section.casts,|wings| section.wing & wings==0);
-            let hidden=skip || section.variants & variants==0 || section.bounds.is_some_and(|(centre,extent)|
+            let hidden=skip || section.variants & pose.variants==0 || section.bounds.is_some_and(|(centre,extent)|
                 planes.iter().any(|plane| {
                     let n=plane.truncate();
                     n.dot(centre)+plane.w+n.abs().dot(extent)< -0.002
                 }));
-            if hidden || section.piece.is_some() {
+            // Preserve LEQUAL draw order, including coplanar details and instanced pieces.
+            let next = if section.cutout { program } else { solid.unwrap_or(program) };
+            if hidden || section.piece.is_some() || next != current {
                 if end>start { gl.draw_elements(glow::TRIANGLES,end-start,glow::UNSIGNED_INT,start*4); }
+                if !hidden && next != current {
+                    current = next;
+                    gl.use_program(Some(current));
+                }
                 if let Some(piece)=section.piece.filter(|_| !hidden) {
-                    let (first,count)=chess.pieces.batches[piece];
+                    let (first,count)=pose.chess.pieces.batches[piece];
                     if count>0 {
-                        gl.uniform_1_i32(gl.get_uniform_location(program,"pieceBase").as_ref(),first);
+                        gl.uniform_1_i32(gl.get_uniform_location(current,"pieceBase").as_ref(),first);
                         gl.draw_elements_instanced(glow::TRIANGLES,section.end-end,glow::UNSIGNED_INT,end*4,count);
                     }
                 }
-                start=section.end;
+                start = if hidden || section.piece.is_some() { section.end } else { end };
             }
             end=section.end;
         }
         if end>start { gl.draw_elements(glow::TRIANGLES,end-start,glow::UNSIGNED_INT,start*4); }
+        if current != program { gl.use_program(Some(program)); }
     }
 
     unsafe fn destroy(self, gl: &glow::Context) {
@@ -503,6 +517,13 @@ impl Pipeline {
         let result = (|| {
             if let Some((vert,frag)) = update.shaders {
                 next.program = Some(Self::program(gl,&vert,&frag)?);
+                // Only specialize the known embedded shader, never a live room-dev edit.
+                if cfg!(all(target_os = "macos", not(feature = "room-dev"))) {
+                    let solid = format!("#define ROOM_SOLID\n{frag}");
+                    next.solid = Self::program(gl,&vert,&solid).map_err(|e| {
+                        eprintln!("Room solid shader unavailable; using standard shader: {e}");
+                    }).ok();
+                }
             }
             for (slot,image) in next.atlases.iter_mut().zip(update.atlases) {
                 if let Some(image)=image { *slot=Some(Self::texture(gl,image)?); }
@@ -512,7 +533,10 @@ impl Pipeline {
         })();
         if result.is_ok() {
             if next.program.is_some() || next.mesh.is_some() { self.shadows.invalidate(); }
-            if next.program.is_some() { std::mem::swap(&mut self.program,&mut next.program); }
+            if next.program.is_some() {
+                std::mem::swap(&mut self.program,&mut next.program);
+                std::mem::swap(&mut self.solid,&mut next.solid);
+            }
             for (current,replacement) in self.atlases.iter_mut().zip(&mut next.atlases) {
                 if replacement.is_some() { std::mem::swap(current,replacement); }
             }
@@ -525,6 +549,7 @@ impl Pipeline {
     unsafe fn destroy(self, gl: &glow::Context) {
         self.shadows.destroy(gl);
         if let Some(program) = self.program { gl.delete_program(program); }
+        if let Some(program) = self.solid { gl.delete_program(program); }
         for atlas in self.atlases.into_iter().flatten() { gl.delete_texture(atlas); }
         if let Some(mesh) = self.mesh { mesh.destroy(gl); }
         for (id,..) in self.monitors.into_iter().flatten() { gl.delete_texture(id); }
@@ -658,26 +683,49 @@ impl Pipeline {
         gl.bind_vertex_array(Some(mesh.vao));
         let depth=match prepared {
             Some(pass) => pass.atlas,
-            None => self.shadows.prepare(gl,program,mesh,frame,camera),
+            None => self.shadows.prepare(gl,program,mesh,frame,camera,atlas),
         };
-        gl.uniform_1_i32(uniform("actorPresent").as_ref(),i32::from(actor.is_some()));
-        if let Some((_,view))=actor {
-            gl.uniform_matrix_4_f32_slice(uniform("actorView").as_ref(),false,&view.to_cols_array());
-        }
-        let textures=[("atlas",atlas),("finishes",finishes),("editions",editions),("kitchenAtlas",kitchen),
+        let edit = frame.pose.edit_bounds;
+        let solid = self.solid.filter(|_| !frame.portrait && edit[2] <= edit[0]);
+        let textures: [(&str, glow::Texture); ROOM_SAMPLERS] = [("atlas",atlas),("finishes",finishes),("editions",editions),("kitchenAtlas",kitchen),
             ("displayA",screens[0].unwrap_or(atlas)),("displayB",screens[1].unwrap_or(atlas)),
             ("television",screens[2].unwrap_or(atlas)),
             ("phoneScreen",screens[3].unwrap_or(atlas)),
             ("occluders",depth.as_ref().map_or(atlas,|d|d.depth)),
             ("actorDepth",actor.map_or(atlas,|a|a.0))];
-        for (i,(name,texture)) in textures.into_iter().enumerate() {
+        for (i,(_,texture)) in textures.into_iter().enumerate() {
             gl.active_texture(glow::TEXTURE0+i as u32);
             gl.bind_sampler(i as u32,None);
             gl.bind_texture(glow::TEXTURE_2D,Some(texture));
-            gl.uniform_1_i32(uniform(name).as_ref(),i as i32);
+        }
+        // Both programs sample the same textures and the same cached light views.
+        for pass in solid.into_iter().chain([program]) {
+            let uniform = |key| gl.get_uniform_location(pass,key);
+            if pass != program {
+                gl.use_program(Some(pass));
+                Self::uniforms(gl,pass,frame,&screens);
+                gl.uniform_matrix_4_f32_slice(uniform("vp").as_ref(),false,&camera.matrix.to_cols_array());
+                gl.uniform_3_f32_slice(uniform("eye").as_ref(),&camera.eye.to_array());
+                let enabled = depth.map_or([0.;4],|d| d.enabled);
+                gl.uniform_4_f32_slice(uniform("shadowMask").as_ref(),&enabled);
+                if let Some(atlas)=depth {
+                    for (name,view) in ["sunView","pendantView","taskView","hallView"].into_iter().zip(atlas.views) {
+                        gl.uniform_matrix_4_f32_slice(uniform(name).as_ref(),false,&view.to_cols_array());
+                    }
+                }
+            } else if solid.is_some() {
+                gl.use_program(Some(program));
+            }
+            gl.uniform_1_i32(uniform("actorPresent").as_ref(),i32::from(actor.is_some()));
+            if let Some((_,view))=actor {
+                gl.uniform_matrix_4_f32_slice(uniform("actorView").as_ref(),false,&view.to_cols_array());
+            }
+            for (i,(name,_)) in textures.iter().enumerate() {
+                gl.uniform_1_i32(uniform(name).as_ref(),i as i32);
+            }
         }
         gl.clear(glow::DEPTH_BUFFER_BIT);
-        mesh.draw_opaque(gl,camera.matrix,Some(camera.visible_wings),program,&frame.pose.chess,frame.pose.variants);
+        mesh.draw_opaque(gl,camera.matrix,Some(camera.visible_wings),program,solid,&frame.pose);
         if camera.show_avatar && !frame.avatar.is_empty() {
             gl.bind_vertex_array(Some(mesh.fallback.0));
             gl.bind_buffer(glow::ARRAY_BUFFER,Some(mesh.fallback.1));

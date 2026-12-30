@@ -94,7 +94,7 @@ impl Cache {
     }
 
     pub(super) unsafe fn prepare(&mut self, gl:&glow::Context, program:glow::Program,
-                                 mesh:&Mesh, frame:&Frame, camera:super::Camera) -> Option<RoomAtlas> {
+                                 mesh:&Mesh, frame:&Frame, camera:super::Camera, fallback:glow::Texture) -> Option<RoomAtlas> {
         let uniform=|name| gl.get_uniform_location(program,name);
         let key=Casters::new(frame,camera.visible_wings);
         let active=uniform("shadowMask");
@@ -120,7 +120,18 @@ impl Cache {
             let scissor=gl.is_enabled(glow::SCISSOR_TEST);
             let mut viewport=[0;4];
             gl.get_parameter_i32_slice(glow::VIEWPORT,&mut viewport);
-            gl.bind_texture(glow::TEXTURE_2D,None);
+            if cfg!(target_os = "macos") {
+                // The driver validates every sampler even though shadowPass never samples.
+                // Do not bind the atlas that is about to become the depth attachment.
+                for unit in 0..super::ROOM_SAMPLERS as u32 {
+                    gl.active_texture(glow::TEXTURE0+unit);
+                    gl.bind_sampler(unit,None);
+                    gl.bind_texture(glow::TEXTURE_2D,Some(fallback));
+                }
+                gl.active_texture(glow::TEXTURE0);
+            } else {
+                gl.bind_texture(glow::TEXTURE_2D,None);
+            }
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER,Some(atlas.fbo));
             gl.disable(glow::SCISSOR_TEST);
             gl.enable(glow::POLYGON_OFFSET_FILL);
@@ -136,7 +147,7 @@ impl Cache {
                 gl.uniform_matrix_4_f32_slice(vp.as_ref(),false,&matrix.to_cols_array());
                 gl.uniform_matrix_4_f32_slice(uniform(["sunView","pendantView","taskView","hallView"][i]).as_ref(),
                                               false,&matrix.to_cols_array());
-                mesh.draw_opaque(gl,*matrix,None,program,&frame.pose.chess,frame.pose.variants);
+                mesh.draw_opaque(gl,*matrix,None,program,None,&frame.pose);
             }
             gl.uniform_1_i32(pass.as_ref(),0);
             gl.uniform_matrix_4_f32_slice(vp.as_ref(),false,&camera.matrix.to_cols_array());
