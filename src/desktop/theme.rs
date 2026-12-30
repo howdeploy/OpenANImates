@@ -993,6 +993,23 @@ pub(super) fn alert(ui: &mut egui::Ui, text: &str) {
         });
 }
 
+pub(super) fn notice(ui: &mut egui::Ui, text: &str) {
+    if text == "GHOSTMETAL подключён" {
+        let blue = egui::Color32::from_rgb(41, 173, 239);
+        egui::Frame::NONE
+            .fill(blue.gamma_multiply(0.14))
+            .stroke(Stroke::new(1_f32, blue.gamma_multiply(0.40)))
+            .corner_radius(ROW_RADIUS)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(egui::RichText::new(tr(text)).color(blue));
+            });
+    } else {
+        alert(ui, text);
+    }
+}
+
 /// SL UI matte text input with crisp border, hover highlight, and accent focus ring.
 fn edit(ui: &mut egui::Ui, text: &mut String, hidden: bool) -> egui::Response {
     let p = palette();

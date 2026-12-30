@@ -16,6 +16,8 @@ pub mod chat;
 pub mod openani;
 #[cfg(feature = "chat")]
 pub mod dsh;
+#[cfg(feature = "chat")]
+pub mod ghostmetal;
 #[cfg(feature = "duplex")]
 pub mod duplex;
 #[cfg(feature = "chat")]

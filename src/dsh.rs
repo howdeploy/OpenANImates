@@ -67,9 +67,13 @@ impl Default for Settings {
             program: "dsh".into(),
             args: vec!["--profile".into(), "sdk-minimal".into()],
             provider: "deepseek-official".into(),
-            route: Route::Registered,
-            base_url: String::new(),
-            api_key: String::new(),
+            route: Route::Compatible,
+            base_url: crate::ghostmetal::API_BASE.into(),
+            api_key: std::env::var("OPENANIMATES_DSH_API_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty())
+                .or_else(crate::ghostmetal::load_saved_key)
+                .unwrap_or_default(),
             context_window: 8192,
             account_dir: None,
             runtime: Runtime::Portable,
